@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::agent::memory::Memory;
 use crate::agent::workers::{WorkerService, WorkerSpec, record_memo};
 use crate::archive::Archive;
+use crate::events::EventBus;
 use crate::exchange::types::{Executor, MarketApi, OrderReq, Side};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
@@ -128,6 +129,7 @@ pub struct ToolCtx<'a> {
     pub archive: Option<&'a Archive>,
     pub spawned: Option<&'a AtomicUsize>,
     pub max_workers: usize,
+    pub bus: Option<&'a EventBus>,
 }
 
 impl ToolCtx<'_> {
@@ -146,6 +148,7 @@ impl ToolCtx<'_> {
             archive: self.archive,
             spawned: self.spawned,
             max_workers: self.max_workers,
+            bus: self.bus,
         }
     }
 }
@@ -164,6 +167,17 @@ pub async fn call_named(
 pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<ToolOutput, ToolError> {
     let result = call_inner(name, args, ctx).await;
     let _ = ctx.memory.bump_tool(name.as_str(), result.is_ok());
+    if let Some(bus) = ctx.bus {
+        let payload = match &result {
+            Ok(_) => serde_json::json!({ "tool": name.as_str(), "ok": true }),
+            Err(err) => serde_json::json!({
+                "tool": name.as_str(),
+                "ok": false,
+                "reason": err.message,
+            }),
+        };
+        bus.publish("tool_call", payload);
+    }
     result
 }
 
@@ -393,7 +407,27 @@ async fn call_inner(
                     .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
                 deadline_ms: args.get("deadlineMs").and_then(Value::as_u64).unwrap_or(0),
             };
+            if let Some(bus) = ctx.bus {
+                bus.publish(
+                    "worker_spawned",
+                    serde_json::json!({
+                        "name": spec.name,
+                        "question": spec.question,
+                    }),
+                );
+            }
             let memo = service.spawn(spec.clone(), ctx).await;
+            if let Some(bus) = ctx.bus {
+                bus.publish(
+                    "worker_memo",
+                    serde_json::json!({
+                        "name": memo.name,
+                        "findings": memo.findings,
+                        "confidence": memo.confidence,
+                        "missing": memo.missing,
+                    }),
+                );
+            }
             let memo_id = record_memo(ctx, &spec, &memo);
             if let (Some(archive), Some(id)) = (ctx.archive, memo_id) {
                 archive.write_json(

@@ -1,0 +1,224 @@
+import { ago, countdown, duration, modeLabel, modeTone, num, pct, plainPct, price, signedUsd, usd } from "../format";
+import type { Snapshot } from "../useFeed";
+import { EquityChart } from "./EquityChart";
+import { Card, CardHead, Chip, Empty, Meter, Rows } from "./ui";
+
+export function BookColumn({ snapshot }: { snapshot: Snapshot | null }) {
+  return (
+    <div className="col book">
+      <div className="col-head">
+        <span className="col-mark book" aria-hidden />
+        <span className="eyebrow">the book</span>
+        <span className="col-note">money &amp; risk</span>
+      </div>
+      <QueenCard snapshot={snapshot} />
+      <EquityCard snapshot={snapshot} />
+      <PositionCard snapshot={snapshot} />
+      <RiskCard snapshot={snapshot} />
+      <WakeCard snapshot={snapshot} />
+    </div>
+  );
+}
+
+function QueenCard({ snapshot }: { snapshot: Snapshot | null }) {
+  const s = snapshot;
+  return (
+    <Card className="queen-card" tone="gold">
+      <div className="queen-orb" aria-hidden>
+        <span>♛</span>
+      </div>
+      <div className="queen-id">
+        <span className="eyebrow text-gold">the sovereign</span>
+        <h2 className="queen-name">The Queen</h2>
+        <p className="queen-tag">process over PnL</p>
+      </div>
+      <div className="queen-state">
+        <Chip tone={s?.agent_enabled ? "green" : "red"}>{s?.agent_enabled ? "agent on" : "agent off"}</Chip>
+        <span className="dim num">up {duration(s?.uptime_secs ?? 0)}</span>
+      </div>
+      <div className="queen-chips">
+        <Chip tone={modeTone(s?.mode, s?.dry_run) === "live" ? "red" : modeTone(s?.mode, s?.dry_run) === "demo" ? "violet" : "gold"}>
+          {modeLabel(s?.mode, s?.dry_run)}
+        </Chip>
+        <Chip tone="violet">{s?.provider || "no brain"}</Chip>
+        <Chip>{s?.model || "—"}</Chip>
+        <Chip>playbook v{s?.playbook_version ?? 0}</Chip>
+      </div>
+    </Card>
+  );
+}
+
+function EquityCard({ snapshot }: { snapshot: Snapshot | null }) {
+  const s = snapshot;
+  const pnl = num(s?.pnl);
+  return (
+    <Card className="equity-card">
+      <div className="equity-head">
+        <div>
+          <span className="eyebrow">equity</span>
+          <div className="equity-value num">{usd(s?.equity)}</div>
+          <div className={`equity-delta num ${pnl >= 0 ? "good" : "bad"}`}>
+            {pnl >= 0 ? "▲" : "▼"} {signedUsd(pnl)} <span className="dim">({pct(s?.pnl_pct)})</span>
+          </div>
+        </div>
+        <div className="equity-quick">
+          <div>
+            <span>start</span>
+            <b>{usd(s?.start_equity, 0)}</b>
+          </div>
+          <div>
+            <span>free collateral</span>
+            <b>{usd(s?.free_margin)}</b>
+          </div>
+          <div>
+            <span>margin used</span>
+            <b>{usd(s?.margin_used)}</b>
+          </div>
+        </div>
+      </div>
+      <EquityChart curve={s?.equity_curve ?? []} baseline={num(s?.start_equity)} />
+    </Card>
+  );
+}
+
+function PositionCard({ snapshot }: { snapshot: Snapshot | null }) {
+  const s = snapshot;
+  const positions = [...(s?.positions ?? [])].sort((a, b) => a.symbol.localeCompare(b.symbol));
+
+  return (
+    <Card className="positions-card">
+      <CardHead
+        eyebrow="open positions"
+        value={`${positions.length} / ${s?.max_positions ?? 0}`}
+        sub={positions.length ? "live marks" : "flat"}
+      />
+      {positions.length === 0 ? (
+        <Empty>
+          <span className="empty-mark" aria-hidden>
+            ◇
+          </span>
+          <span>Flat — no risk on the book.</span>
+          <span className="dim">The Queen is waiting for an edge worth taking.</span>
+        </Empty>
+      ) : (
+        <div className="positions">
+          {positions.map((p) => {
+            const mark = num(s?.marks[p.symbol], num(p.entry));
+            const entry = num(p.entry);
+            const qty = num(p.qty);
+            const upnl = (mark - entry) * qty;
+            const notional = Math.abs(qty) * mark;
+            const stop = p.stop_px ? num(p.stop_px) : null;
+            const take = p.take_profit_px ? num(p.take_profit_px) : null;
+            return (
+              <div className="position" key={p.symbol}>
+                <div className="pos-top">
+                  <span className={`side ${p.side}`}>
+                    {p.side === "long" ? "▲ LONG" : "▼ SHORT"}
+                  </span>
+                  <span className="pos-symbol">{p.symbol}</span>
+                  <span className="pos-lev num">{p.leverage.toFixed(p.leverage >= 10 ? 0 : 1)}×</span>
+                  <span className="pos-size num">{usd(notional, 0)}</span>
+                </div>
+                <div className="pos-mid">
+                  <span className={`pos-pnl num ${upnl >= 0 ? "good" : "bad"}`}>{signedUsd(upnl)}</span>
+                  <span className="dim">unrealised</span>
+                </div>
+                <div className="pos-px num">
+                  <span>
+                    entry <b>{price(entry)}</b>
+                  </span>
+                  <span>
+                    mark <b>{price(mark)}</b>
+                  </span>
+                  <span>
+                    stop <b>{stop === null ? "—" : price(stop)}</b>
+                  </span>
+                  {take !== null ? (
+                    <span>
+                      tp <b>{price(take)}</b>
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function RiskCard({ snapshot }: { snapshot: Snapshot | null }) {
+  const s = snapshot;
+  const equity = num(s?.equity);
+  const margin = num(s?.margin_used);
+  const marginPct = equity > 0 ? (margin / equity) * 100 : 0;
+  const positions = s?.positions.length ?? 0;
+  const maxPositions = s?.max_positions ?? 0;
+  const spend = num(s?.spend_today);
+  const cap = num(s?.spend_cap);
+  return (
+    <Card className="risk-card">
+      <CardHead eyebrow="risk" value={plainPct(marginPct)} sub="margin / equity" />
+      <div className="meters">
+        <Meter label="margin used" value={marginPct} max={100} text={plainPct(marginPct)} tone="gold" />
+        <Meter
+          label="position slots"
+          value={positions}
+          max={maxPositions}
+          text={`${positions} / ${maxPositions || "—"}`}
+          tone="violet"
+        />
+        <Meter
+          label="model spend"
+          value={spend}
+          max={cap}
+          text={cap > 0 ? `${usd(spend, 3)} / ${usd(cap, 0)}` : `${usd(spend, 3)} · unpriced`}
+          tone="teal"
+        />
+      </div>
+      <Rows
+        items={[
+          ["free collateral", usd(s?.free_margin)],
+          ["margin used", usd(s?.margin_used)],
+          ["max positions", `${maxPositions}`],
+          ["review every", `${s?.review_min ?? 0}m`]
+        ]}
+      />
+    </Card>
+  );
+}
+
+function WakeCard({ snapshot }: { snapshot: Snapshot | null }) {
+  const s = snapshot;
+  const now = Math.floor(Date.now() / 1000);
+  const remaining = s?.next_review_at ? s.next_review_at - now : null;
+  const total = (s?.review_min ?? 0) * 60;
+  const elapsed = remaining !== null && total > 0 ? Math.min(total, Math.max(0, total - remaining)) : 0;
+
+  return (
+    <Card className="wake-card">
+      <CardHead
+        eyebrow="the clock"
+        value={remaining === null ? "paused" : remaining <= 0 ? "due" : countdown(remaining)}
+        sub={remaining === null ? "review paused" : "until next wake"}
+      />
+      <Meter
+        label="review clock"
+        value={elapsed}
+        max={total}
+        text={s?.last_cycle_at ? ago(s.last_cycle_at) : "never"}
+        tone="violet"
+      />
+      <Rows
+        items={[
+          ["last wake", ago(s?.last_cycle_at)],
+          ["decisions", `${s?.decisions ?? 0}`],
+          ["tool calls", `${s?.tool_calls ?? 0}`],
+          ["workers", `${s?.workers ?? 0}`]
+        ]}
+      />
+    </Card>
+  );
+}

@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -12,6 +13,7 @@ use crate::agent::evolution;
 use crate::agent::memory::Memory;
 use crate::agent::metrics;
 use crate::agent::perception::{JudgeTransport, perceive};
+use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
 use crate::agent::types::{Action, QueenDecision, QueenIntent};
@@ -82,6 +84,11 @@ pub struct QueenLoop {
     pub closed_trades: AtomicU64,
     pub last_evolved: AtomicU64,
     pub peak_equity: std::sync::Mutex<Decimal>,
+    pub funding: Arc<RwLock<HashMap<String, Decimal>>>,
+    pub spend: Option<Arc<SpendTracker>>,
+    pub started_at: i64,
+    pub last_review_at: AtomicI64,
+    pub market_updated_at: AtomicI64,
 }
 
 impl QueenLoop {
@@ -91,8 +98,11 @@ impl QueenLoop {
         maker: Box<dyn DecisionMaker>,
         cfg: LoopConfig,
     ) -> Self {
+        let now = chrono::Utc::now().timestamp();
         let snapshot = Snapshot {
             agent_enabled: cfg.agent_enabled,
+            started_at: now,
+            review_min: cfg.review_secs / 60,
             ..Snapshot::default()
         };
         Self {
@@ -113,6 +123,11 @@ impl QueenLoop {
             closed_trades: AtomicU64::new(0),
             last_evolved: AtomicU64::new(0),
             peak_equity: std::sync::Mutex::new(Decimal::ZERO),
+            funding: Arc::new(RwLock::new(HashMap::new())),
+            spend: None,
+            started_at: now,
+            last_review_at: AtomicI64::new(now),
+            market_updated_at: AtomicI64::new(0),
         }
     }
 
@@ -125,6 +140,12 @@ impl QueenLoop {
     #[must_use]
     pub fn with_venue(mut self, venue: Arc<dyn VenueView>) -> Self {
         self.venue = Some(venue);
+        self
+    }
+
+    #[must_use]
+    pub fn with_spend(mut self, spend: Arc<SpendTracker>) -> Self {
+        self.spend = Some(spend);
         self
     }
 
@@ -198,6 +219,7 @@ impl QueenLoop {
                 archive: self.archive.as_deref(),
                 spawned: Some(&spawned),
                 max_workers: self.cfg.workers_per_decision,
+                bus: Some(&self.bus),
             };
             self.maker.decide(&ctx).await
         };
@@ -529,15 +551,41 @@ impl QueenLoop {
 
     pub async fn refresh_snapshot(&self) {
         let marks = self.marks.read().await.clone();
+        let funding = self.funding.read().await.clone();
         let ledger = self.ledger.read().await;
-        let mut snapshot = Snapshot::from_ledger(&ledger, marks);
-        snapshot.closed_trades =
+        let equity = ledger.equity(&marks);
+        let mut snap = self.snapshot.write().await;
+
+        snap.agent_enabled = self.cfg.agent_enabled;
+        snap.equity = equity;
+        snap.free_margin = ledger.free_margin(&marks);
+        snap.margin_used = ledger.margin_used;
+        snap.positions = ledger.positions.values().cloned().collect();
+        snap.marks = marks;
+        snap.funding = funding;
+        snap.review_min = self.cfg.review_secs / 60;
+        snap.pnl = if snap.start_equity > Decimal::ZERO {
+            equity - snap.start_equity
+        } else {
+            Decimal::ZERO
+        };
+        snap.pnl_pct = if snap.start_equity > Decimal::ZERO {
+            (snap.pnl / snap.start_equity * Decimal::from(100))
+                .to_f64()
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+
+        let now = chrono::Utc::now().timestamp();
+        snap.uptime_secs = u64::try_from((now - snap.started_at).max(0)).unwrap_or(0);
+        snap.closed_trades =
             usize::try_from(self.closed_trades.load(Ordering::Relaxed)).unwrap_or(0);
-        snapshot.calibration = self
+        snap.calibration = self
             .memory
             .calibration_summary()
             .map_or(0.0, |(_, brier)| brier);
-        snapshot.shadow = if self.cfg.self_edit {
+        snap.shadow = if self.cfg.self_edit {
             format!(
                 "due every {} trades · {} shadow",
                 self.cfg.evolve_trades, self.cfg.shadow_trades
@@ -545,7 +593,61 @@ impl QueenLoop {
         } else {
             "self-edit off".into()
         };
-        *self.snapshot.write().await = snapshot;
+        snap.decisions = self.memory.decision_count().unwrap_or(0);
+        snap.tool_calls = self.memory.tool_call_total().unwrap_or(0);
+        snap.workers = self.memory.worker_count().unwrap_or(0);
+        if let Ok(playbook) = self.memory.current_playbook() {
+            snap.playbook_version = playbook.version;
+            snap.playbook_reason = playbook.reason;
+            snap.playbook_body = playbook.body;
+        }
+        if let Some(spend) = &self.spend {
+            snap.spend_today = spend.spent();
+            snap.spend_cap = spend.cap();
+            snap.spend_tokens = spend.tokens();
+        }
+        let last_review = self.last_review_at.load(Ordering::Relaxed);
+        snap.last_cycle_at = (last_review > 0).then_some(last_review);
+        snap.next_review_at = if last_review > 0 && self.cfg.review_secs > 0 {
+            Some(last_review.saturating_add(i64::try_from(self.cfg.review_secs).unwrap_or(0)))
+        } else {
+            None
+        };
+        let market_at = self.market_updated_at.load(Ordering::Relaxed);
+        snap.market_updated_at = (market_at > 0).then_some(market_at);
+        snap.db_bytes = std::env::var("AUTOBEES_DB")
+            .ok()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map_or(0, |meta| meta.len());
+        snap.recent_activity = self.memory.recent_journal(40, None).unwrap_or_default();
+        snap.workers_recent = self.memory.recent_workers(12).unwrap_or_default();
+        snap.theses = self.memory.open_theses().unwrap_or_default();
+        if let Ok(entries) = self.memory.recent_journal(1, None) {
+            if let Some(entry) = entries.first() {
+                snap.last_thought = Some(entry.text.clone());
+            }
+        }
+
+        // Keep one session's curve. A duplicate point is only added when the
+        // equity moved or a minute passed, so repeated refreshes stay smooth.
+        let push = snap
+            .equity_curve
+            .last()
+            .is_none_or(|p| p.equity != equity || now.saturating_sub(p.ts) >= 60);
+        if push {
+            snap.equity_curve
+                .push(crate::snapshot::EquityPoint { ts: now, equity });
+            if snap.equity_curve.len() > 720 {
+                snap.equity_curve.remove(0);
+            }
+        }
+
+        let published = snap.clone();
+        drop(snap);
+        self.bus.publish(
+            "snapshot",
+            serde_json::to_value(published).unwrap_or_default(),
+        );
     }
 
     /// Event-driven runner: review timer, candle close, ATR move, stop
@@ -598,6 +700,8 @@ impl QueenLoop {
                     if let Some(market) = self.market.clone() {
                         for (symbol, stop) in &positions {
                             if let Ok(ticker) = market.ticker(symbol).await {
+                                self.market_updated_at
+                                    .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
                                 let mark = ticker.last;
                                 self.marks.write().await.insert(symbol.clone(), mark);
                                 let prev = last_marks.insert(symbol.clone(), mark);
@@ -624,6 +728,10 @@ impl QueenLoop {
                                 }
                             }
                             if let Ok(funding) = market.funding(symbol).await {
+                                self.funding
+                                    .write()
+                                    .await
+                                    .insert(symbol.clone(), funding.rate);
                                 let prev = last_funding.insert(symbol.clone(), funding.rate);
                                 if let Some(prev) = prev {
                                     if triggers::funding_flipped(prev, funding.rate) {
@@ -647,6 +755,8 @@ impl QueenLoop {
                                         }
                                     }
                                     last_candle.insert(symbol.clone(), last.open_time);
+                                    self.market_updated_at
+                                        .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
                                     self.marks
                                         .write()
                                         .await
@@ -678,6 +788,8 @@ impl QueenLoop {
 
                     if due {
                         last_review = Instant::now();
+                        self.last_review_at
+                            .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
                         let marks = self.marks.read().await.clone();
                         let margin = self.ledger.read().await.free_margin(&marks);
                         self.cycle(venue.as_ref(), margin).await;

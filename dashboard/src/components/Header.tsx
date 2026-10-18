@@ -1,0 +1,117 @@
+import { useEffect, useState } from "react";
+
+import { clock, countdown, duration, modeLabel, modeTone, num, pct, plainPct, signedUsd, usd } from "../format";
+import type { Snapshot } from "../useFeed";
+import { Dot } from "./ui";
+
+function Stat({
+  label,
+  value,
+  sub,
+  tone,
+  hero
+}: {
+  label: string;
+  value: string;
+  sub: string;
+  tone?: "good" | "bad" | "gold";
+  hero?: boolean;
+}) {
+  return (
+    <div className={`stat ${hero ? "stat-hero" : ""}`}>
+      <span className="eyebrow">{label}</span>
+      <span className={`stat-value num ${tone ?? ""}`}>{value}</span>
+      <span className="stat-sub num">{sub}</span>
+    </div>
+  );
+}
+
+export function Header({
+  snapshot,
+  connected
+}: {
+  snapshot: Snapshot | null;
+  connected: boolean;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const s = snapshot;
+  const pnl = num(s?.pnl);
+  const equity = num(s?.equity);
+  const margin = num(s?.margin_used);
+  const marginPct = equity > 0 ? (margin / equity) * 100 : 0;
+  const reviewIn = s?.next_review_at ? s.next_review_at - Math.floor(now / 1000) : null;
+  const mode = modeTone(s?.mode, s?.dry_run);
+  const reviewText =
+    reviewIn === null
+      ? "review paused"
+      : reviewIn <= 0
+        ? "review due"
+        : `review in ${countdown(reviewIn)}`;
+
+  return (
+    <header className="top">
+      <div className="brand">
+        <div className="crest" aria-hidden>
+          <span>♛</span>
+        </div>
+        <div className="brand-copy">
+          <h1 className="logo">autobees</h1>
+          <div className="brand-sub">
+            <span className={`mode mode-${mode}`}>{modeLabel(s?.mode, s?.dry_run)}</span>
+            <span className="dim">the Queen · process over PnL</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="stats" role="list">
+        <div role="listitem">
+          <Stat
+            label="Equity"
+            value={usd(equity)}
+            sub={`${signedUsd(pnl)} · ${pct(s?.pnl_pct)}`}
+            tone={pnl >= 0 ? "good" : "bad"}
+            hero
+          />
+        </div>
+        <div role="listitem">
+          <Stat
+            label="Open risk"
+            value={`${s?.positions.length ?? 0}`}
+            sub={`${plainPct(marginPct)} margin · ${usd(s?.margin_used, 0)}`}
+          />
+        </div>
+        <div role="listitem">
+          <Stat label="Decisions" value={`${s?.decisions ?? 0}`} sub={reviewText} />
+        </div>
+        <div role="listitem">
+          <Stat
+            label="Model"
+            value={usd(s?.spend_today, 3)}
+            sub={`${s?.provider || "no brain"} · cap ${usd(s?.spend_cap, 0)}`}
+          />
+        </div>
+        <div role="listitem">
+          <Stat
+            label="Process"
+            value={`${s?.closed_trades ?? 0}`}
+            sub={`Brier ${num(s?.calibration).toFixed(3)}`}
+          />
+        </div>
+      </div>
+
+      <div className="top-right">
+        <div className={`conn ${connected ? "on" : "off"}`}>
+          <Dot on={connected} />
+          <span>{connected ? "live feed" : "reconnecting"}</span>
+        </div>
+        <div className="clock num">{clock(now)}</div>
+        <div className="uptime dim num">up {duration(s?.uptime_secs ?? 0)}</div>
+      </div>
+    </header>
+  );
+}

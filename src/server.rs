@@ -38,6 +38,11 @@ async fn events(
     State(state): State<AppState>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<SseEvent, Infallible>>> {
     let rx = state.bus.subscribe();
+    // Open the stream immediately so the dashboard's `live` dot does not wait
+    // for the first Queen event or the 15s keep-alive.
+    let hello = tokio_stream::once(Ok::<_, Infallible>(
+        SseEvent::default().comment("connected"),
+    ));
     let stream = BroadcastStream::new(rx).map(|msg| {
         let event = match msg {
             Ok(event) => event,
@@ -49,5 +54,5 @@ async fn events(
         let data = serde_json::to_string(&event.payload).unwrap_or_else(|_| "{}".into());
         Ok(SseEvent::default().event(event.kind).data(data))
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Sse::new(hello.chain(stream)).keep_alive(KeepAlive::default())
 }

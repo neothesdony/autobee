@@ -89,6 +89,22 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|v| v.parse::<rust_decimal::Decimal>().ok())
         .unwrap_or_else(|| rust_decimal::Decimal::from(10_000));
     runtime.queen.ledger.write().await.cash = start_cash;
+    {
+        let mut snap = runtime.queen.snapshot.write().await;
+        snap.start_equity = start_cash;
+        snap.started_at = runtime.queen.started_at;
+        snap.mode.clone_from(&cfg.mode);
+        snap.dry_run = cfg.dry_run;
+        snap.provider.clone_from(&cfg.agent_deep_provider);
+        snap.model.clone_from(&cfg.agent_deep_model);
+        snap.perception_provider.clone_from(&cfg.agent_provider);
+        snap.review_min = cfg.agent_review_min;
+        snap.watchlist.clone_from(&cfg.agent_watchlist);
+        snap.max_positions = cfg.agent_max_positions;
+        snap.trigger.clone_from(&cfg.agent_trigger_candle);
+        snap.fee_bps = cfg.sim_fee_bps;
+        snap.spend_cap = cfg.agent_daily_usd_cap;
+    }
     runtime.queen.refresh_snapshot().await;
 
     if let Some(archive) = &archive {

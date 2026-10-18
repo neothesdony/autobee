@@ -3,20 +3,62 @@ use std::collections::HashMap;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::memory::{JournalEntry, Thesis, WorkerRow};
 use crate::ledger::Position;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EquityPoint {
+    pub ts: i64,
+    pub equity: Decimal,
+}
+
+/// One screen's worth of Queen state. The dashboard reads this from
+/// `/snapshot` and receives the same shape on the `snapshot` SSE event.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub agent_enabled: bool,
+    pub mode: String,
+    pub dry_run: bool,
+    pub provider: String,
+    pub model: String,
+    pub perception_provider: String,
+    pub started_at: i64,
+    pub uptime_secs: u64,
     pub equity: Decimal,
+    pub start_equity: Decimal,
+    pub pnl: Decimal,
+    pub pnl_pct: f64,
     pub free_margin: Decimal,
     pub margin_used: Decimal,
     pub positions: Vec<Position>,
     pub marks: HashMap<String, Decimal>,
+    pub funding: HashMap<String, Decimal>,
     pub last_thought: Option<String>,
     pub closed_trades: usize,
     pub calibration: f64,
     pub shadow: String,
+    pub decisions: i64,
+    pub tool_calls: i64,
+    pub workers: i64,
+    pub review_min: u64,
+    pub next_review_at: Option<i64>,
+    pub last_cycle_at: Option<i64>,
+    pub market_updated_at: Option<i64>,
+    pub playbook_version: i64,
+    pub playbook_reason: String,
+    pub playbook_body: String,
+    pub spend_today: Decimal,
+    pub spend_cap: Decimal,
+    pub spend_tokens: u64,
+    pub equity_curve: Vec<EquityPoint>,
+    pub theses: Vec<Thesis>,
+    pub recent_activity: Vec<JournalEntry>,
+    pub workers_recent: Vec<WorkerRow>,
+    pub watchlist: Vec<String>,
+    pub max_positions: usize,
+    pub trigger: String,
+    pub fee_bps: Decimal,
+    pub db_bytes: u64,
 }
 
 impl Snapshot {
@@ -28,10 +70,7 @@ impl Snapshot {
             margin_used: ledger.margin_used,
             positions: ledger.positions.values().cloned().collect(),
             marks,
-            last_thought: None,
-            closed_trades: 0,
-            calibration: 0.0,
-            shadow: String::new(),
+            ..Self::default()
         }
     }
 }

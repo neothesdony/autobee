@@ -169,7 +169,8 @@ pub fn init(
             watchlist: cfg.agent_watchlist.clone(),
         },
     )
-    .with_workers(workers);
+    .with_workers(workers)
+    .with_spend(spend.clone());
 
     if let Some(market) = market {
         queen = queen.with_market(market);

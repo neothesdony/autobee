@@ -10,22 +10,91 @@ export interface Position {
   take_profit_px: string | null;
 }
 
+export interface EquityPoint {
+  ts: number;
+  equity: string;
+}
+
+export interface JournalEntry {
+  id: number;
+  ts: number;
+  kind: string;
+  coin: string | null;
+  text: string;
+  tags: string;
+  decision_id: number | null;
+}
+
+export interface WorkerRow {
+  name: string;
+  question: string;
+  tokens: number;
+  cost: string;
+  outcome: string;
+  created: number;
+}
+
+export interface Thesis {
+  id: number;
+  coin: string;
+  side: string;
+  thesis: string;
+  invalidation: string;
+  edge_class: string;
+  created: number;
+  closed: boolean;
+}
+
 export interface Snapshot {
   agent_enabled: boolean;
+  mode: string;
+  dry_run: boolean;
+  provider: string;
+  model: string;
+  perception_provider: string;
+  started_at: number;
+  uptime_secs: number;
   equity: string;
+  start_equity: string;
+  pnl: string;
+  pnl_pct: number;
   free_margin: string;
   margin_used: string;
   positions: Position[];
   marks: Record<string, string>;
+  funding: Record<string, string>;
   last_thought: string | null;
   closed_trades: number;
   calibration: number;
   shadow: string;
+  decisions: number;
+  tool_calls: number;
+  workers: number;
+  review_min: number;
+  next_review_at: number | null;
+  last_cycle_at: number | null;
+  market_updated_at: number | null;
+  playbook_version: number;
+  playbook_reason: string;
+  playbook_body: string;
+  spend_today: string;
+  spend_cap: string;
+  spend_tokens: number;
+  equity_curve: EquityPoint[];
+  theses: Thesis[];
+  recent_activity: JournalEntry[];
+  workers_recent: WorkerRow[];
+  watchlist: string[];
+  max_positions: number;
+  trigger: string;
+  fee_bps: string;
+  db_bytes: number;
 }
 
 export interface FeedEvent {
   kind: string;
   payload: Record<string, unknown>;
+  at: number;
 }
 
 const KINDS = [
@@ -39,7 +108,11 @@ const KINDS = [
   "review_due"
 ];
 
-export function useFeed(): { snapshot: Snapshot | null; events: FeedEvent[]; connected: boolean } {
+export function useFeed(): {
+  snapshot: Snapshot | null;
+  events: FeedEvent[];
+  connected: boolean;
+} {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [events, setEvents] = useState<FeedEvent[]>([]);
   const [connected, setConnected] = useState(false);
@@ -57,11 +130,22 @@ export function useFeed(): { snapshot: Snapshot | null; events: FeedEvent[]; con
     source.onopen = () => setConnected(true);
     source.onerror = () => setConnected(false);
 
+    const onSnapshot = (event: MessageEvent) => {
+      if (!alive) return;
+      try {
+        setSnapshot(JSON.parse(event.data) as Snapshot);
+      } catch {
+        // a partial frame is not worth breaking the board over
+      }
+    };
+    source.addEventListener("snapshot", onSnapshot as EventListener);
+
     const listeners = KINDS.map((kind) => {
       const handler = (event: MessageEvent) => {
+        if (!alive) return;
         try {
           const payload = JSON.parse(event.data) as Record<string, unknown>;
-          setEvents((prev) => [{ kind, payload }, ...prev].slice(0, 80));
+          setEvents((prev) => [{ kind, payload, at: Date.now() }, ...prev].slice(0, 120));
         } catch {
           // ignore malformed model output
         }
@@ -72,6 +156,7 @@ export function useFeed(): { snapshot: Snapshot | null; events: FeedEvent[]; con
 
     return () => {
       alive = false;
+      source.removeEventListener("snapshot", onSnapshot as EventListener);
       for (const { kind, handler } of listeners) {
         source.removeEventListener(kind, handler as EventListener);
       }

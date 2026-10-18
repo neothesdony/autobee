@@ -53,6 +53,16 @@ impl Default for Playbook {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerRow {
+    pub name: String,
+    pub question: String,
+    pub tokens: i64,
+    pub cost: String,
+    pub outcome: String,
+    pub created: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerRecord {
     pub name: String,
     pub question: String,
@@ -302,6 +312,40 @@ impl Memory {
     pub fn decision_count(&self) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.query_row("SELECT COUNT(*) FROM decisions", [], |row| row.get(0))
+    }
+
+    /// Every tool call the Queen has made, successes and misses.
+    pub fn tool_call_total(&self) -> rusqlite::Result<i64> {
+        let conn = self.guard();
+        conn.query_row(
+            "SELECT COALESCE(SUM(uses), 0) FROM queen_tool_stats",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn worker_count(&self) -> rusqlite::Result<i64> {
+        let conn = self.guard();
+        conn.query_row("SELECT COUNT(*) FROM queen_workers", [], |row| row.get(0))
+    }
+
+    pub fn recent_workers(&self, n: usize) -> rusqlite::Result<Vec<WorkerRow>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT name, question, tokens, cost, outcome, created
+             FROM queen_workers ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
+            Ok(WorkerRow {
+                name: row.get(0)?,
+                question: row.get(1)?,
+                tokens: row.get(2)?,
+                cost: row.get(3)?,
+                outcome: row.get(4)?,
+                created: row.get(5)?,
+            })
+        })?;
+        rows.collect()
     }
 
     /// Stable, ordered rows used by replay/parity checks.
