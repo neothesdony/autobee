@@ -46,6 +46,12 @@ pnpm dev            # Vite dev server, proxies /snapshot and /events to :3000
 The web image builds the dashboard into Caddy and proxies `/snapshot`,
 `/events`, and `/health` to the engine.
 
+## Type
+
+The scale follows beebots at its 1920×1080 reference: **16px** base, **11.5px**
+uppercase eyebrows, **24px** counters (**28px** for equity), **48px** equity
+hero, and **14–17px** body copy. Secondary rail text stays at 12–14px.
+
 ## Responsive
 
 Five rails above 1500px, three rails from 1100–1500px, two from 700–1100px, and

@@ -39,7 +39,7 @@ body,
 }
 
 body {
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.45;
 }
 
@@ -144,7 +144,7 @@ input {
 }
 
 .eyebrow {
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 750;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -170,8 +170,8 @@ input {
 }
 
 .crest {
-  width: 50px;
-  height: 50px;
+  width: 54px;
+  height: 54px;
   flex: none;
   display: grid;
   place-items: center;
@@ -187,7 +187,7 @@ input {
     inset 0 1px 0 rgba(255, 255, 255, 0.13),
     0 0 30px rgba(232, 182, 76, 0.18);
   color: var(--gold-2);
-  font-size: 28px;
+  font-size: 30px;
   line-height: 1;
 }
 
@@ -196,7 +196,7 @@ input {
 }
 
 .logo {
-  font-size: 28px;
+  font-size: 34px;
   font-weight: 800;
   letter-spacing: -0.035em;
   line-height: 1.1;
@@ -212,11 +212,11 @@ input {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 3px;
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .mode {
-  font-size: 9.5px;
+  font-size: 11.5px;
   font-weight: 800;
   letter-spacing: 0.14em;
   padding: 2.5px 7px;
@@ -246,8 +246,8 @@ input {
 }
 
 .stat {
-  min-width: 120px;
-  padding: 9px 13px 10px;
+  min-width: 132px;
+  padding: 10px 14px 11px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 62%), var(--card);
@@ -257,7 +257,7 @@ input {
 }
 
 .stat-hero {
-  min-width: 172px;
+  min-width: 188px;
   border-color: rgba(232, 182, 76, 0.28);
   background:
     linear-gradient(180deg, rgba(232, 182, 76, 0.1), transparent 70%), var(--card);
@@ -265,7 +265,7 @@ input {
 }
 
 .stat-value {
-  font-size: 21px;
+  font-size: 24px;
   font-weight: 750;
   letter-spacing: -0.02em;
   line-height: 1.16;
@@ -273,11 +273,11 @@ input {
 }
 
 .stat-hero .stat-value {
-  font-size: 25px;
+  font-size: 28px;
 }
 
 .stat-sub {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -289,7 +289,7 @@ input {
   flex-direction: column;
   align-items: flex-end;
   gap: 3px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .conn {
@@ -300,12 +300,12 @@ input {
 }
 
 .clock {
-  font-size: 14px;
+  font-size: 15px;
   color: var(--text);
 }
 
 .uptime {
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .dot {
@@ -368,7 +368,7 @@ input {
 }
 
 .col-mark {
-  width: 18px;
+  width: 20px;
   height: 2px;
   border-radius: 999px;
   flex: none;
@@ -401,7 +401,7 @@ input {
 
 .col-note {
   margin-left: auto;
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--muted);
 }
 
@@ -411,12 +411,12 @@ input {
   position: relative;
   border: 1px solid var(--line);
   border-radius: 15px;
-  padding: 14px 15px;
+  padding: 16px 18px;
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 38%), var(--card);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
   animation: rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
@@ -485,7 +485,7 @@ input {
 }
 
 .card-sub {
-  font-size: 10.5px;
+  font-size: 12.5px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -493,7 +493,7 @@ input {
 }
 
 .card-value {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 750;
   color: var(--text);
   white-space: nowrap;
@@ -503,10 +503,10 @@ input {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
-  padding: 3px 9px;
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--card-2);
@@ -559,9 +559,9 @@ input {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  padding: 6px 0;
+  padding: 7px 0;
   border-top: 1px solid var(--line);
-  font-size: 12.5px;
+  font-size: 14.5px;
 }
 
 .kv-row:first-child {
@@ -598,7 +598,7 @@ input {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--muted);
 }
 
@@ -607,7 +607,7 @@ input {
 }
 
 .meter-track {
-  height: 5px;
+  height: 6px;
   background: rgba(255, 255, 255, 0.07);
   border-radius: 999px;
   overflow: hidden;
@@ -656,7 +656,7 @@ input {
   padding: 14px 10px;
   border: 1px dashed rgba(255, 255, 255, 0.1);
   border-radius: 10px;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-2);
   text-align: center;
   line-height: 1.45;
@@ -689,8 +689,8 @@ input {
 
 .queen-orb {
   grid-area: orb;
-  width: 52px;
-  height: 52px;
+  width: 58px;
+  height: 58px;
   border-radius: 16px;
   display: grid;
   place-items: center;
@@ -718,13 +718,13 @@ input {
 }
 
 .queen-name {
-  font-size: 21px;
+  font-size: 24px;
   font-weight: 800;
   letter-spacing: -0.025em;
 }
 
 .queen-tag {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--muted);
 }
 
@@ -734,7 +734,7 @@ input {
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .queen-chips {
@@ -756,7 +756,7 @@ input {
 }
 
 .equity-value {
-  font-size: 40px;
+  font-size: 48px;
   font-weight: 800;
   letter-spacing: -0.045em;
   line-height: 1.05;
@@ -769,7 +769,7 @@ input {
 
 .equity-delta {
   margin-top: 2px;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 650;
 }
 
@@ -787,7 +787,7 @@ input {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 .equity-quick span {
@@ -797,13 +797,13 @@ input {
 .equity-quick b {
   color: var(--text-2);
   font-weight: 600;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .chart {
   position: relative;
-  height: 200px;
-  min-height: 200px;
+  height: 220px;
+  min-height: 220px;
   margin-top: 1px;
 }
 
@@ -825,7 +825,7 @@ input {
 
 .chart .axis {
   fill: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -864,12 +864,12 @@ input {
 }
 
 .tt-value {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
 }
 
 .tt-sub {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   margin-top: 1px;
 }
@@ -901,7 +901,7 @@ input {
 }
 
 .side {
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 800;
   letter-spacing: 0.06em;
 }
@@ -915,19 +915,19 @@ input {
 }
 
 .pos-symbol {
-  font-size: 15px;
+  font-size: 21px;
   font-weight: 750;
 }
 
 .pos-lev {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--gold);
   font-weight: 700;
 }
 
 .pos-size {
   margin-left: auto;
-  font-size: 14px;
+  font-size: 19px;
   font-weight: 700;
 }
 
@@ -939,7 +939,7 @@ input {
 }
 
 .pos-pnl {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 750;
 }
 
@@ -947,7 +947,7 @@ input {
   display: flex;
   flex-wrap: wrap;
   gap: 5px 10px;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -967,13 +967,13 @@ input {
 .thought-quote {
   height: 19px;
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 56px;
+  font-size: 64px;
   line-height: 0.6;
   color: rgba(154, 140, 240, 0.34);
 }
 
 .thought-text {
-  font-size: 15.5px;
+  font-size: 17px;
   line-height: 1.55;
   color: var(--text);
   letter-spacing: -0.005em;
@@ -986,7 +986,7 @@ input {
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-  font-size: 10px;
+  font-size: 11.5px;
 }
 
 .theses {
@@ -1016,7 +1016,7 @@ input {
 }
 
 .coin {
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 800;
   color: var(--gold-2);
   letter-spacing: 0.01em;
@@ -1024,11 +1024,11 @@ input {
 
 .thesis-age {
   margin-left: auto;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .thesis-text {
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 1.45;
   color: var(--text-2);
 }
@@ -1042,12 +1042,12 @@ input {
 }
 
 .invalidation .eyebrow {
-  font-size: 8.5px;
+  font-size: 9.5px;
   color: var(--red);
 }
 
 .invalidation span:last-child {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   line-height: 1.35;
 }
@@ -1103,7 +1103,7 @@ input {
 .activity-glyph {
   flex: none;
   width: 14px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.35;
 }
 
@@ -1116,7 +1116,7 @@ input {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 9.5px;
+  font-size: 10.5px;
 }
 
 .activity-kind {
@@ -1127,7 +1127,7 @@ input {
 
 .activity-body p {
   margin: 1px 0 0;
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.4;
   color: var(--text-2);
   overflow-wrap: anywhere;
@@ -1160,13 +1160,13 @@ input {
 }
 
 .worker-name {
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 750;
   color: var(--teal);
 }
 
 .worker p {
-  font-size: 11px;
+  font-size: 12.5px;
   line-height: 1.4;
   margin: 0;
 }
@@ -1191,7 +1191,7 @@ input {
   align-items: center;
   padding: 6px 0;
   border-top: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .market-head-row {
@@ -1200,7 +1200,7 @@ input {
 }
 
 .market-head-row .eyebrow {
-  font-size: 8.5px;
+  font-size: 10px;
 }
 
 .market-symbol {
@@ -1218,7 +1218,7 @@ input {
 
 .market-funding {
   text-align: right;
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 .held-dot {
@@ -1241,7 +1241,7 @@ input {
   background: var(--card-2);
   color: var(--text-2);
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.5;
   white-space: pre-wrap;
   max-height: 150px;
@@ -1268,7 +1268,7 @@ input {
   gap: 14px;
   padding-top: 7px;
   border-top: 1px solid var(--line);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 .foot-right {
@@ -1306,7 +1306,7 @@ input {
 
 .decision-row p {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.45;
   color: var(--text-2);
 }
@@ -1324,7 +1324,7 @@ input {
   grid-template-columns: 1fr auto auto;
   align-items: center;
   gap: 8px;
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 .cal-track {
@@ -1376,7 +1376,7 @@ input {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: 12.5px;
 }
 
 .tool-name {
@@ -1426,7 +1426,7 @@ input {
 
 .reject-row p {
   margin: 2px 0 0;
-  font-size: 11px;
+  font-size: 12.5px;
   line-height: 1.4;
   color: var(--text-2);
 }
@@ -1445,7 +1445,7 @@ input {
   align-items: center;
   padding: 6px 0;
   border-top: 1px solid var(--line);
-  font-size: 11.5px;
+  font-size: 13px;
 }
 
 .funding-row:first-child {
@@ -1462,7 +1462,7 @@ input {
 
 .funding-bias {
   text-align: right;
-  font-size: 10px;
+  font-size: 11.5px;
 }
 
 /* ---------- news ---------- */
@@ -1493,12 +1493,12 @@ input {
 }
 
 .news-top .eyebrow {
-  font-size: 8.5px;
+  font-size: 9.5px;
 }
 
 .news-item p {
   margin: 3px 0 0;
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.4;
   color: var(--text-2);
 }
@@ -1517,7 +1517,7 @@ input {
   gap: 8px;
   padding: 6px 0;
   border-top: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .trade-row:first-child {
