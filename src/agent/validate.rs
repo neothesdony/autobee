@@ -1,0 +1,145 @@
+use rust_decimal::Decimal;
+use serde_json::Value;
+
+use crate::agent::types::{Action, QueenDecision, QueenIntent};
+
+/// Schema layer: the decision is well-formed. A malformed decision holds,
+/// it is never guessed at.
+pub fn schema_validate(value: Value) -> Result<QueenDecision, Vec<String>> {
+    let decision: QueenDecision =
+        serde_json::from_value(value).map_err(|e| vec![e.to_string()])?;
+    check_decision(&decision)?;
+    Ok(decision)
+}
+
+pub fn check_decision(decision: &QueenDecision) -> Result<(), Vec<String>> {
+    let mut reasons = Vec::new();
+    for (i, intent) in decision.actions.iter().enumerate() {
+        match intent.action {
+            Action::Open | Action::Add => {
+                if intent.coin.is_none() {
+                    reasons.push(format!("actions[{i}]: coin required"));
+                }
+                if intent.side.is_none() {
+                    reasons.push(format!("actions[{i}]: side required"));
+                }
+                match intent.size_usd {
+                    Some(size) if size > Decimal::ZERO => {}
+                    _ => reasons.push(format!("actions[{i}]: size_usd must be positive")),
+                }
+            }
+            Action::Trim | Action::Close => {
+                if intent.coin.is_none() {
+                    reasons.push(format!("actions[{i}]: coin required"));
+                }
+            }
+            Action::Hold => {}
+        }
+        if intent.confidence.is_nan() || !(0.0..=1.0).contains(&intent.confidence) {
+            reasons.push(format!("actions[{i}]: confidence must be in 0..=1"));
+        }
+    }
+    if reasons.is_empty() {
+        Ok(())
+    } else {
+        Err(reasons)
+    }
+}
+
+/// Read-only view of venue rules. No risk opinion lives here.
+pub trait VenueView {
+    fn symbol_exists(&self, symbol: &str) -> bool;
+    fn min_notional(&self, symbol: &str) -> Decimal;
+    fn bracket_max_leverage(&self, symbol: &str, notional: Decimal) -> f64;
+    fn lot_size(&self, symbol: &str) -> Decimal;
+    fn tick_size(&self, symbol: &str) -> Decimal;
+    fn position_size(&self, symbol: &str) -> Decimal;
+}
+
+pub trait MarginView {
+    fn remaining(&self) -> Decimal;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectReason {
+    PositionCap,
+    UnknownSymbol,
+    BelowMinNotional,
+    InsufficientMargin,
+    ReduceOnlyExceedsPosition,
+    BadIntent,
+}
+
+impl RejectReason {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::PositionCap => "position_cap",
+            Self::UnknownSymbol => "unknown_symbol",
+            Self::BelowMinNotional => "below_min_notional",
+            Self::InsufficientMargin => "insufficient_margin",
+            Self::ReduceOnlyExceedsPosition => "reduce_only_exceeds_position",
+            Self::BadIntent => "bad_intent",
+        }
+    }
+}
+
+/// Physical layer: the venue can accept it. Never consults confidence,
+/// conviction, correlation, or regime.
+pub fn physical_validate(
+    mut intent: QueenIntent,
+    venue: &dyn VenueView,
+    open_count: usize,
+    max_positions: usize,
+    margin: &dyn MarginView,
+) -> Result<QueenIntent, RejectReason> {
+    if intent.action == Action::Open && open_count >= max_positions {
+        return Err(RejectReason::PositionCap);
+    }
+
+    let Some(coin) = intent.coin.clone() else {
+        return Err(RejectReason::BadIntent);
+    };
+    if !venue.symbol_exists(&coin) {
+        return Err(RejectReason::UnknownSymbol);
+    }
+
+    if matches!(intent.action, Action::Open | Action::Add) {
+        let notional = intent.size_usd.ok_or(RejectReason::BadIntent)?;
+        if notional <= Decimal::ZERO {
+            return Err(RejectReason::BadIntent);
+        }
+        if notional < venue.min_notional(&coin) {
+            return Err(RejectReason::BelowMinNotional);
+        }
+
+        let bracket_max = venue.bracket_max_leverage(&coin, notional);
+        let leverage = intent.leverage.unwrap_or(1.0);
+        if leverage > bracket_max {
+            intent.leverage = Some(bracket_max);
+        }
+        let effective = intent.leverage.unwrap_or(1.0).max(1.0);
+        let lev = Decimal::try_from(effective).unwrap_or(Decimal::ONE);
+        let initial_margin = if lev.is_zero() {
+            notional
+        } else {
+            notional / lev
+        };
+        if initial_margin > margin.remaining() {
+            return Err(RejectReason::InsufficientMargin);
+        }
+
+        // Round notional down to a whole number of lots (lot size in base units
+        // is applied by the executor once a price is known).
+        let _ = venue.lot_size(&coin);
+        let _ = venue.tick_size(&coin);
+    }
+
+    if matches!(intent.action, Action::Close | Action::Trim) {
+        let size = intent.size_usd.unwrap_or(Decimal::ZERO);
+        if size > venue.position_size(&coin) {
+            return Err(RejectReason::ReduceOnlyExceedsPosition);
+        }
+    }
+
+    Ok(intent)
+}

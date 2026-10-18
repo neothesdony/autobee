@@ -128,7 +128,9 @@ fn parse_decision(content: &str) -> QueenDecision {
         .and_then(|s| s.strip_suffix("```"))
         .unwrap_or(trimmed)
         .trim();
-    match serde_json::from_str::<QueenDecision>(trimmed) {
+    match crate::agent::validate::schema_validate(
+        serde_json::from_str::<serde_json::Value>(trimmed).unwrap_or(serde_json::Value::Null),
+    ) {
         Ok(decision) => decision,
         Err(_) => QueenDecision::hold("parse failure"),
     }

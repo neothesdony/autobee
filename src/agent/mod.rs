@@ -6,3 +6,4 @@ pub mod memory;
 pub mod perception;
 pub mod tools;
 pub mod types;
+pub mod validate;
