@@ -93,8 +93,9 @@ pub struct ToolCtx<'a> {
     pub worker: bool,
 }
 
-impl<'a> ToolCtx<'a> {
+impl ToolCtx<'_> {
     /// Same tools, read-only: write tools are refused.
+    #[must_use]
     pub fn as_worker(&self) -> Self {
         Self {
             memory: self.memory,

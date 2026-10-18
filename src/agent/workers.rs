@@ -86,7 +86,7 @@ where
 
     Ok(match result {
         Ok(mut memo) => {
-            memo.name = spec.name.clone();
+            memo.name.clone_from(&spec.name);
             memo
         }
         Err(_) => WorkerMemo {

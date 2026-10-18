@@ -82,7 +82,7 @@ impl Memory {
     }
 
     fn guard(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn append_journal(
@@ -116,7 +116,7 @@ impl Memory {
                  WHERE tags LIKE '%' || ?1 || '%'
                  ORDER BY id DESC LIMIT ?2",
             )?;
-            let rows = stmt.query_map(params![tag, n as i64], row_to_journal)?;
+            let rows = stmt.query_map(params![tag, i64::try_from(n).unwrap_or(i64::MAX)], row_to_journal)?;
             for row in rows {
                 entries.push(row?);
             }
@@ -125,7 +125,7 @@ impl Memory {
                 "SELECT id, ts, kind, coin, text, tags, decision_id
                  FROM queen_journal ORDER BY id DESC LIMIT ?1",
             )?;
-            let rows = stmt.query_map(params![n as i64], row_to_journal)?;
+            let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], row_to_journal)?;
             for row in rows {
                 entries.push(row?);
             }
@@ -277,12 +277,22 @@ impl Memory {
         let conn = self.guard();
         conn.query_row("SELECT COUNT(*) FROM decisions", [], |row| row.get(0))
     }
+
+    /// Stable, ordered rows used by replay/parity checks.
+    pub fn decision_rows(&self) -> rusqlite::Result<Vec<(i64, String, String)>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare("SELECT id, rationale, actions FROM decisions ORDER BY id")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        rows.collect()
+    }
 }
 
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 fn row_to_journal(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalEntry> {

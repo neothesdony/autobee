@@ -69,6 +69,7 @@ impl QueenLoop {
         }
     }
 
+    #[must_use]
     pub fn with_market(mut self, market: Arc<dyn MarketApi>) -> Self {
         self.market = Some(market);
         self
@@ -206,7 +207,7 @@ impl QueenLoop {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             tokio::select! {
-                _ = shutdown.cancelled() => break,
+                () = shutdown.cancelled() => break,
                 _ = tick.tick() => {
                     self.bus.publish("review_due", serde_json::json!({}));
                 }

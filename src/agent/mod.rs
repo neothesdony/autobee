@@ -7,6 +7,7 @@ pub mod r#loop;
 pub mod memory;
 pub mod metrics;
 pub mod perception;
+pub mod runtime;
 pub mod tools;
 pub mod types;
 pub mod validate;

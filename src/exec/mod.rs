@@ -7,7 +7,7 @@ use anyhow::{Result, anyhow};
 use crate::config::Config;
 use crate::exchange::binance::BinanceExecutor;
 use crate::exchange::types::Executor;
-use sim::SimExecutor;
+pub use sim::SimExecutor;
 
 /// Paper by default; the live executor only exists behind the four acks.
 pub fn build_executor(cfg: &Config) -> Result<Box<dyn Executor>> {

@@ -21,5 +21,6 @@ pub mod exchange;
 pub mod exec;
 pub mod ledger;
 pub mod redact;
+pub mod replay;
 pub mod server;
 pub mod snapshot;

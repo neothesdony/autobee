@@ -1,4 +1,14 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::anyhow;
+use autobees::agent::memory::Memory;
+use autobees::agent::runtime;
 use autobees::config::Config;
+use autobees::exec::build_executor;
+use autobees::server::{AppState, router};
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -9,7 +19,43 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let _cfg = Config::from_env()?;
-    tracing::info!("autobees boot — agent disabled");
+    let cfg = Config::from_env()?;
+    if !cfg.agent_enabled {
+        tracing::info!("{}", runtime::boot_line());
+        return Ok(());
+    }
+
+    let db_path = std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "autobees.db".into());
+    let memory = Arc::new(Memory::open(Path::new(&db_path))?);
+    let exec = build_executor(&cfg)?;
+    let exec: Arc<dyn autobees::exchange::types::Executor> = exec.into();
+    let runtime = runtime::init(&cfg, memory, exec).ok_or_else(|| anyhow!("agent not initialised"))?;
+
+    let state = AppState {
+        snapshot: runtime.queen.snapshot.clone(),
+        bus: runtime.queen.bus.clone(),
+    };
+    let port = std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(3000);
+
+    let listener = TcpListener::bind(("0.0.0.0", port)).await?;
+    tracing::info!("autobees listening on :{port}");
+
+    let shutdown = CancellationToken::new();
+    let queen = runtime.queen.clone();
+    let loop_shutdown = shutdown.clone();
+
+    tokio::select! {
+        result = axum::serve(listener, router(state)) => {
+            result?;
+        }
+        () = queen.run(loop_shutdown) => {}
+        _ = tokio::signal::ctrl_c() => {
+            shutdown.cancel();
+        }
+    }
+
     Ok(())
 }
