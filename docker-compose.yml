@@ -18,6 +18,8 @@ services:
     restart: always
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+    # The entrypoint chowns ./data to PUID:PGID, then drops privileges.
+    cap_add: [CHOWN, SETUID, SETGID]
     env_file:
       - path: .env
         required: false
@@ -116,6 +118,7 @@ services:
     depends_on: [engine]
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
     environment:
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
