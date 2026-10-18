@@ -550,6 +550,10 @@ impl QueenLoop {
     }
 
     pub async fn refresh_snapshot(&self) {
+        let headlines = match &self.news {
+            Some(news) => news.headlines().await,
+            None => Vec::new(),
+        };
         let marks = self.marks.read().await.clone();
         let funding = self.funding.read().await.clone();
         let ledger = self.ledger.read().await;
@@ -621,6 +625,10 @@ impl QueenLoop {
             .map_or(0, |meta| meta.len());
         snap.recent_activity = self.memory.recent_journal(40, None).unwrap_or_default();
         snap.workers_recent = self.memory.recent_workers(12).unwrap_or_default();
+        snap.tool_stats = self.memory.tool_stats(8).unwrap_or_default();
+        snap.calibration_rows = self.memory.calibration_rows(8).unwrap_or_default();
+        snap.recent_trades = self.memory.closed_trades(8).unwrap_or_default();
+        snap.headlines = headlines.into_iter().take(8).collect();
         snap.theses = self.memory.open_theses().unwrap_or_default();
         if let Ok(entries) = self.memory.recent_journal(1, None) {
             if let Some(entry) = entries.first() {
@@ -762,6 +770,12 @@ impl QueenLoop {
                                         .await
                                         .insert(symbol.clone(), last.close);
                                 }
+                            }
+                            if let Ok(funding) = market.funding(symbol).await {
+                                self.funding
+                                    .write()
+                                    .await
+                                    .insert(symbol.clone(), funding.rate);
                             }
                         }
                     }

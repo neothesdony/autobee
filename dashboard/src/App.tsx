@@ -1,7 +1,9 @@
-import { BookColumn } from "./components/BookColumn";
+import { EvidenceColumn } from "./components/EvidenceColumn";
 import { Header } from "./components/Header";
+import { MarketColumn } from "./components/MarketColumn";
 import { MindColumn } from "./components/MindColumn";
 import { OpsColumn } from "./components/OpsColumn";
+import { QueenColumn } from "./components/QueenColumn";
 import { ago } from "./format";
 import { useFeed } from "./useFeed";
 
@@ -13,8 +15,10 @@ export default function App() {
       <div className="ambient" aria-hidden />
       <Header snapshot={snapshot} connected={connected} />
       <main className="board">
-        <BookColumn snapshot={snapshot} />
+        <QueenColumn snapshot={snapshot} />
         <MindColumn snapshot={snapshot} events={events} />
+        <EvidenceColumn snapshot={snapshot} events={events} />
+        <MarketColumn snapshot={snapshot} connected={connected} />
         <OpsColumn snapshot={snapshot} connected={connected} />
       </main>
       <footer className="foot">

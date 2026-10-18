@@ -13,6 +13,7 @@
   --gold-2: #f4d58c;
   --violet: #9a8cf0;
   --teal: #59c6b2;
+  --blue: #6fa8ff;
   --green: #4ed08a;
   --red: #f06a75;
   --warn: #f5b84d;
@@ -38,8 +39,8 @@ body,
 }
 
 body {
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: 14px;
+  line-height: 1.45;
 }
 
 h1,
@@ -63,8 +64,8 @@ input {
   height: 100vh;
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  padding: 15px 20px 10px;
+  gap: 12px;
+  padding: 16px 22px 11px;
   overflow: hidden;
 }
 
@@ -143,7 +144,7 @@ input {
 }
 
 .eyebrow {
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 750;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -169,12 +170,12 @@ input {
 }
 
 .crest {
-  width: 45px;
-  height: 45px;
+  width: 50px;
+  height: 50px;
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: 14px;
+  border-radius: 15px;
   border: 1px solid rgba(232, 182, 76, 0.4);
   background: radial-gradient(
     circle at 32% 22%,
@@ -186,7 +187,7 @@ input {
     inset 0 1px 0 rgba(255, 255, 255, 0.13),
     0 0 30px rgba(232, 182, 76, 0.18);
   color: var(--gold-2);
-  font-size: 25px;
+  font-size: 28px;
   line-height: 1;
 }
 
@@ -195,7 +196,7 @@ input {
 }
 
 .logo {
-  font-size: 25px;
+  font-size: 28px;
   font-weight: 800;
   letter-spacing: -0.035em;
   line-height: 1.1;
@@ -209,13 +210,13 @@ input {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 8px;
   margin-top: 3px;
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 .mode {
-  font-size: 8.5px;
+  font-size: 9.5px;
   font-weight: 800;
   letter-spacing: 0.14em;
   padding: 2.5px 7px;
@@ -245,8 +246,8 @@ input {
 }
 
 .stat {
-  min-width: 106px;
-  padding: 7px 11px 8px;
+  min-width: 120px;
+  padding: 9px 13px 10px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 62%), var(--card);
@@ -256,7 +257,7 @@ input {
 }
 
 .stat-hero {
-  min-width: 154px;
+  min-width: 172px;
   border-color: rgba(232, 182, 76, 0.28);
   background:
     linear-gradient(180deg, rgba(232, 182, 76, 0.1), transparent 70%), var(--card);
@@ -264,7 +265,7 @@ input {
 }
 
 .stat-value {
-  font-size: 18px;
+  font-size: 21px;
   font-weight: 750;
   letter-spacing: -0.02em;
   line-height: 1.16;
@@ -272,11 +273,11 @@ input {
 }
 
 .stat-hero .stat-value {
-  font-size: 22px;
+  font-size: 25px;
 }
 
 .stat-sub {
-  font-size: 9px;
+  font-size: 10.5px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -288,7 +289,7 @@ input {
   flex-direction: column;
   align-items: flex-end;
   gap: 3px;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .conn {
@@ -299,12 +300,12 @@ input {
 }
 
 .clock {
-  font-size: 12.5px;
+  font-size: 14px;
   color: var(--text);
 }
 
 .uptime {
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .dot {
@@ -332,8 +333,8 @@ input {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(300px, 1.14fr) minmax(320px, 1fr) minmax(300px, 0.92fr);
-  gap: 14px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .col {
@@ -344,7 +345,7 @@ input {
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   padding: 1px 3px 12px 1px;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
@@ -367,7 +368,7 @@ input {
 }
 
 .col-mark {
-  width: 16px;
+  width: 18px;
   height: 2px;
   border-radius: 999px;
   flex: none;
@@ -384,13 +385,23 @@ input {
 }
 
 .col-mark.ops {
+  background: var(--blue);
+  box-shadow: 0 0 8px rgba(111, 168, 255, 0.6);
+}
+
+.col-mark.evidence {
+  background: var(--green);
+  box-shadow: 0 0 8px rgba(78, 208, 138, 0.55);
+}
+
+.col-mark.market {
   background: var(--teal);
   box-shadow: 0 0 8px rgba(89, 198, 178, 0.6);
 }
 
 .col-note {
   margin-left: auto;
-  font-size: 9px;
+  font-size: 10px;
   color: var(--muted);
 }
 
@@ -399,8 +410,8 @@ input {
 .card {
   position: relative;
   border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 12px 14px;
+  border-radius: 15px;
+  padding: 14px 15px;
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 38%), var(--card);
   display: flex;
@@ -474,7 +485,7 @@ input {
 }
 
 .card-sub {
-  font-size: 9px;
+  font-size: 10.5px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -482,7 +493,7 @@ input {
 }
 
 .card-value {
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 750;
   color: var(--text);
   white-space: nowrap;
@@ -492,10 +503,10 @@ input {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.02em;
-  padding: 2px 7px;
+  padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--card-2);
@@ -548,9 +559,9 @@ input {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  padding: 5px 0;
+  padding: 6px 0;
   border-top: 1px solid var(--line);
-  font-size: 10.5px;
+  font-size: 12.5px;
 }
 
 .kv-row:first-child {
@@ -587,7 +598,7 @@ input {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--muted);
 }
 
@@ -596,7 +607,7 @@ input {
 }
 
 .meter-track {
-  height: 4px;
+  height: 5px;
   background: rgba(255, 255, 255, 0.07);
   border-radius: 999px;
   overflow: hidden;
@@ -642,10 +653,10 @@ input {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  padding: 13px 10px;
+  padding: 14px 10px;
   border: 1px dashed rgba(255, 255, 255, 0.1);
   border-radius: 10px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--text-2);
   text-align: center;
   line-height: 1.45;
@@ -678,8 +689,8 @@ input {
 
 .queen-orb {
   grid-area: orb;
-  width: 49px;
-  height: 49px;
+  width: 52px;
+  height: 52px;
   border-radius: 16px;
   display: grid;
   place-items: center;
@@ -707,13 +718,13 @@ input {
 }
 
 .queen-name {
-  font-size: 19px;
+  font-size: 21px;
   font-weight: 800;
   letter-spacing: -0.025em;
 }
 
 .queen-tag {
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--muted);
 }
 
@@ -723,7 +734,7 @@ input {
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .queen-chips {
@@ -739,13 +750,13 @@ input {
 
 .equity-head {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
 }
 
 .equity-value {
-  font-size: 35px;
+  font-size: 40px;
   font-weight: 800;
   letter-spacing: -0.045em;
   line-height: 1.05;
@@ -758,22 +769,25 @@ input {
 
 .equity-delta {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 650;
 }
 
 .equity-quick {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 128px;
+  flex-direction: row;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
 }
 
 .equity-quick > div {
   display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 9.5px;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 10.5px;
 }
 
 .equity-quick span {
@@ -783,12 +797,13 @@ input {
 .equity-quick b {
   color: var(--text-2);
   font-weight: 600;
+  font-size: 12px;
 }
 
 .chart {
   position: relative;
-  height: 188px;
-  min-height: 188px;
+  height: 200px;
+  min-height: 200px;
   margin-top: 1px;
 }
 
@@ -810,7 +825,7 @@ input {
 
 .chart .axis {
   fill: var(--muted);
-  font-size: 9px;
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -849,12 +864,12 @@ input {
 }
 
 .tt-value {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
 .tt-sub {
-  font-size: 9px;
+  font-size: 10px;
   color: var(--muted);
   margin-top: 1px;
 }
@@ -900,19 +915,19 @@ input {
 }
 
 .pos-symbol {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 750;
 }
 
 .pos-lev {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--gold);
   font-weight: 700;
 }
 
 .pos-size {
   margin-left: auto;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
 }
 
@@ -924,15 +939,15 @@ input {
 }
 
 .pos-pnl {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 750;
 }
 
 .pos-px {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
-  font-size: 9px;
+  gap: 5px 10px;
+  font-size: 10.5px;
   color: var(--muted);
 }
 
@@ -950,15 +965,15 @@ input {
 }
 
 .thought-quote {
-  height: 17px;
+  height: 19px;
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 50px;
+  font-size: 56px;
   line-height: 0.6;
   color: rgba(154, 140, 240, 0.34);
 }
 
 .thought-text {
-  font-size: 13.5px;
+  font-size: 15.5px;
   line-height: 1.55;
   color: var(--text);
   letter-spacing: -0.005em;
@@ -971,7 +986,7 @@ input {
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .theses {
@@ -1001,7 +1016,7 @@ input {
 }
 
 .coin {
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 800;
   color: var(--gold-2);
   letter-spacing: 0.01em;
@@ -1009,11 +1024,11 @@ input {
 
 .thesis-age {
   margin-left: auto;
-  font-size: 8.5px;
+  font-size: 10px;
 }
 
 .thesis-text {
-  font-size: 11px;
+  font-size: 12.5px;
   line-height: 1.45;
   color: var(--text-2);
 }
@@ -1027,12 +1042,12 @@ input {
 }
 
 .invalidation .eyebrow {
-  font-size: 7.5px;
+  font-size: 8.5px;
   color: var(--red);
 }
 
 .invalidation span:last-child {
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--muted);
   line-height: 1.35;
 }
@@ -1087,8 +1102,8 @@ input {
 
 .activity-glyph {
   flex: none;
-  width: 13px;
-  font-size: 10.5px;
+  width: 14px;
+  font-size: 12px;
   line-height: 1.35;
 }
 
@@ -1101,7 +1116,7 @@ input {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 8px;
+  font-size: 9.5px;
 }
 
 .activity-kind {
@@ -1112,7 +1127,7 @@ input {
 
 .activity-body p {
   margin: 1px 0 0;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.4;
   color: var(--text-2);
   overflow-wrap: anywhere;
@@ -1145,13 +1160,13 @@ input {
 }
 
 .worker-name {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 750;
   color: var(--teal);
 }
 
 .worker p {
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1.4;
   margin: 0;
 }
@@ -1174,9 +1189,9 @@ input {
   grid-template-columns: 1.25fr 0.8fr 0.8fr;
   gap: 8px;
   align-items: center;
-  padding: 5px 0;
+  padding: 6px 0;
   border-top: 1px solid var(--line);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .market-head-row {
@@ -1185,7 +1200,7 @@ input {
 }
 
 .market-head-row .eyebrow {
-  font-size: 7.5px;
+  font-size: 8.5px;
 }
 
 .market-symbol {
@@ -1203,7 +1218,7 @@ input {
 
 .market-funding {
   text-align: right;
-  font-size: 9px;
+  font-size: 10.5px;
 }
 
 .held-dot {
@@ -1220,13 +1235,13 @@ input {
 
 .playbook-body {
   margin: 0;
-  padding: 8px 9px;
+  padding: 9px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--card-2);
   color: var(--text-2);
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11.5px;
   line-height: 1.5;
   white-space: pre-wrap;
   max-height: 150px;
@@ -1253,11 +1268,260 @@ input {
   gap: 14px;
   padding-top: 7px;
   border-top: 1px solid var(--line);
-  font-size: 9px;
+  font-size: 10.5px;
 }
 
 .foot-right {
   margin-left: auto;
+}
+
+
+/* ---------- decision ledger ---------- */
+
+.decisions {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.decision-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.decision-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.decision-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.decision-row p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+/* ---------- calibration ---------- */
+
+.calibration {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cal-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+}
+
+.cal-track {
+  position: relative;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.cal-said,
+.cal-real {
+  position: absolute;
+  left: 0;
+  height: 3px;
+  border-radius: 999px;
+}
+
+.cal-said {
+  top: 1px;
+  background: var(--violet);
+}
+
+.cal-real {
+  bottom: 1px;
+  background: var(--gold);
+}
+
+.cal-values {
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+/* ---------- tool usage ---------- */
+
+.tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tool-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tool-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.tool-name {
+  font-weight: 650;
+  color: var(--text-2);
+}
+
+.tool-track {
+  height: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.tool-track > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2f8f80, var(--teal));
+}
+
+/* ---------- rejects ---------- */
+
+.rejects {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.reject-row {
+  padding: 7px 0 7px 7px;
+  border-top: 1px solid var(--line);
+  border-left: 2px solid rgba(240, 106, 117, 0.4);
+}
+
+.reject-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.reject-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.reject-row p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+/* ---------- funding ---------- */
+
+.funding {
+  display: flex;
+  flex-direction: column;
+}
+
+.funding-row {
+  display: grid;
+  grid-template-columns: 1.2fr 0.8fr 0.8fr;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+}
+
+.funding-row:first-child {
+  border-top: 0;
+}
+
+.funding-symbol {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 650;
+  color: var(--text-2);
+}
+
+.funding-bias {
+  text-align: right;
+  font-size: 10px;
+}
+
+/* ---------- news ---------- */
+
+.news {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.news-item {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.news-item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.news-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.news-top .eyebrow {
+  font-size: 8.5px;
+}
+
+.news-item p {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+/* ---------- closed trades ---------- */
+
+.trades {
+  display: flex;
+  flex-direction: column;
+}
+
+.trade-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.trade-row:first-child {
+  border-top: 0;
 }
 
 /* ---------- motion ---------- */
@@ -1308,7 +1572,7 @@ input {
 
 /* ---------- responsive ---------- */
 
-@media (max-width: 1280px) {
+@media (max-width: 1500px) {
   html,
   body,
   #root {
@@ -1323,7 +1587,7 @@ input {
   }
 
   .board {
-    grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     align-items: start;
   }
 
@@ -1332,19 +1596,6 @@ input {
     mask-image: none;
   }
 
-  .ops {
-    grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    align-items: start;
-  }
-
-  .ops .col-head {
-    grid-column: 1 / -1;
-  }
-}
-
-@media (max-width: 980px) {
   .top {
     grid-template-columns: 1fr auto;
   }
@@ -1359,17 +1610,15 @@ input {
   .stats > div {
     flex: none;
   }
+}
 
+@media (max-width: 1100px) {
   .board {
-    grid-template-columns: 1fr;
-  }
-
-  .ops {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 680px) {
+@media (max-width: 700px) {
   .app {
     padding: 12px;
   }
@@ -1397,7 +1646,7 @@ input {
     min-width: 0;
   }
 
-  .ops {
+  .board {
     grid-template-columns: 1fr;
   }
 
@@ -1410,7 +1659,7 @@ input {
   }
 
   .equity-value {
-    font-size: 30px;
+    font-size: 34px;
   }
 
   .foot {

@@ -1,7 +1,5 @@
-import { useMemo } from "react";
-
-import { ago, compact, num } from "../format";
-import type { FeedEvent, JournalEntry, Snapshot } from "../useFeed";
+import { ago, num } from "../format";
+import type { FeedEvent, Snapshot } from "../useFeed";
 import { Card, CardHead, Chip, Empty } from "./ui";
 
 export function MindColumn({
@@ -16,12 +14,13 @@ export function MindColumn({
       <div className="col-head">
         <span className="col-mark mind" aria-hidden />
         <span className="eyebrow">the mind</span>
-        <span className="col-note">reasoning &amp; evidence</span>
+        <span className="col-note">reasoning &amp; edge</span>
       </div>
       <ThoughtCard snapshot={snapshot} events={events} />
       <ThesisCard snapshot={snapshot} />
-      <ActivityCard snapshot={snapshot} events={events} />
-      <WorkersCard snapshot={snapshot} events={events} />
+      <DecisionCard snapshot={snapshot} />
+      <PlaybookCard snapshot={snapshot} />
+      <CalibrationCard snapshot={snapshot} />
     </div>
   );
 }
@@ -91,173 +90,112 @@ function ThesisCard({ snapshot }: { snapshot: Snapshot | null }) {
   );
 }
 
-interface ActivityRow {
-  key: string;
-  at: number;
-  kind: string;
-  text: string;
-}
-
-const ACTIVITY_META: Record<string, { glyph: string; label: string; tone: string }> = {
-  hold: { glyph: "◦", label: "hold", tone: "muted" },
-  thought: { glyph: "✦", label: "thought", tone: "gold" },
-  thesis: { glyph: "◆", label: "thesis", tone: "gold" },
-  validation_reject: { glyph: "✕", label: "rejected", tone: "red" },
-  tool_call: { glyph: "⌘", label: "tool", tone: "violet" },
-  worker_spawned: { glyph: "⚒", label: "worker", tone: "teal" },
-  worker_memo: { glyph: "✎", label: "memo", tone: "teal" },
-  review_due: { glyph: "◷", label: "review", tone: "muted" },
-  playbook_change: { glyph: "▤", label: "playbook", tone: "violet" },
-  perception: { glyph: "◉", label: "perception", tone: "violet" },
-  lesson: { glyph: "✧", label: "lesson", tone: "teal" }
-};
-
-function liveText(event: FeedEvent): string {
-  const p = event.payload;
-  switch (event.kind) {
-    case "thought":
-      return String(p.rationale ?? "");
-    case "thesis":
-      return `${String(p.coin ?? "—")} · ${String(p.edge_class ?? "")} — ${String(p.thesis ?? "")}`;
-    case "validation_reject":
-      return `${String(p.coin ?? "—")} · ${String(p.reason ?? "")}`;
-    case "tool_call":
-      return `${String(p.tool ?? "tool")} ${p.ok ? "ok" : `failed${p.reason ? `: ${String(p.reason)}` : ""}`}`;
-    case "worker_spawned":
-      return `${String(p.name ?? "worker")} · ${String(p.question ?? "")}`;
-    case "worker_memo":
-      return `${String(p.name ?? "worker")} · ${String(p.findings ?? "")}`;
-    case "playbook_change":
-      return `playbook ${String(p.status ?? "change")}`;
-    case "review_due":
-      return "review due";
-    default:
-      return event.kind;
-  }
-}
-
-function ActivityCard({
-  snapshot,
-  events
-}: {
-  snapshot: Snapshot | null;
-  events: FeedEvent[];
-}) {
-  const rows = useMemo(() => {
-    const live: ActivityRow[] = events
-      .filter((e) => e.kind !== "snapshot")
-      .map((e) => ({
-        key: `e-${e.kind}-${e.at}-${liveText(e).slice(0, 24)}`,
-        at: Math.floor(e.at / 1000),
-        kind: e.kind,
-        text: liveText(e)
-      }));
-    const history: ActivityRow[] = (snapshot?.recent_activity ?? []).map((j: JournalEntry) => ({
-      key: `j-${j.id}`,
-      at: j.ts,
-      kind: j.kind,
-      text: j.text
-    }));
-    const seen = new Set<string>();
-    return [...live, ...history]
-      .sort((a, b) => b.at - a.at)
-      .filter((row) => {
-        const key = `${row.kind}:${row.text}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .slice(0, 26);
-  }, [events, snapshot?.recent_activity]);
+function DecisionCard({ snapshot }: { snapshot: Snapshot | null }) {
+  const seen = new Set<string>();
+  const rows = (snapshot?.recent_activity ?? [])
+    .filter((j) => ["thesis", "hold", "validation_reject"].includes(j.kind))
+    .filter((j) => {
+      const key = `${j.kind}:${j.text}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 5);
 
   return (
-    <Card className="activity-card">
-      <CardHead eyebrow="activity" value={rows.length} sub="newest first" tone="violet" />
+    <Card className="decision-card" tone="gold">
+      <CardHead
+        eyebrow="decision ledger"
+        value={snapshot?.decisions ?? 0}
+        sub="last five"
+        tone="gold"
+      />
       {rows.length === 0 ? (
         <Empty>
-          <span className="dim">No activity yet. The first cycle writes here.</span>
+          <span className="dim">No decisions recorded yet.</span>
         </Empty>
       ) : (
-        <ol className="activity">
-          {rows.map((row) => {
-            const meta = ACTIVITY_META[row.kind] ?? { glyph: "·", label: row.kind, tone: "muted" };
+        <div className="decisions">
+          {rows.map((j) => {
+            const tone = j.kind === "validation_reject" ? "red" : j.kind === "hold" ? "neutral" : "gold";
             return (
-              <li className={`activity-row tone-${meta.tone}`} key={row.key}>
-                <span className={`activity-glyph text-${meta.tone}`} aria-hidden>
-                  {meta.glyph}
-                </span>
-                <div className="activity-body">
-                  <div className="activity-meta">
-                    <span className={`activity-kind text-${meta.tone}`}>{meta.label}</span>
-                    <span className="dim num">{ago(row.at)}</span>
-                  </div>
-                  <p className={row.kind === "hold" ? "dim" : ""}>{row.text}</p>
+              <div className="decision-row" key={j.id}>
+                <div className="decision-top">
+                  <Chip tone={tone}>{j.kind === "validation_reject" ? "rejected" : j.kind}</Chip>
+                  <span className="dim num">{ago(j.ts)}</span>
                 </div>
-              </li>
+                <p>
+                  {j.coin ? <span className="coin">{j.coin}</span> : null}
+                  {j.coin ? " · " : ""}
+                  {j.text}
+                </p>
+              </div>
             );
           })}
-        </ol>
+        </div>
       )}
     </Card>
   );
 }
 
-function WorkersCard({
-  snapshot,
-  events
-}: {
-  snapshot: Snapshot | null;
-  events: FeedEvent[];
-}) {
-  const live = events
-    .filter((e) => e.kind === "worker_spawned" || e.kind === "worker_memo")
-    .slice(0, 8);
-  const history = snapshot?.workers_recent ?? [];
-  const count = snapshot?.workers ?? history.length;
-
+function PlaybookCard({ snapshot }: { snapshot: Snapshot | null }) {
+  const body = (snapshot?.playbook_body ?? "").trim();
   return (
-    <Card className="workers-card">
-      <CardHead eyebrow="the staff" value={count} sub="workers commissioned" tone="teal" />
-      {live.length === 0 && history.length === 0 ? (
-        <Empty>
-          <span className="dim">No workers commissioned.</span>
-          <span className="dim">The Queen can hire read-only researchers during a cycle.</span>
-        </Empty>
-      ) : live.length > 0 ? (
-        <div className="workers">
-          {live.map((e, i) => {
-            const name = String(e.payload.name ?? "worker");
-            const memo = e.kind === "worker_memo";
-            const text = memo
-              ? String(e.payload.findings ?? "")
-              : String(e.payload.question ?? "");
-            return (
-              <div className="worker" key={`${e.kind}-${i}-${name}`}>
-                <div className="worker-top">
-                  <span className="worker-name">{name}</span>
-                  <Chip tone={memo ? "teal" : "neutral"}>{memo ? "memo" : "spawned"}</Chip>
-                </div>
-                <p className="dim">{text}</p>
-                {memo ? (
-                  <span className="num dim">confidence {num(e.payload.confidence).toFixed(2)}</span>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
+    <Card className="playbook-card" tone="violet">
+      <CardHead
+        eyebrow="playbook"
+        value={`v${snapshot?.playbook_version ?? 0}`}
+        sub={snapshot?.playbook_reason || "empty"}
+        tone="violet"
+      />
+      {body ? (
+        <pre className="playbook-body">{body}</pre>
       ) : (
-        <div className="workers">
-          {history.slice(0, 6).map((w, i) => (
-            <div className="worker" key={`${w.created}-${i}-${w.name}`}>
-              <div className="worker-top">
-                <span className="worker-name">{w.name}</span>
-                <span className="dim num">{ago(w.created)}</span>
+        <Empty>
+          <span className="dim">No playbook yet.</span>
+          <span className="dim">The Queen starts from an empty page and earns her rules.</span>
+        </Empty>
+      )}
+    </Card>
+  );
+}
+
+function CalibrationCard({ snapshot }: { snapshot: Snapshot | null }) {
+  const rows = snapshot?.calibration_rows ?? [];
+  const mean = num(snapshot?.calibration);
+  return (
+    <Card className="calibration-card">
+      <CardHead
+        eyebrow="calibration"
+        value={mean.toFixed(3)}
+        sub={`${rows.length} scored entries`}
+        tone="gold"
+      />
+      {rows.length === 0 ? (
+        <Empty>
+          <span className="dim">No calibration samples yet.</span>
+          <span className="dim">Said vs realised appears after closed trades.</span>
+        </Empty>
+      ) : (
+        <div className="calibration">
+          {rows.map((row, i) => (
+            <div className="cal-row" key={i}>
+              <div className="cal-track" aria-hidden>
+                <span
+                  className="cal-said"
+                  style={{ width: `${Math.min(100, Math.max(0, row.said * 100))}%` }}
+                />
+                <span
+                  className="cal-real"
+                  style={{ width: `${Math.min(100, Math.max(0, row.realised * 100))}%` }}
+                />
               </div>
-              <p className="dim">{w.question}</p>
-              <div className="worker-foot">
-                <Chip tone="teal">{w.outcome || "recorded"}</Chip>
-                <span className="num dim">{compact(w.tokens)} tok</span>
-              </div>
+              <span className="num cal-values">
+                {Math.round(row.said * 100)}% → {Math.round(row.realised * 100)}%
+              </span>
+              <span className={`num ${row.brier <= 0.25 ? "good" : "bad"}`}>
+                {row.brier.toFixed(3)}
+              </span>
             </div>
           ))}
         </div>

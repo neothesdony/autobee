@@ -3,8 +3,10 @@ use std::collections::HashMap;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::memory::{JournalEntry, Thesis, WorkerRow};
+use crate::agent::memory::{CalibrationRow, JournalEntry, Thesis, ToolStat, WorkerRow};
+use crate::agent::metrics::ClosedTrade;
 use crate::ledger::Position;
+use crate::market::rss_news::Headline;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EquityPoint {
@@ -54,6 +56,10 @@ pub struct Snapshot {
     pub theses: Vec<Thesis>,
     pub recent_activity: Vec<JournalEntry>,
     pub workers_recent: Vec<WorkerRow>,
+    pub tool_stats: Vec<ToolStat>,
+    pub calibration_rows: Vec<CalibrationRow>,
+    pub recent_trades: Vec<ClosedTrade>,
+    pub headlines: Vec<Headline>,
     pub watchlist: Vec<String>,
     pub max_positions: usize,
     pub trigger: String,

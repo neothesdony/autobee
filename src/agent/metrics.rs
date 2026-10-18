@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 
 use crate::agent::types::EdgeClass;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClosedTrade {
     pub edge_class: EdgeClass,
     pub pnl: Decimal,

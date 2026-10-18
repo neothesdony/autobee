@@ -25,6 +25,28 @@ export interface JournalEntry {
   decision_id: number | null;
 }
 
+export interface ToolStat {
+  tool: string;
+  uses: number;
+  hits: number;
+}
+
+export interface CalibrationRow {
+  said: number;
+  realised: number;
+  brier: number;
+}
+
+export interface ClosedTrade {
+  edge_class: string;
+  pnl: string;
+}
+
+export interface Headline {
+  title: string;
+  ts: number;
+}
+
 export interface WorkerRow {
   name: string;
   question: string;
@@ -84,6 +106,10 @@ export interface Snapshot {
   theses: Thesis[];
   recent_activity: JournalEntry[];
   workers_recent: WorkerRow[];
+  tool_stats: ToolStat[];
+  calibration_rows: CalibrationRow[];
+  recent_trades: ClosedTrade[];
+  headlines: Headline[];
   watchlist: string[];
   max_positions: number;
   trigger: string;

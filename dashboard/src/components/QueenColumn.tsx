@@ -3,13 +3,13 @@ import type { Snapshot } from "../useFeed";
 import { EquityChart } from "./EquityChart";
 import { Card, CardHead, Chip, Empty, Meter, Rows } from "./ui";
 
-export function BookColumn({ snapshot }: { snapshot: Snapshot | null }) {
+export function QueenColumn({ snapshot }: { snapshot: Snapshot | null }) {
   return (
     <div className="col book">
       <div className="col-head">
         <span className="col-mark book" aria-hidden />
-        <span className="eyebrow">the book</span>
-        <span className="col-note">money &amp; risk</span>
+        <span className="eyebrow">the queen</span>
+        <span className="col-note">book &amp; risk</span>
       </div>
       <QueenCard snapshot={snapshot} />
       <EquityCard snapshot={snapshot} />

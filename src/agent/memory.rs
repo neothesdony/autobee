@@ -53,6 +53,20 @@ impl Default for Playbook {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolStat {
+    pub tool: String,
+    pub uses: i64,
+    pub hits: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalibrationRow {
+    pub said: f64,
+    pub realised: f64,
+    pub brier: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerRow {
     pub name: String,
     pub question: String,
@@ -327,6 +341,38 @@ impl Memory {
     pub fn worker_count(&self) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.query_row("SELECT COUNT(*) FROM queen_workers", [], |row| row.get(0))
+    }
+
+    pub fn tool_stats(&self, n: usize) -> rusqlite::Result<Vec<ToolStat>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT tool, uses, hits FROM queen_tool_stats
+             ORDER BY uses DESC, tool ASC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
+            Ok(ToolStat {
+                tool: row.get(0)?,
+                uses: row.get(1)?,
+                hits: row.get(2)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn calibration_rows(&self, n: usize) -> rusqlite::Result<Vec<CalibrationRow>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT said, realised, brier FROM queen_calibration
+             ORDER BY ts DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
+            Ok(CalibrationRow {
+                said: row.get(0)?,
+                realised: row.get(1)?,
+                brier: row.get(2)?,
+            })
+        })?;
+        rows.collect()
     }
 
     pub fn recent_workers(&self, n: usize) -> rusqlite::Result<Vec<WorkerRow>> {
