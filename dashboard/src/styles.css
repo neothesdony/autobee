@@ -901,7 +901,7 @@ input {
 }
 
 .side {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.06em;
 }
@@ -915,19 +915,19 @@ input {
 }
 
 .pos-symbol {
-  font-size: 21px;
+  font-size: 23px;
   font-weight: 750;
 }
 
 .pos-lev {
-  font-size: 12px;
+  font-size: 14px;
   color: var(--gold);
   font-weight: 700;
 }
 
 .pos-size {
   margin-left: auto;
-  font-size: 19px;
+  font-size: 20px;
   font-weight: 700;
 }
 
@@ -935,7 +935,7 @@ input {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  font-size: 9.5px;
+  font-size: 12px;
 }
 
 .pos-pnl {
