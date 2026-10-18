@@ -219,6 +219,9 @@ fn message_json(message: &ChatMessage) -> Value {
 pub const WAKE: &str = "Wake. Inspect the market with your tools, then return the final JSON decision. \
 If there is no edge, return actions: [] and state why.";
 
+const FINAL_NUDGE: &str =
+    "You have reached the step budget. Return ONLY the final JSON decision now. Do not call tools.";
+
 /// The Queen's multi-step tool loop over an OpenAI-compatible endpoint.
 pub struct ChatToolBrain<T: ChatTransport> {
     transport: T,
@@ -252,11 +255,12 @@ impl<T: ChatTransport> ChatToolBrain<T> {
         budget: Budget,
         ctx: &ToolCtx<'_>,
     ) -> QueenDecision {
-        for _ in 0..budget.steps {
+        for step in 0..budget.steps {
+            let final_step = step + 1 >= budget.steps;
             // The system prompt is session state, not a chat turn: prepend it
             // on every request. A wake turn is added when the caller supplied
             // no user message, so the provider never receives `messages: []`.
-            let mut wire = Vec::with_capacity(session.messages.len() + 1);
+            let mut wire = Vec::with_capacity(session.messages.len() + 2);
             wire.push(ChatMessage {
                 role: "system".into(),
                 content: Some(session.system.clone()),
@@ -271,12 +275,20 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             } else {
                 wire.extend(session.messages.iter().cloned());
             }
+            if final_step {
+                wire.push(ChatMessage {
+                    role: "user".into(),
+                    content: Some(FINAL_NUDGE.into()),
+                    ..Default::default()
+                });
+            }
 
-            let response = match self
-                .transport
-                .complete(&session.model, &wire, &self.definitions)
-                .await
-            {
+            let tools = if final_step {
+                &[][..]
+            } else {
+                self.definitions.as_slice()
+            };
+            let response = match self.transport.complete(&session.model, &wire, tools).await {
                 Ok(response) => response,
                 Err(err) => return QueenDecision::hold(format!("transport failure: {err}")),
             };

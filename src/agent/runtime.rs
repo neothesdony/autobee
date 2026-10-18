@@ -132,7 +132,9 @@ pub fn init(
             ToolName::LessonWrite,
             ToolName::PlaybookWrite,
             ToolName::SpawnWorker,
-            ToolName::Order,
+            // Orders are deliberately not a model tool. The Queen's actions
+            // go through check_decision + physical_validate before execution;
+            // a direct order tool would bypass that gate.
         ];
         Box::new(BrainMaker {
             brain: ChatToolBrain::new(SharedChat(chat.clone()), tools).with_spend(spend.clone()),

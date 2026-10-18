@@ -630,8 +630,18 @@ impl QueenLoop {
         snap.recent_trades = self.memory.closed_trades(8).unwrap_or_default();
         snap.headlines = headlines.into_iter().take(8).collect();
         snap.theses = self.memory.open_theses().unwrap_or_default();
-        if let Ok(entries) = self.memory.recent_journal(1, None) {
-            if let Some(entry) = entries.first() {
+        // The last thought is a Queen rationale, not the perception score
+        // that arrives just before it. Prefer thinking, then a hold/reject.
+        if let Ok(entries) = self.memory.recent_journal(8, None) {
+            let entry = entries
+                .iter()
+                .find(|e| matches!(e.kind.as_str(), "thesis" | "lesson" | "thought"))
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .find(|e| matches!(e.kind.as_str(), "hold" | "validation_reject"))
+                });
+            if let Some(entry) = entry {
                 snap.last_thought = Some(entry.text.clone());
             }
         }
