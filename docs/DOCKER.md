@@ -63,7 +63,8 @@ Two independent choices.
 | `none` | the Queen holds |
 
 Set `AGENT_DEEP_API_KEY` for hosted providers. `AGENT_DEEP_TIMEOUT_MS` defaults
-to 8000.
+to 8000. The daily cap (`AGENT_DAILY_USD_CAP`) trips only when
+`AGENT_USD_PER_MTOK` is set; `0` means price unknown and leaves it inert.
 
 ## Live switch
 
@@ -158,7 +159,7 @@ want a quiet host.
 ## Verified
 
 ```sh
-cargo test                                   # 71/71
+cargo test                                   # 76/76
 docker compose build                         # engine + web + backup
 curl -fsS http://127.0.0.1:18080/            # 200
 curl -fsS http://127.0.0.1:18080/health      # ok

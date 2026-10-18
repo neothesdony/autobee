@@ -8,15 +8,15 @@ against the code. Updated after the gap-fix pass.
 | Gap | Now |
 |---|---|
 | No Binance market data | `binance/public.rs` (`MarketApi`), `parse.rs`, `brackets.rs`, `venue.rs`; wired in `main` |
-| Triggers not wired | `agent/triggers.rs` (ATR/move/stop/funding); `run()` evaluates them every 10s |
+| Triggers not wired | `run()` evaluates review, candle close (`AGENT_WATCHLIST` + `AGENT_TRIGGER_CANDLE`), ATR move, stop proximity, funding flip, and news every 10s |
 | Workers not callable | `spawn_worker` tool + `BrainWorkerService` (pool, deadline, read-only, memo) |
 | No memory retrieval | `Memory::context_pack` (playbook, theses, journal, calibration) fed into the brain each cycle |
 | Perception not called | `cycle` calls `perceive` when `TYPESAFE_API_KEY` is set; journaled as `perception` |
 | Tool stubs | `indicators` (SMA/EMA/RSI/ATR), `news` (RSS: Cointelegraph/Decrypt/CoinDesk, 45m TTL, keyword sentiment), `calibration` (summary + buckets) |
-| Evolution only a gate | Real `shadow_run` paper replay; cadence emits `playbook_change`; `playbook_write` tool stores inactive candidates |
+| Evolution only a gate | Real `shadow_run` paper replay; cadence emits `playbook_change`; `playbook_write` stores inactive candidates. Automatic shadow→promote is still not loop-driven. |
 | Dashboard placeholders | Snapshot carries `closed_trades`, `calibration`, `shadow`; readiness strip reads them |
 | Shallow replay | `tests/replay.rs` replays the full cycle and compares decisions + book |
-| Executor no rounding/stops | `round_step` for tick/lot, bracket-aware leverage, `STOP_MARKET` and `TAKE_PROFIT_MARKET` |
+| Executor no rounding/stops | `round_step` for tick/lot, bracket-aware leverage, `STOP_MARKET`/`TAKE_PROFIT_MARKET`, `SIM_FEE_BPS` paper fees |
 | No evidence archive | `data/market-*` JSONL, decisions, equity, theses, calibration, fills, rejections, `metrics/daily-*.json`, `playbook/vN.md`, `workers/`, `runs/`, opt-in `traces/` |
 | Kill-switch parity | `runtime::init` returns `None`, boot line asserted |
 
@@ -27,9 +27,13 @@ against the code. Updated after the gap-fix pass.
 - **`AGENT_PROVIDER`** selects `laya` (default), `jev`/`typesafe`, `other`, or `none` for perception; `AGENT_DEEP_PROVIDER` selects the OpenAI-compatible brain.
 - **Evolution**: the cadence marks a proposal due and the `playbook_write` tool stores a candidate; the promotion gate is code-owned and tested, but a full automatic propose→shadow→promote cycle still needs a model-authored body.
 - **Paper starting equity** comes from `AUTOBEES_START_CASH` (default 10000); it is not reconciled from a venue balance.
+- **Daily USD cap** is enforced only when `AGENT_USD_PER_MTOK` is set; `0` means price unknown and leaves the cap inert.
+- **Funding booking and reconciliation** from beebots are not ported yet.
+- **Position-management heuristics** from beebots are not ported; the Queen owns entry/exit.
+- **`AGENT_SHADOW_TRADES`** is displayed and used by the gate, but a real shadow re-decision window is not loop-driven.
 
 ## Test evidence
 
-`cargo test` → 72/72 (+1 ignored live-RSS test, run with `--ignored`). `cargo clippy --all-targets -- -D warnings` clean.
+`cargo test` → 76/76 (+1 ignored live-RSS test, run with `--ignored`). `cargo clippy --all-targets -- -D warnings` clean.
 `docker compose build` → engine, web, backup. Full stack verified on
 `WEB_HTTP_PORT=18080` (dashboard 200, `/health` ok, `/snapshot`, SSE).

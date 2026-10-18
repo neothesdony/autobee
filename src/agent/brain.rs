@@ -10,7 +10,12 @@ use crate::archive::Archive;
 #[derive(Debug, Clone)]
 pub struct Budget {
     pub steps: u32,
-    pub usd: Decimal,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -39,6 +44,7 @@ pub struct ToolCall {
 pub struct ChatResponse {
     pub content: Option<String>,
     pub tool_calls: Vec<ToolCall>,
+    pub usage: Usage,
 }
 
 #[async_trait]
@@ -144,9 +150,21 @@ impl ChatTransport for HttpChat {
             );
         }
 
+        let usage = Usage {
+            input_tokens: value["usage"]["prompt_tokens"]
+                .as_u64()
+                .or_else(|| value["usage"]["input_tokens"].as_u64())
+                .unwrap_or(0),
+            output_tokens: value["usage"]["completion_tokens"]
+                .as_u64()
+                .or_else(|| value["usage"]["output_tokens"].as_u64())
+                .unwrap_or(0),
+        };
+
         Ok(ChatResponse {
             content,
             tool_calls,
+            usage,
         })
     }
 }
@@ -182,11 +200,22 @@ fn message_json(message: &ChatMessage) -> Value {
 pub struct ChatToolBrain<T: ChatTransport> {
     transport: T,
     tools: Vec<ToolName>,
+    spend: Option<Arc<crate::agent::spend::SpendTracker>>,
 }
 
 impl<T: ChatTransport> ChatToolBrain<T> {
     pub fn new(transport: T, tools: Vec<ToolName>) -> Self {
-        Self { transport, tools }
+        Self {
+            transport,
+            tools,
+            spend: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_spend(mut self, spend: Arc<crate::agent::spend::SpendTracker>) -> Self {
+        self.spend = Some(spend);
+        self
     }
 
     /// Run until a final JSON decision or the step budget is exhausted.
@@ -206,6 +235,13 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                 Ok(response) => response,
                 Err(err) => return QueenDecision::hold(format!("transport failure: {err}")),
             };
+
+            if let Some(spend) = &self.spend {
+                spend.charge(response.usage.input_tokens, response.usage.output_tokens);
+                if spend.remaining() <= Decimal::ZERO {
+                    return QueenDecision::hold("daily cap");
+                }
+            }
 
             if !response.tool_calls.is_empty() {
                 session.messages.push(ChatMessage {

@@ -68,6 +68,7 @@ impl Ledger {
     pub fn apply_fill(&mut self, fill: &Fill) -> Result<(), LedgerError> {
         let signed = fill.side.signum() * fill.qty;
         let mut remove = false;
+        self.cash -= fill.fee;
 
         if let Some(pos) = self.positions.get_mut(&fill.symbol) {
             let old_qty = pos.qty;

@@ -9,8 +9,8 @@ use tokio::sync::Semaphore;
 
 use crate::agent::brain::{Budget, ChatMessage, ChatToolBrain, ChatTransport, Session};
 use crate::agent::memory::WorkerRecord;
+use crate::agent::spend::SpendTracker;
 use crate::agent::tools::{ToolCtx, ToolError, ToolErrorCode, ToolName, ToolOutput, call};
-use rust_decimal::Decimal;
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -165,6 +165,7 @@ pub struct BrainWorkerService {
     pub model: String,
     pub max_tokens: u32,
     pub deadline_ms: u64,
+    pub spend: Option<Arc<SpendTracker>>,
 }
 
 #[async_trait]
@@ -180,10 +181,14 @@ impl WorkerService for BrainWorkerService {
         let pool = self.pool.clone();
         let chat = self.chat.clone();
         let model = self.model.clone();
+        let spend = self.spend.clone();
         let run_spec = spec.clone();
 
         match spawn_worker(&spec, &pool, async move {
-            let brain = ChatToolBrain::new(SharedChat(chat), run_spec.tools.clone());
+            let mut brain = ChatToolBrain::new(SharedChat(chat), run_spec.tools.clone());
+            if let Some(spend) = spend {
+                brain = brain.with_spend(spend);
+            }
             let mut session = Session {
                 model,
                 system: WORKER_SYSTEM.to_string(),
@@ -198,8 +203,7 @@ impl WorkerService for BrainWorkerService {
                 .run(
                     &mut session,
                     Budget {
-                        steps: 3,
-                        usd: Decimal::ZERO,
+                        steps: (run_spec.budget_tokens / 512).clamp(1, 6),
                     },
                     &worker_ctx,
                 )

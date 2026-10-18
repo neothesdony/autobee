@@ -51,7 +51,7 @@ pub fn score_headlines(text: &str) -> f64 {
     }
 }
 
-fn mentions_coin(title: &str, coin: &str) -> bool {
+pub fn mentions(title: &str, coin: &str) -> bool {
     let coin = coin.to_uppercase();
     let tag = format!("{coin}USD");
     title
@@ -79,7 +79,7 @@ pub fn mentions_from_titles(
         }
         let index = lookback_hours as usize - 1 - age as usize;
         for coin in coins {
-            if mentions_coin(&item.title, coin) {
+            if mentions(&item.title, coin) {
                 if let Some(bucket) = buckets.get_mut(&coin.to_uppercase()) {
                     bucket[index] += 1;
                 }

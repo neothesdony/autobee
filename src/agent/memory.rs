@@ -305,6 +305,20 @@ impl Memory {
     }
 
     /// Stable, ordered rows used by replay/parity checks.
+    /// One tool call: `uses` always, `hits` on success.
+    pub fn bump_tool(&self, tool: &str, hit: bool) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO queen_tool_stats (tool, regime, uses, hits, usefulness)
+             VALUES (?1, 'all', 1, ?2, 0)
+             ON CONFLICT(tool, regime) DO UPDATE SET
+                uses = uses + 1,
+                hits = hits + ?2",
+            params![tool, i64::from(hit)],
+        )?;
+        Ok(())
+    }
+
     /// Fold the WAL back into the main database before exit.
     pub fn checkpoint(&self) -> rusqlite::Result<()> {
         let conn = self.guard();

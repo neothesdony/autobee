@@ -13,6 +13,7 @@ pub struct BinanceExecutor {
     base: String,
     api_key: String,
     api_secret: String,
+    margin_mode: String,
 }
 
 impl BinanceExecutor {
@@ -20,12 +21,14 @@ impl BinanceExecutor {
         base: impl Into<String>,
         api_key: impl Into<String>,
         api_secret: impl Into<String>,
+        margin_mode: impl Into<String>,
     ) -> Self {
         Self {
             client: reqwest::Client::new(),
             base: base.into(),
             api_key: api_key.into(),
             api_secret: api_secret.into(),
+            margin_mode: margin_mode.into(),
         }
     }
 
@@ -122,7 +125,10 @@ impl BinanceExecutor {
         leverage: f64,
     ) -> Result<f64, ExchangeError> {
         let ts = now_ms();
-        let margin = format!("symbol={symbol}&marginType=ISOLATED&timestamp={ts}");
+        let margin = format!(
+            "symbol={symbol}&marginType={}&timestamp={ts}",
+            self.margin_mode.to_uppercase()
+        );
         let _ = self.signed_post("/fapi/v1/marginType", &margin).await;
 
         let cap = self.bracket_cap(symbol, notional).await.unwrap_or(leverage);

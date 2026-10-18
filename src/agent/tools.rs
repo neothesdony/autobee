@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -53,6 +54,27 @@ impl ToolName {
         })
     }
 
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Market => "market",
+            Self::Indicators => "indicators",
+            Self::Funding => "funding",
+            Self::OpenInterest => "open_interest",
+            Self::News => "news",
+            Self::Universe => "universe",
+            Self::Positions => "positions",
+            Self::Equity => "equity",
+            Self::History => "history",
+            Self::Calibration => "calibration",
+            Self::JournalRead => "journal_read",
+            Self::JournalWrite => "journal_write",
+            Self::LessonWrite => "lesson_write",
+            Self::PlaybookWrite => "playbook_write",
+            Self::SpawnWorker => "spawn_worker",
+            Self::Order => "order",
+        }
+    }
+
     pub fn is_write(self) -> bool {
         matches!(
             self,
@@ -72,6 +94,7 @@ pub enum ToolErrorCode {
     NotAvailable,
     ReadOnly,
     BadArgs,
+    WorkerCap,
     Internal,
 }
 
@@ -103,6 +126,8 @@ pub struct ToolCtx<'a> {
     pub workers: Option<&'a dyn WorkerService>,
     pub news: Option<&'a dyn NewsApi>,
     pub archive: Option<&'a Archive>,
+    pub spawned: Option<&'a AtomicUsize>,
+    pub max_workers: usize,
 }
 
 impl ToolCtx<'_> {
@@ -119,6 +144,8 @@ impl ToolCtx<'_> {
             workers: None,
             news: self.news,
             archive: self.archive,
+            spawned: self.spawned,
+            max_workers: self.max_workers,
         }
     }
 }
@@ -135,6 +162,16 @@ pub async fn call_named(
 }
 
 pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<ToolOutput, ToolError> {
+    let result = call_inner(name, args, ctx).await;
+    let _ = ctx.memory.bump_tool(name.as_str(), result.is_ok());
+    result
+}
+
+async fn call_inner(
+    name: ToolName,
+    args: Value,
+    ctx: &ToolCtx<'_>,
+) -> Result<ToolOutput, ToolError> {
     if ctx.worker && name.is_write() {
         return Err(ToolError::new(
             ToolErrorCode::ReadOnly,
@@ -328,6 +365,14 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
             let service = ctx
                 .workers
                 .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no worker service"))?;
+            if let Some(counter) = ctx.spawned {
+                if counter.fetch_add(1, Ordering::Relaxed) >= ctx.max_workers {
+                    return Err(ToolError::new(
+                        ToolErrorCode::WorkerCap,
+                        "worker_cap: per-decision worker budget exhausted",
+                    ));
+                }
+            }
             let spec = WorkerSpec {
                 name: str_arg(&args, "name")?,
                 question: str_arg(&args, "question")?,

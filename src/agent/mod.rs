@@ -8,6 +8,7 @@ pub mod memory;
 pub mod metrics;
 pub mod perception;
 pub mod runtime;
+pub mod spend;
 pub mod tools;
 pub mod triggers;
 pub mod types;

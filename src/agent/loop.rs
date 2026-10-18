@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -41,6 +41,8 @@ pub struct LoopConfig {
     pub evolve_trades: usize,
     pub shadow_trades: usize,
     pub self_edit: bool,
+    pub workers_per_decision: usize,
+    pub watchlist: Vec<String>,
 }
 
 impl Default for LoopConfig {
@@ -56,6 +58,8 @@ impl Default for LoopConfig {
             evolve_trades: 50,
             shadow_trades: 25,
             self_edit: true,
+            workers_per_decision: 4,
+            watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
         }
     }
 }
@@ -179,6 +183,7 @@ impl QueenLoop {
             }
         }
 
+        let spawned = AtomicUsize::new(0);
         let decision = {
             let ledger = self.ledger.read().await;
             let ctx = ToolCtx {
@@ -191,6 +196,8 @@ impl QueenLoop {
                 workers: self.workers.as_deref(),
                 news: self.news.as_deref(),
                 archive: self.archive.as_deref(),
+                spawned: Some(&spawned),
+                max_workers: self.cfg.workers_per_decision,
             };
             self.maker.decide(&ctx).await
         };
@@ -225,6 +232,7 @@ impl QueenLoop {
                 serde_json::json!({ "rationale": decision.rationale }),
             );
             self.refresh_snapshot().await;
+            self.snapshot.write().await.last_thought = Some(decision.rationale.clone());
             self.archive_equity().await;
             self.archive_metrics().await;
             return decision;
@@ -260,6 +268,10 @@ impl QueenLoop {
                     let req = to_order(&clamped);
                     match self.exec.place(req).await {
                         Ok(fill) => {
+                            self.marks
+                                .write()
+                                .await
+                                .insert(fill.symbol.clone(), fill.price);
                             let cash_before = self.ledger.read().await.cash;
                             self.ledger.write().await.apply_fill(&fill).ok();
                             let cash_after = self.ledger.read().await.cash;
@@ -429,6 +441,7 @@ impl QueenLoop {
             serde_json::json!({ "rationale": decision.rationale }),
         );
         self.refresh_snapshot().await;
+        self.snapshot.write().await.last_thought = Some(decision.rationale.clone());
         self.archive_equity().await;
         self.archive_metrics().await;
         decision
@@ -535,8 +548,8 @@ impl QueenLoop {
         *self.snapshot.write().await = snapshot;
     }
 
-    /// Event-driven runner. In v1 the review timer is the only wired trigger;
-    /// candle/move/funding/news triggers are evaluated by the market layer.
+    /// Event-driven runner: review timer, candle close, ATR move, stop
+    /// proximity, funding flip, and material news on a watched coin.
     pub async fn run(self: Arc<Self>, shutdown: CancellationToken) {
         if !self.cfg.agent_enabled {
             return;
@@ -546,6 +559,8 @@ impl QueenLoop {
         let mut last_review = Instant::now();
         let mut last_marks: HashMap<String, Decimal> = HashMap::new();
         let mut last_funding: HashMap<String, Decimal> = HashMap::new();
+        let mut last_candle: HashMap<String, i64> = HashMap::new();
+        let mut last_news_key: Option<String> = None;
 
         loop {
             tokio::select! {
@@ -565,22 +580,29 @@ impl QueenLoop {
                         self.cfg.review_secs
                     );
 
-                    if let Some(market) = self.market.clone() {
-                        let positions: Vec<(String, Option<Decimal>)> = self
-                            .ledger
-                            .read()
-                            .await
-                            .positions
-                            .values()
-                            .map(|p| (p.symbol.clone(), p.stop_px))
-                            .collect();
+                    let positions: Vec<(String, Option<Decimal>)> = self
+                        .ledger
+                        .read()
+                        .await
+                        .positions
+                        .values()
+                        .map(|p| (p.symbol.clone(), p.stop_px))
+                        .collect();
+                    let mut watched = self.cfg.watchlist.clone();
+                    for (symbol, _) in &positions {
+                        if !watched.contains(symbol) {
+                            watched.push(symbol.clone());
+                        }
+                    }
 
-                        for (symbol, stop) in positions {
-                            if let Ok(ticker) = market.ticker(&symbol).await {
+                    if let Some(market) = self.market.clone() {
+                        for (symbol, stop) in &positions {
+                            if let Ok(ticker) = market.ticker(symbol).await {
                                 let mark = ticker.last;
+                                self.marks.write().await.insert(symbol.clone(), mark);
                                 let prev = last_marks.insert(symbol.clone(), mark);
                                 if let Ok(candles) = market
-                                    .candles(&symbol, &self.cfg.trigger_candle, 20)
+                                    .candles(symbol, &self.cfg.trigger_candle, 20)
                                     .await
                                 {
                                     let atr = triggers::atr(&candles, 14);
@@ -592,7 +614,7 @@ impl QueenLoop {
                                     if let Some(stop) = stop {
                                         if triggers::stop_near(
                                             mark,
-                                            stop,
+                                            *stop,
                                             atr,
                                             self.cfg.stop_proximity_atr,
                                         ) {
@@ -601,7 +623,7 @@ impl QueenLoop {
                                     }
                                 }
                             }
-                            if let Ok(funding) = market.funding(&symbol).await {
+                            if let Ok(funding) = market.funding(symbol).await {
                                 let prev = last_funding.insert(symbol.clone(), funding.rate);
                                 if let Some(prev) = prev {
                                     if triggers::funding_flipped(prev, funding.rate) {
@@ -609,6 +631,48 @@ impl QueenLoop {
                                     }
                                 }
                             }
+                        }
+
+                        // Candle close on the watchlist (and held symbols):
+                        // the first sample seeds the clock, the next bar fires.
+                        for symbol in &watched {
+                            if let Ok(candles) = market
+                                .candles(symbol, &self.cfg.trigger_candle, 2)
+                                .await
+                            {
+                                if let Some(last) = candles.last() {
+                                    if let Some(prev) = last_candle.get(symbol) {
+                                        if *prev != last.open_time {
+                                            due = true;
+                                        }
+                                    }
+                                    last_candle.insert(symbol.clone(), last.open_time);
+                                    self.marks
+                                        .write()
+                                        .await
+                                        .insert(symbol.clone(), last.close);
+                                }
+                            }
+                        }
+                    }
+
+                    // Material news on a watched coin.
+                    if let Some(news) = &self.news {
+                        let items = news.headlines().await;
+                        if let Some(first) = items.first() {
+                            let key = format!("{}:{}", items.len(), first.title);
+                            let changed =
+                                last_news_key.as_ref().is_some_and(|prev| *prev != key);
+                            if changed
+                                && items.iter().any(|h| {
+                                    watched.iter().any(|coin| {
+                                        crate::market::rss_news::mentions(&h.title, coin)
+                                    })
+                                })
+                            {
+                                due = true;
+                            }
+                            last_news_key = Some(key);
                         }
                     }
 

@@ -44,14 +44,15 @@ async fn main() -> anyhow::Result<()> {
     } else {
         None
     };
-    let exec = build_executor(&cfg)?;
-    let exec: Arc<dyn autobees::exchange::types::Executor> = exec.into();
-
     let base = cfg
         .binance_demo_api_base
         .clone()
         .unwrap_or_else(|| "https://fapi.binance.com".into());
     let market = Arc::new(BinanceMarket::new(base));
+    let market_dyn: Arc<dyn MarketApi> = market.clone();
+    let exec = build_executor(&cfg, Some(market_dyn.clone()))?;
+    let exec: Arc<dyn autobees::exchange::types::Executor> = exec.into();
+
     let instruments = match market.fetch_instruments().await {
         Ok(instruments) => instruments,
         Err(err) => {
@@ -71,7 +72,6 @@ async fn main() -> anyhow::Result<()> {
         );
     }
     let venue = Arc::new(BinanceVenue::new(instruments, brackets));
-    let market_dyn: Arc<dyn MarketApi> = market;
     let venue_dyn: Arc<dyn VenueView> = venue;
 
     let runtime = runtime::init(

@@ -60,9 +60,12 @@ services:
       TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
 
       AGENT_DAILY_USD_CAP: ${AGENT_DAILY_USD_CAP:-2}
+      AGENT_USD_PER_MTOK: ${AGENT_USD_PER_MTOK:-0}
       AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-10}
       AGENT_MAX_POSITIONS: ${AGENT_MAX_POSITIONS:-10}
       AGENT_SELF_EDIT: ${AGENT_SELF_EDIT:-true}
+      AGENT_WATCHLIST: ${AGENT_WATCHLIST:-BTCUSDT,ETHUSDT}
+      SIM_FEE_BPS: ${SIM_FEE_BPS:-4}
       NEWS_RSS_ENABLED: ${NEWS_RSS_ENABLED:-true}
       NEWS_RSS_TTL_MINUTES: ${NEWS_RSS_TTL_MINUTES:-45}
       NEWS_RSS_FEEDS: ${NEWS_RSS_FEEDS:-https://cointelegraph.com/rss,https://decrypt.co/rss,https://www.coindesk.com/arc/outboundfeeds/rss}

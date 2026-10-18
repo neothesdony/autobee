@@ -58,6 +58,9 @@ pub struct Config {
     pub archive_enabled: bool,
     pub archive_retention_days: u64,
     pub agent_trace: bool,
+    pub sim_fee_bps: Decimal,
+    pub agent_watchlist: Vec<String>,
+    pub agent_usd_per_mtok: Decimal,
     pub deep_api_base: String,
     pub deep_api_key: Option<String>,
     pub news_rss_enabled: bool,
@@ -107,6 +110,26 @@ impl Config {
             if agent_live_ack.is_none() {
                 return Err(ConfigError::Missing("AGENT_LIVE_ACK"));
             }
+            if live_ack.as_deref() != Some("I-ACCEPT-REAL-MONEY-RISK") {
+                return Err(ConfigError::Invalid {
+                    key: "LIVE_ACK",
+                    value: "must equal I-ACCEPT-REAL-MONEY-RISK".into(),
+                });
+            }
+            if agent_live_ack.as_deref() != Some("QUEEN-OWNS-THE-DECISION") {
+                return Err(ConfigError::Invalid {
+                    key: "AGENT_LIVE_ACK",
+                    value: "must equal QUEEN-OWNS-THE-DECISION".into(),
+                });
+            }
+        }
+
+        let margin_mode = get_or("MARGIN_MODE", "isolated");
+        if margin_mode != "isolated" {
+            return Err(ConfigError::Invalid {
+                key: "MARGIN_MODE",
+                value: "v1 requires isolated".into(),
+            });
         }
 
         let deep_provider = get_or("AGENT_DEEP_PROVIDER", "ollama");
@@ -115,7 +138,7 @@ impl Config {
 
         Ok(Self {
             exchange: get_or("EXCHANGE", "binance"),
-            margin_mode: get_or("MARGIN_MODE", "isolated"),
+            margin_mode,
             agent_enabled: parse_or("AGENT_ENABLED", false)?,
             agent_provider: get_or("AGENT_PROVIDER", "laya"),
             agent_deep_provider: deep_provider,
@@ -157,6 +180,14 @@ impl Config {
             archive_enabled: parse_or("ARCHIVE_MARKET", true)?,
             archive_retention_days: parse_or("ARCHIVE_RETENTION_DAYS", 365)?,
             agent_trace: parse_or("AGENT_TRACE", false)?,
+            sim_fee_bps: parse_or("SIM_FEE_BPS", Decimal::from(4))?,
+            agent_usd_per_mtok: parse_or("AGENT_USD_PER_MTOK", Decimal::ZERO)?,
+            agent_watchlist: get_or("AGENT_WATCHLIST", "BTCUSDT,ETHUSDT")
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect(),
             deep_api_base,
             deep_api_key: get("AGENT_DEEP_API_KEY"),
             news_rss_enabled: parse_or("NEWS_RSS_ENABLED", true)?,

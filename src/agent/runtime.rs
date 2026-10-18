@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use rust_decimal::Decimal;
 use tokio::sync::Mutex;
 
 use crate::agent::brain::{Budget, ChatToolBrain, ChatTransport, HttpChat, Session};
 use crate::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use crate::agent::memory::Memory;
 use crate::agent::perception::HttpJudge;
+use crate::agent::spend::SpendTracker;
 use crate::agent::tools::{ToolCtx, ToolName};
 use crate::agent::types::QueenDecision;
 use crate::agent::validate::VenueView;
@@ -39,11 +41,15 @@ struct BrainMaker {
     budget: Budget,
     memory: Arc<Memory>,
     context_tokens: usize,
+    spend: Arc<SpendTracker>,
 }
 
 #[async_trait]
 impl DecisionMaker for BrainMaker {
     async fn decide(&self, ctx: &ToolCtx<'_>) -> QueenDecision {
+        if self.spend.remaining() <= Decimal::ZERO {
+            return QueenDecision::hold("daily cap");
+        }
         let mut session = self.session.lock().await;
         let pack = self
             .memory
@@ -82,6 +88,11 @@ pub fn init(
         return None;
     }
 
+    let spend = Arc::new(SpendTracker::new(
+        cfg.agent_daily_usd_cap,
+        cfg.agent_usd_per_mtok,
+    ));
+
     let mut chat = HttpChat::new(
         cfg.deep_api_base.clone(),
         cfg.deep_api_key.clone(),
@@ -115,7 +126,7 @@ pub fn init(
             ToolName::Order,
         ];
         Box::new(BrainMaker {
-            brain: ChatToolBrain::new(SharedChat(chat.clone()), tools),
+            brain: ChatToolBrain::new(SharedChat(chat.clone()), tools).with_spend(spend.clone()),
             session: Mutex::new(Session {
                 model: cfg.agent_deep_model.clone(),
                 system: SYSTEM.to_string(),
@@ -123,10 +134,10 @@ pub fn init(
             }),
             budget: Budget {
                 steps: cfg.agent_max_steps,
-                usd: cfg.agent_daily_usd_cap,
             },
             memory: memory.clone(),
             context_tokens: cfg.agent_context_tokens,
+            spend: spend.clone(),
         })
     };
 
@@ -136,6 +147,7 @@ pub fn init(
         model: cfg.agent_deep_model.clone(),
         max_tokens: cfg.agent_worker_tokens,
         deadline_ms: cfg.agent_worker_deadline_ms,
+        spend: Some(spend.clone()),
     });
 
     let mut queen = QueenLoop::new(
@@ -153,6 +165,8 @@ pub fn init(
             evolve_trades: cfg.agent_evolve_trades,
             shadow_trades: cfg.agent_shadow_trades,
             self_edit: cfg.agent_self_edit,
+            workers_per_decision: cfg.agent_workers_per_decision,
+            watchlist: cfg.agent_watchlist.clone(),
         },
     )
     .with_workers(workers);

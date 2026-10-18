@@ -10,9 +10,16 @@ use crate::exchange::types::Executor;
 pub use sim::SimExecutor;
 
 /// Paper by default; the live executor only exists behind the four acks.
-pub fn build_executor(cfg: &Config) -> Result<Box<dyn Executor>> {
+pub fn build_executor(
+    cfg: &Config,
+    market: Option<std::sync::Arc<dyn crate::exchange::types::MarketApi>>,
+) -> Result<Box<dyn Executor>> {
     if cfg.dry_run || cfg.mode != "live" {
-        return Ok(Box::new(SimExecutor::new(HashMap::new())));
+        let mut sim = SimExecutor::new(HashMap::new()).with_fee_bps(cfg.sim_fee_bps);
+        if let Some(market) = market {
+            sim = sim.with_market(market);
+        }
+        return Ok(Box::new(sim));
     }
     let key = cfg
         .queen_binance_api_key
@@ -26,5 +33,10 @@ pub fn build_executor(cfg: &Config) -> Result<Box<dyn Executor>> {
         .binance_demo_api_base
         .clone()
         .unwrap_or_else(|| "https://fapi.binance.com".into());
-    Ok(Box::new(BinanceExecutor::new(base, key, secret)))
+    Ok(Box::new(BinanceExecutor::new(
+        base,
+        key,
+        secret,
+        cfg.margin_mode.clone(),
+    )))
 }
