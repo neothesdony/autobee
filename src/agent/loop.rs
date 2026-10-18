@@ -9,9 +9,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::memory::Memory;
 use crate::agent::tools::ToolCtx;
 use crate::agent::types::{Action, QueenDecision, QueenIntent};
-use crate::agent::validate::{
-    MarginView, VenueView, check_decision, physical_validate,
-};
+use crate::agent::validate::{MarginView, VenueView, check_decision, physical_validate};
 use crate::events::EventBus;
 use crate::exchange::types::{Executor, MarketApi, OrderReq, Side};
 use crate::ledger::Ledger;
@@ -105,9 +103,7 @@ impl QueenLoop {
 
         if let Err(reasons) = check_decision(&decision) {
             let text = reasons.join("; ");
-            let _ = self
-                .memory
-                .append_journal("hold", None, &text, "", None);
+            let _ = self.memory.append_journal("hold", None, &text, "", None);
             return QueenDecision::hold(text);
         }
 
@@ -115,13 +111,9 @@ impl QueenLoop {
         let decision_id = self.memory.record_decision(&decision).ok();
 
         if decision.actions.is_empty() {
-            let _ = self.memory.append_journal(
-                "hold",
-                None,
-                &decision.rationale,
-                "",
-                decision_id,
-            );
+            let _ = self
+                .memory
+                .append_journal("hold", None, &decision.rationale, "", decision_id);
             self.bus.publish(
                 "thought",
                 serde_json::json!({ "rationale": decision.rationale }),

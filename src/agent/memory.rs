@@ -82,7 +82,9 @@ impl Memory {
     }
 
     fn guard(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn append_journal(
@@ -116,7 +118,10 @@ impl Memory {
                  WHERE tags LIKE '%' || ?1 || '%'
                  ORDER BY id DESC LIMIT ?2",
             )?;
-            let rows = stmt.query_map(params![tag, i64::try_from(n).unwrap_or(i64::MAX)], row_to_journal)?;
+            let rows = stmt.query_map(
+                params![tag, i64::try_from(n).unwrap_or(i64::MAX)],
+                row_to_journal,
+            )?;
             for row in rows {
                 entries.push(row?);
             }
@@ -125,7 +130,10 @@ impl Memory {
                 "SELECT id, ts, kind, coin, text, tags, decision_id
                  FROM queen_journal ORDER BY id DESC LIMIT ?1",
             )?;
-            let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], row_to_journal)?;
+            let rows = stmt.query_map(
+                params![i64::try_from(n).unwrap_or(i64::MAX)],
+                row_to_journal,
+            )?;
             for row in rows {
                 entries.push(row?);
             }
@@ -235,12 +243,26 @@ impl Memory {
         conn.execute(
             "INSERT INTO queen_workers (name, question, tokens, cost, outcome, memo_id, created)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![w.name, w.question, w.tokens, w.cost, w.outcome, w.memo_id, now()],
+            params![
+                w.name,
+                w.question,
+                w.tokens,
+                w.cost,
+                w.outcome,
+                w.memo_id,
+                now()
+            ],
         )?;
         Ok(conn.last_insert_rowid())
     }
 
-    pub fn put_memo(&self, worker_id: i64, text: &str, findings: &str, confidence: f64) -> rusqlite::Result<i64> {
+    pub fn put_memo(
+        &self,
+        worker_id: i64,
+        text: &str,
+        findings: &str,
+        confidence: f64,
+    ) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.execute(
             "INSERT INTO queen_worker_memos (worker_id, text, findings, confidence, created)
@@ -282,9 +304,7 @@ impl Memory {
     pub fn decision_rows(&self) -> rusqlite::Result<Vec<(i64, String, String)>> {
         let conn = self.guard();
         let mut stmt = conn.prepare("SELECT id, rationale, actions FROM decisions ORDER BY id")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         rows.collect()
     }
 }

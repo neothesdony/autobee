@@ -113,16 +113,13 @@ pub async fn call_named(
     args: Value,
     ctx: &ToolCtx<'_>,
 ) -> Result<ToolOutput, ToolError> {
-    let tool = ToolName::parse(name)
-        .ok_or_else(|| ToolError::new(ToolErrorCode::UnknownTool, format!("unknown tool: {name}")))?;
+    let tool = ToolName::parse(name).ok_or_else(|| {
+        ToolError::new(ToolErrorCode::UnknownTool, format!("unknown tool: {name}"))
+    })?;
     call(tool, args, ctx).await
 }
 
-pub async fn call(
-    name: ToolName,
-    args: Value,
-    ctx: &ToolCtx<'_>,
-) -> Result<ToolOutput, ToolError> {
+pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<ToolOutput, ToolError> {
     if ctx.worker && name.is_write() {
         return Err(ToolError::new(
             ToolErrorCode::ReadOnly,
@@ -236,13 +233,20 @@ fn order_arg(args: &Value) -> Result<OrderReq, ToolError> {
     let side = match args.get("side").and_then(Value::as_str) {
         Some("long") => Side::Long,
         Some("short") => Side::Short,
-        _ => return Err(ToolError::new(ToolErrorCode::BadArgs, "side must be long|short")),
+        _ => {
+            return Err(ToolError::new(
+                ToolErrorCode::BadArgs,
+                "side must be long|short",
+            ));
+        }
     };
     let notional = args
         .get("notional")
         .and_then(Value::as_str)
         .and_then(|s| s.parse::<Decimal>().ok())
-        .ok_or_else(|| ToolError::new(ToolErrorCode::BadArgs, "notional must be a decimal string"))?;
+        .ok_or_else(|| {
+            ToolError::new(ToolErrorCode::BadArgs, "notional must be a decimal string")
+        })?;
     Ok(OrderReq {
         symbol,
         side,

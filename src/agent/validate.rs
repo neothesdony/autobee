@@ -6,8 +6,7 @@ use crate::agent::types::{Action, QueenDecision, QueenIntent};
 /// Schema layer: the decision is well-formed. A malformed decision holds,
 /// it is never guessed at.
 pub fn schema_validate(value: Value) -> Result<QueenDecision, Vec<String>> {
-    let decision: QueenDecision =
-        serde_json::from_value(value).map_err(|e| vec![e.to_string()])?;
+    let decision: QueenDecision = serde_json::from_value(value).map_err(|e| vec![e.to_string()])?;
     check_decision(&decision)?;
     Ok(decision)
 }

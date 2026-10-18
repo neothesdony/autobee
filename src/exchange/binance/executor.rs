@@ -15,7 +15,11 @@ pub struct BinanceExecutor {
 }
 
 impl BinanceExecutor {
-    pub fn new(base: impl Into<String>, api_key: impl Into<String>, api_secret: impl Into<String>) -> Self {
+    pub fn new(
+        base: impl Into<String>,
+        api_key: impl Into<String>,
+        api_secret: impl Into<String>,
+    ) -> Self {
         Self {
             client: reqwest::Client::new(),
             base: base.into(),
@@ -40,7 +44,9 @@ impl BinanceExecutor {
             let body = resp.text().await.unwrap_or_default();
             return Err(ExchangeError::Other(format!("binance {status}: {body}")));
         }
-        resp.json().await.map_err(|e| ExchangeError::Other(e.to_string()))
+        resp.json()
+            .await
+            .map_err(|e| ExchangeError::Other(e.to_string()))
     }
 
     /// Set isolated margin and the requested leverage. Best-effort: some

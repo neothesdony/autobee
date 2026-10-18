@@ -41,11 +41,8 @@ pub struct ChatResponse {
 
 #[async_trait]
 pub trait ChatTransport: Send + Sync {
-    async fn complete(
-        &self,
-        model: &str,
-        messages: &[ChatMessage],
-    ) -> Result<ChatResponse, String>;
+    async fn complete(&self, model: &str, messages: &[ChatMessage])
+    -> Result<ChatResponse, String>;
 }
 
 /// OpenAI-compatible chat client (Ollama, OpenRouter, OpenCode, local).
@@ -126,18 +123,20 @@ fn message_json(message: &ChatMessage) -> Value {
         value["content"] = serde_json::json!(content);
     }
     if !message.tool_calls.is_empty() {
-        value["tool_calls"] = serde_json::json!(message
-            .tool_calls
-            .iter()
-            .map(|call| serde_json::json!({
-                "id": call.id,
-                "type": "function",
-                "function": {
-                    "name": call.name,
-                    "arguments": call.arguments.to_string(),
-                }
-            }))
-            .collect::<Vec<_>>());
+        value["tool_calls"] = serde_json::json!(
+            message
+                .tool_calls
+                .iter()
+                .map(|call| serde_json::json!({
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": call.arguments.to_string(),
+                    }
+                }))
+                .collect::<Vec<_>>()
+        );
     }
     if let Some(id) = &message.tool_call_id {
         value["tool_call_id"] = serde_json::json!(id);
@@ -182,9 +181,11 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                     tool_call_id: None,
                 });
                 for call in &response.tool_calls {
-                    let allowed = self.tools.is_empty() || self.tools.iter().any(|t| {
-                        ToolName::parse(&call.name).is_some_and(|n| n == *t)
-                    });
+                    let allowed = self.tools.is_empty()
+                        || self
+                            .tools
+                            .iter()
+                            .any(|t| ToolName::parse(&call.name).is_some_and(|n| n == *t));
                     let result = if allowed {
                         match call_named(&call.name, call.arguments.clone(), ctx).await {
                             Ok(out) => out.0,

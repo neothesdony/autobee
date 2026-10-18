@@ -50,7 +50,11 @@ impl Ledger {
         let up: Decimal = self
             .positions
             .values()
-            .map(|p| marks.get(&p.symbol).map_or(Decimal::ZERO, |m| p.unrealised(*m)))
+            .map(|p| {
+                marks
+                    .get(&p.symbol)
+                    .map_or(Decimal::ZERO, |m| p.unrealised(*m))
+            })
             .sum();
         self.cash + up
     }

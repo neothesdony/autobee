@@ -29,7 +29,8 @@ async fn main() -> anyhow::Result<()> {
     let memory = Arc::new(Memory::open(Path::new(&db_path))?);
     let exec = build_executor(&cfg)?;
     let exec: Arc<dyn autobees::exchange::types::Executor> = exec.into();
-    let runtime = runtime::init(&cfg, memory, exec).ok_or_else(|| anyhow!("agent not initialised"))?;
+    let runtime =
+        runtime::init(&cfg, memory, exec).ok_or_else(|| anyhow!("agent not initialised"))?;
 
     let start_cash = std::env::var("AUTOBEES_START_CASH")
         .ok()
