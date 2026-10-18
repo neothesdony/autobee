@@ -42,6 +42,7 @@ pub struct QueenLoop {
     pub ledger: Arc<RwLock<Ledger>>,
     pub marks: Arc<RwLock<HashMap<String, Decimal>>>,
     pub market: Option<Arc<dyn MarketApi>>,
+    pub venue: Option<Arc<dyn VenueView>>,
     pub exec: Arc<dyn Executor>,
     pub bus: EventBus,
     pub snapshot: Arc<RwLock<Snapshot>>,
@@ -61,6 +62,7 @@ impl QueenLoop {
             ledger: Arc::new(RwLock::new(Ledger::default())),
             marks: Arc::new(RwLock::new(HashMap::new())),
             market: None,
+            venue: None,
             exec,
             bus: EventBus::default(),
             snapshot: Arc::new(RwLock::new(Snapshot::default())),
@@ -72,6 +74,12 @@ impl QueenLoop {
     #[must_use]
     pub fn with_market(mut self, market: Arc<dyn MarketApi>) -> Self {
         self.market = Some(market);
+        self
+    }
+
+    #[must_use]
+    pub fn with_venue(mut self, venue: Arc<dyn VenueView>) -> Self {
+        self.venue = Some(venue);
         self
     }
 
@@ -118,6 +126,7 @@ impl QueenLoop {
                 "thought",
                 serde_json::json!({ "rationale": decision.rationale }),
             );
+            self.refresh_snapshot().await;
             return decision;
         }
 
@@ -195,7 +204,14 @@ impl QueenLoop {
             "thought",
             serde_json::json!({ "rationale": decision.rationale }),
         );
+        self.refresh_snapshot().await;
         decision
+    }
+
+    async fn refresh_snapshot(&self) {
+        let marks = self.marks.read().await.clone();
+        let ledger = self.ledger.read().await;
+        *self.snapshot.write().await = Snapshot::from_ledger(&ledger, marks);
     }
 
     /// Event-driven runner. In v1 the review timer is the only wired trigger;
@@ -209,7 +225,13 @@ impl QueenLoop {
             tokio::select! {
                 () = shutdown.cancelled() => break,
                 _ = tick.tick() => {
-                    self.bus.publish("review_due", serde_json::json!({}));
+                    if let Some(venue) = self.venue.clone() {
+                        let marks = self.marks.read().await.clone();
+                        let margin = self.ledger.read().await.free_margin(&marks);
+                        self.cycle(venue.as_ref(), margin).await;
+                    } else {
+                        self.bus.publish("review_due", serde_json::json!({}));
+                    }
                 }
             }
         }

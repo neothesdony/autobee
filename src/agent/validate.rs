@@ -47,7 +47,7 @@ pub fn check_decision(decision: &QueenDecision) -> Result<(), Vec<String>> {
 }
 
 /// Read-only view of venue rules. No risk opinion lives here.
-pub trait VenueView {
+pub trait VenueView: Send + Sync {
     fn symbol_exists(&self, symbol: &str) -> bool;
     fn min_notional(&self, symbol: &str) -> Decimal;
     fn bracket_max_leverage(&self, symbol: &str, notional: Decimal) -> f64;

@@ -31,6 +31,12 @@ async fn main() -> anyhow::Result<()> {
     let exec: Arc<dyn autobees::exchange::types::Executor> = exec.into();
     let runtime = runtime::init(&cfg, memory, exec).ok_or_else(|| anyhow!("agent not initialised"))?;
 
+    let start_cash = std::env::var("AUTOBEES_START_CASH")
+        .ok()
+        .and_then(|v| v.parse::<rust_decimal::Decimal>().ok())
+        .unwrap_or_else(|| rust_decimal::Decimal::from(10_000));
+    runtime.queen.ledger.write().await.cash = start_cash;
+
     let state = AppState {
         snapshot: runtime.queen.snapshot.clone(),
         bus: runtime.queen.bus.clone(),
