@@ -86,6 +86,136 @@ impl ToolName {
                 | Self::Order
         )
     }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Market => "Read OHLCV candles for one perpetual symbol.",
+            Self::Indicators => "Compute SMA20, EMA20, RSI14 and ATR14 for one symbol.",
+            Self::Funding => "Read the current funding rate for one symbol.",
+            Self::OpenInterest => "Read the current open interest for one symbol.",
+            Self::News => {
+                "Read recent crypto headlines and a keyword sentiment/reading; omit coin for macro."
+            }
+            Self::Universe => "List tradable perpetual instruments and their venue rules.",
+            Self::Positions => "Read the Queen's open positions from the ledger.",
+            Self::Equity => "Read current equity and free collateral.",
+            Self::History | Self::JournalRead => "Read recent journal entries.",
+            Self::Calibration => "Read calibration samples and the mean Brier score.",
+            Self::JournalWrite => "Write one thought to the journal.",
+            Self::LessonWrite => "Write one lesson to the journal.",
+            Self::PlaybookWrite => "Propose a new inactive playbook version.",
+            Self::SpawnWorker => "Commission one read-only worker for a bounded research question.",
+            Self::Order => "Place a market order. This is a write and commits real or paper risk.",
+        }
+    }
+
+    pub fn parameters(self) -> Value {
+        match self {
+            Self::Market => json!({
+                "type": "object",
+                "properties": {
+                    "coin": { "type": "string", "description": "Symbol, for example BTCUSDT" },
+                    "tf": { "type": "string", "description": "Candle interval, for example 15m or 1h", "default": "15m" },
+                    "n": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 }
+                },
+                "required": ["coin"]
+            }),
+            Self::Indicators => json!({
+                "type": "object",
+                "properties": {
+                    "coin": { "type": "string" },
+                    "tf": { "type": "string", "default": "15m" }
+                },
+                "required": ["coin"]
+            }),
+            Self::Funding | Self::OpenInterest => json!({
+                "type": "object",
+                "properties": { "coin": { "type": "string" } },
+                "required": ["coin"]
+            }),
+            Self::News => json!({
+                "type": "object",
+                "properties": {
+                    "coin": { "type": "string", "description": "Optional symbol; omit for macro headlines" }
+                }
+            }),
+            Self::Universe | Self::Positions | Self::Equity | Self::Calibration => json!({
+                "type": "object",
+                "properties": {}
+            }),
+            Self::History | Self::JournalRead => json!({
+                "type": "object",
+                "properties": {
+                    "n": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                }
+            }),
+            Self::JournalWrite | Self::LessonWrite => json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string" },
+                    "coin": { "type": "string" }
+                },
+                "required": ["text"]
+            }),
+            Self::PlaybookWrite => json!({
+                "type": "object",
+                "properties": {
+                    "body": { "type": "string", "description": "Full Markdown body of the proposed playbook" },
+                    "reason": { "type": "string" },
+                    "evidence": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["body"]
+            }),
+            Self::SpawnWorker => json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "question": { "type": "string" },
+                    "tools": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": [
+                            "market", "indicators", "funding", "open_interest", "news",
+                            "universe", "positions", "equity", "history", "calibration",
+                            "journal_read"
+                        ] }
+                    },
+                    "budgetTokens": { "type": "integer", "minimum": 1 },
+                    "deadlineMs": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["name", "question"]
+            }),
+            Self::Order => json!({
+                "type": "object",
+                "properties": {
+                    "coin": { "type": "string" },
+                    "side": { "type": "string", "enum": ["long", "short"] },
+                    "notional": { "type": "string", "description": "Decimal USD notional" },
+                    "leverage": { "type": "number", "minimum": 1 },
+                    "stop_px": { "type": "string" },
+                    "take_profit_px": { "type": "string" },
+                    "reduce_only": { "type": "boolean" }
+                },
+                "required": ["coin", "side", "notional"]
+            }),
+        }
+    }
+}
+
+/// OpenAI-compatible function definitions for the selected tools.
+pub fn definitions(tools: &[ToolName]) -> Vec<Value> {
+    tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": tool.as_str(),
+                    "description": tool.description(),
+                    "parameters": tool.parameters(),
+                }
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

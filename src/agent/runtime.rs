@@ -60,11 +60,20 @@ impl DecisionMaker for BrainMaker {
         } else {
             format!("{SYSTEM}\n\nMEMORY:\n{pack}")
         };
+        // Each cycle is a fresh turn. The system prompt carries the memory
+        // pack; keeping old tool chatter would only grow the context.
+        session.messages.clear();
+        session.messages.push(crate::agent::brain::ChatMessage {
+            role: "user".into(),
+            content: Some(crate::agent::brain::WAKE.into()),
+            ..Default::default()
+        });
         self.brain.run(&mut session, self.budget.clone(), ctx).await
     }
 }
 
 const SYSTEM: &str = r#"You are the Queen, an autonomous trader on Binance USDⓈ-M perpetuals.
+Return ONLY the final JSON object when you are done; no prose before or after.
 Return a final JSON decision:
 {"actions":[{"action":"open|add|trim|close|hold","coin":"BTCUSDT","side":"long|short",
 "size_usd":"100","leverage":5,"stop_px":"90","take_profit_px":null,

@@ -149,8 +149,9 @@ impl ChatTransport for SharedChat {
         &self,
         model: &str,
         messages: &[ChatMessage],
+        tools: &[serde_json::Value],
     ) -> Result<crate::agent::brain::ChatResponse, String> {
-        self.0.complete(model, messages).await
+        self.0.complete(model, messages, tools).await
     }
 }
 

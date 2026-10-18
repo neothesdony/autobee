@@ -176,7 +176,7 @@ impl Config {
             agent_provider_api_key: get("AGENT_PROVIDER_API_KEY"),
             agent_provider_model: get("AGENT_PROVIDER_MODEL"),
             agent_provider_timeout_ms: parse_or("AGENT_PROVIDER_TIMEOUT_MS", 2_000)?,
-            deep_timeout_ms: parse_or("AGENT_DEEP_TIMEOUT_MS", 8_000)?,
+            deep_timeout_ms: parse_or("AGENT_DEEP_TIMEOUT_MS", 45_000)?,
             archive_enabled: parse_or("ARCHIVE_MARKET", true)?,
             archive_retention_days: parse_or("ARCHIVE_RETENTION_DAYS", 365)?,
             agent_trace: parse_or("AGENT_TRACE", false)?,

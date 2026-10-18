@@ -49,8 +49,12 @@ pub struct ChatResponse {
 
 #[async_trait]
 pub trait ChatTransport: Send + Sync {
-    async fn complete(&self, model: &str, messages: &[ChatMessage])
-    -> Result<ChatResponse, String>;
+    async fn complete(
+        &self,
+        model: &str,
+        messages: &[ChatMessage],
+        tools: &[Value],
+    ) -> Result<ChatResponse, String>;
 }
 
 /// OpenAI-compatible chat client (Ollama, OpenRouter, OpenCode, local).
@@ -86,9 +90,14 @@ impl ChatTransport for HttpChat {
         &self,
         model: &str,
         messages: &[ChatMessage],
+        tools: &[Value],
     ) -> Result<ChatResponse, String> {
         let wire: Vec<Value> = messages.iter().map(message_json).collect();
-        let body = serde_json::json!({ "model": model, "messages": wire });
+        let mut body = serde_json::json!({ "model": model, "messages": wire });
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(tools.to_vec());
+            body["tool_choice"] = Value::String("auto".into());
+        }
 
         let mut request = self
             .client
@@ -102,9 +111,20 @@ impl ChatTransport for HttpChat {
             request = request.bearer_auth(key);
         }
 
-        let resp = request.send().await.map_err(|e| e.to_string())?;
-        if !resp.status().is_success() {
-            return Err(format!("chat status {}", resp.status()));
+        let resp = request.send().await.map_err(|e| {
+            if e.is_timeout() {
+                format!("request timeout after {}ms", self.timeout.as_millis())
+            } else if e.is_connect() {
+                format!("connect error: {e}")
+            } else {
+                e.to_string()
+            }
+        })?;
+        let status = resp.status();
+        if !status.is_success() {
+            let detail = resp.text().await.unwrap_or_default();
+            let detail: String = detail.chars().take(600).collect();
+            return Err(format!("chat status {status}: {detail}"));
         }
         let value: Value = resp.json().await.map_err(|e| e.to_string())?;
         let message = &value["choices"][0]["message"];
@@ -196,18 +216,24 @@ fn message_json(message: &ChatMessage) -> Value {
     value
 }
 
+pub const WAKE: &str = "Wake. Inspect the market with your tools, then return the final JSON decision. \
+If there is no edge, return actions: [] and state why.";
+
 /// The Queen's multi-step tool loop over an OpenAI-compatible endpoint.
 pub struct ChatToolBrain<T: ChatTransport> {
     transport: T,
     tools: Vec<ToolName>,
+    definitions: Vec<Value>,
     spend: Option<Arc<crate::agent::spend::SpendTracker>>,
 }
 
 impl<T: ChatTransport> ChatToolBrain<T> {
     pub fn new(transport: T, tools: Vec<ToolName>) -> Self {
+        let definitions = crate::agent::tools::definitions(&tools);
         Self {
             transport,
             tools,
+            definitions,
             spend: None,
         }
     }
@@ -227,9 +253,28 @@ impl<T: ChatTransport> ChatToolBrain<T> {
         ctx: &ToolCtx<'_>,
     ) -> QueenDecision {
         for _ in 0..budget.steps {
+            // The system prompt is session state, not a chat turn: prepend it
+            // on every request. A wake turn is added when the caller supplied
+            // no user message, so the provider never receives `messages: []`.
+            let mut wire = Vec::with_capacity(session.messages.len() + 1);
+            wire.push(ChatMessage {
+                role: "system".into(),
+                content: Some(session.system.clone()),
+                ..Default::default()
+            });
+            if session.messages.is_empty() {
+                wire.push(ChatMessage {
+                    role: "user".into(),
+                    content: Some(WAKE.into()),
+                    ..Default::default()
+                });
+            } else {
+                wire.extend(session.messages.iter().cloned());
+            }
+
             let response = match self
                 .transport
-                .complete(&session.model, &session.messages)
+                .complete(&session.model, &wire, &self.definitions)
                 .await
             {
                 Ok(response) => response,
@@ -290,16 +335,54 @@ impl<T: ChatTransport> ChatToolBrain<T> {
 }
 
 fn parse_decision(content: &str) -> QueenDecision {
-    let trimmed = content.trim();
-    let trimmed = trimmed
-        .strip_prefix("```json")
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(trimmed)
-        .trim();
+    let candidate = extract_json(content).unwrap_or_else(|| content.trim());
     match crate::agent::validate::schema_validate(
-        serde_json::from_str::<serde_json::Value>(trimmed).unwrap_or(serde_json::Value::Null),
+        serde_json::from_str::<serde_json::Value>(candidate).unwrap_or(serde_json::Value::Null),
     ) {
         Ok(decision) => decision,
         Err(_) => QueenDecision::hold("parse failure"),
     }
+}
+
+/// Models often narrate before the JSON. Prefer the last fenced `json` block,
+/// then fall back to the first balanced object in the text.
+fn extract_json(text: &str) -> Option<&str> {
+    if let Some(start) = text.rfind("```json") {
+        let rest = &text[start + "```json".len()..];
+        if let Some(end) = rest.find("```") {
+            let block = rest[..end].trim();
+            if block.starts_with('{') && block.ends_with('}') {
+                return Some(block);
+            }
+        }
+    }
+    let start = text.find('{')?;
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, &byte) in bytes.iter().enumerate().skip(start) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&text[start..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }

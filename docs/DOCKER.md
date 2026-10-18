@@ -63,7 +63,7 @@ Two independent choices.
 | `none` | the Queen holds |
 
 Set `AGENT_DEEP_API_KEY` for hosted providers. `AGENT_DEEP_TIMEOUT_MS` defaults
-to 8000. The daily cap (`AGENT_DAILY_USD_CAP`) trips only when
+to 45000 because the tool loop makes several reasoning calls per cycle. The daily cap (`AGENT_DAILY_USD_CAP`) trips only when
 `AGENT_USD_PER_MTOK` is set; `0` means price unknown and leaves it inert.
 
 ## Live switch
