@@ -48,9 +48,24 @@ The web image builds the dashboard into Caddy and proxies `/snapshot`,
 
 ## Type
 
-The scale follows beebots at its 1920×1080 reference: **16px** base, **11.5px**
-uppercase eyebrows, **24px** counters (**28px** for equity), **48px** equity
-hero, and **14–17px** body copy. Secondary rail text stays at 12–14px.
+The type is viewport-scaled like beebots, so a 4K screen is not stuck at
+desktop-sized pixels:
+
+```css
+font-size: clamp(15px, min(calc(100vw / 110), calc(100vh / 62)), 34px);
+```
+
+Computed sizes:
+
+| Viewport | Base | Equity | Counters | Eyebrows |
+|---|---|---|---|---|
+| 1920×1080 | 17.4px | 52px | 30.5px | 12.5px |
+| 2560×1440 | 23.2px | 70px | 40.6px | 16.7px |
+| 3840×2160 | 34px | 102px | 59.5px | 24.4px |
+| 1440×1000 | 15px | 45px | 26px | 10.8px |
+
+Body copy sits at 1rem; secondary rail text is 0.75–0.9rem. Everything is in
+rem, so padding, card gaps, chart height, and controls scale with the text.
 
 ## Responsive
 
