@@ -975,12 +975,32 @@ input {
 }
 
 .thought-text {
-  font-size: 1.0625rem;
-  line-height: 1.55;
+  font-size: 0.9375rem;
+  line-height: 1.5;
   color: var(--text);
   letter-spacing: -0.005em;
   text-wrap: pretty;
   overflow-wrap: anywhere;
+  max-height: 9rem;
+  overflow-y: auto;
+  padding-right: 0.5rem;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(154, 140, 240, 0.35) transparent;
+}
+
+.thought-text::-webkit-scrollbar {
+  width: 0.25rem;
+}
+
+.thought-text::-webkit-scrollbar-thumb {
+  background: rgba(154, 140, 240, 0.35);
+  border-radius: 62.4375rem;
+}
+
+.thought-text:focus-visible {
+  outline: 1px solid rgba(154, 140, 240, 0.5);
+  outline-offset: 0.25rem;
+  border-radius: 0.25rem;
 }
 
 .thought-foot {

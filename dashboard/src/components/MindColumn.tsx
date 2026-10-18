@@ -42,7 +42,7 @@ function ThoughtCard({ snapshot, events }: { snapshot: Snapshot | null; events: 
       <div className="thought-quote" aria-hidden>
         “
       </div>
-      <p className={`thought-text ${text ? "" : "dim"}`}>
+      <p className={`thought-text ${text ? "" : "dim"}`} tabIndex={0}>
         {text || "Waiting for the first wake. The Queen will speak before she risks anything."}
       </p>
       <div className="thought-foot">
