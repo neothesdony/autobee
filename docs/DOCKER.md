@@ -132,6 +132,13 @@ sqlite3 data/autobees.sqlite '.tables'
 docker compose exec engine sh -c 'ls -l /data /data/logs /data/backups'
 ```
 
+## Shutdown
+
+`docker compose down` / `docker stop` sends `SIGTERM`. The engine cancels the
+loop, returns, checkpoints the WAL, and closes SQLite, so `autobees.sqlite-wal`
+and `-shm` are removed. While the container is running those two files are
+normal SQLite WAL files.
+
 ## Kill switch
 
 `AGENT_ENABLED=false` initialises no agent module and exits with

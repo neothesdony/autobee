@@ -123,18 +123,45 @@ async fn main() -> anyhow::Result<()> {
     let shutdown = CancellationToken::new();
     let queen = runtime.queen.clone();
     let loop_shutdown = shutdown.clone();
+    let mut server = tokio::spawn(async move { axum::serve(listener, router(state)).await });
+    let mut loop_task = tokio::spawn(queen.run(loop_shutdown));
 
     tokio::select! {
-        result = axum::serve(listener, router(state)) => {
-            result?;
+        () = shutdown_signal() => {
+            tracing::info!("shutdown signal received");
         }
-        () = queen.run(loop_shutdown) => {}
-        _ = tokio::signal::ctrl_c() => {
-            shutdown.cancel();
-        }
+        _ = &mut loop_task => {}
+        _ = &mut server => {}
     }
 
+    // Beebots-style graceful stop: cancel the loop, let it return, stop the
+    // server, checkpoint the WAL, then let the connection drop so SQLite can
+    // remove -wal/-shm.
+    shutdown.cancel();
+    let _ = loop_task.await;
+    server.abort();
+    if let Err(err) = runtime.queen.memory.checkpoint() {
+        tracing::warn!("wal checkpoint failed: {err}");
+    }
+    tracing::info!("shutting down");
     Ok(())
+}
+
+/// Ctrl-C or Docker's SIGTERM.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 /// Log to stdout (Docker captures it) and to a rolling file under

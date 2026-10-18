@@ -305,6 +305,15 @@ impl Memory {
     }
 
     /// Stable, ordered rows used by replay/parity checks.
+    /// Fold the WAL back into the main database before exit.
+    pub fn checkpoint(&self) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        let _: (i64, i64, i64) = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        Ok(())
+    }
+
     pub fn decision_rows(&self) -> rusqlite::Result<Vec<(i64, String, String)>> {
         let conn = self.guard();
         let mut stmt = conn.prepare("SELECT id, rationale, actions FROM decisions ORDER BY id")?;
