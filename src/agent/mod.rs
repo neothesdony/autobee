@@ -2,8 +2,10 @@
 //! path initialises none of it.
 
 pub mod brain;
+pub mod evolution;
 pub mod r#loop;
 pub mod memory;
+pub mod metrics;
 pub mod perception;
 pub mod tools;
 pub mod types;

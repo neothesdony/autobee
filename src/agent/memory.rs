@@ -199,7 +199,9 @@ impl Memory {
     pub fn save_playbook_version(&self, p: &Playbook) -> rusqlite::Result<()> {
         let mut conn = self.guard();
         let tx = conn.transaction()?;
-        tx.execute("UPDATE queen_playbook SET active = 0", [])?;
+        if p.active {
+            tx.execute("UPDATE queen_playbook SET active = 0", [])?;
+        }
         tx.execute(
             "INSERT INTO queen_playbook (version, body, reason, created, active)
              VALUES (?1, ?2, ?3, ?4, ?5)

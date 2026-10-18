@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::exchange::types::Side;
 
 /// Which declared edge a trade expresses (spec §2.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EdgeClass {
     Funding,
