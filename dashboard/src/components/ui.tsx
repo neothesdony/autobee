@@ -13,7 +13,13 @@ export function Card({
 }) {
   return (
     <section className={`card ${tone ? `tone-${tone}` : ""} ${className}`.trim()}>
-      {children}
+      <div className="card-body">{children}</div>
+      <button
+        type="button"
+        className="card-grip"
+        aria-label="Resize cards in this rail. Drag, or use arrow keys."
+        title="Drag to resize every card in this rail. Home restores auto height."
+      />
     </section>
   );
 }

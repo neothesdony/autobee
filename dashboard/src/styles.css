@@ -334,12 +334,59 @@ input {
 .board {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 0.75rem;
+  display: flex;
+  gap: 0;
+  overflow: hidden;
+}
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  flex-grow: var(--rail-weight, 1);
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-width: 12rem;
+  min-height: 0;
+}
+
+.rail-handle {
+  position: relative;
+  flex: 0 0 0.75rem;
+  align-self: stretch;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 2;
+  border-radius: 62.4375rem;
+}
+
+.rail-handle::before {
+  content: "";
+  position: absolute;
+  top: 1.25rem;
+  bottom: 1.25rem;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--line);
+  border-radius: 62.4375rem;
+  transition:
+    width 0.15s ease,
+    background 0.15s ease;
+}
+
+.rail-handle:hover::before,
+.rail-handle.active::before,
+.rail-handle:focus-visible::before {
+  width: 3px;
+  background: rgba(232, 182, 76, 0.55);
+}
+
+.rail-handle:focus-visible {
+  outline: none;
 }
 
 .col {
+  flex: 1;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
@@ -413,14 +460,89 @@ input {
   position: relative;
   border: 1px solid var(--line);
   border-radius: 0.9375rem;
-  padding: 1rem 1.125rem;
+  padding: 1rem 1.125rem 1.5rem;
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 38%), var(--card);
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  flex-shrink: 0;
+  gap: 0;
+  overflow: hidden;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
   animation: rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.card-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 0.75rem;
+  min-height: 0;
+  padding-right: 0.125rem;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.13) transparent;
+}
+
+.card-body > * {
+  flex-shrink: 0;
+}
+
+.card-body::-webkit-scrollbar {
+  width: 0.25rem;
+}
+
+.card-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.13);
+  border-radius: 62.4375rem;
+}
+
+.card-grip {
+  position: absolute;
+  left: 50%;
+  bottom: 0.15rem;
+  width: 3rem;
+  height: 0.75rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: ns-resize;
+  opacity: 0;
+  touch-action: none;
+  transition: opacity 0.15s ease;
+}
+
+.card-grip::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2.5rem;
+  height: 0.3rem;
+  transform: translate(-50%, -50%);
+  border-radius: 62.4375rem;
+  background: rgba(255, 255, 255, 0.08);
+  transition: background 0.15s ease;
+}
+
+.card:hover .card-grip,
+.card-grip:focus-visible {
+  opacity: 1;
+}
+
+.card-grip:hover::before {
+  background: rgba(232, 182, 76, 0.55);
+}
+
+.card-grip:focus-visible {
+  outline: 1px solid rgba(232, 182, 76, 0.7);
+  outline-offset: 0.125rem;
+}
+
+@media (hover: none) {
+  .card-grip {
+    opacity: 0.55;
+  }
 }
 
 .card::before {
@@ -1003,6 +1125,20 @@ input {
   border-radius: 0.25rem;
 }
 
+@media (min-width: 1501px) {
+  .rail[data-sized="true"] .card {
+    height: var(--card-h);
+    min-height: var(--card-h);
+    flex: 0 0 var(--card-h);
+  }
+
+  .rail[data-sized="true"] .thought-text {
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
+  }
+}
+
 .thought-foot {
   display: flex;
   align-items: center;
@@ -1295,6 +1431,22 @@ input {
 
 .foot-right {
   margin-left: auto;
+}
+
+.reset-layout {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-family: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.18em;
+}
+
+.reset-layout:hover {
+  color: var(--gold);
 }
 
 
@@ -1592,6 +1744,21 @@ input {
   }
 }
 
+body.resizing-x,
+body.resizing-y {
+  user-select: none;
+}
+
+body.resizing-x,
+body.resizing-x * {
+  cursor: col-resize !important;
+}
+
+body.resizing-y,
+body.resizing-y * {
+  cursor: row-resize !important;
+}
+
 /* ---------- responsive ---------- */
 
 @media (max-width: 1500px) {
@@ -1609,11 +1776,33 @@ input {
   }
 
   .board {
+    display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
     align-items: start;
+    overflow: visible;
+  }
+
+  .rail {
+    display: block;
+    min-width: 0;
+    min-height: auto;
+  }
+
+  .rail-handle {
+    display: none;
+  }
+
+  .card-grip {
+    display: none;
+  }
+
+  .card {
+    padding-bottom: 1rem;
   }
 
   .col {
+    flex: none;
     overflow: visible;
     mask-image: none;
   }

@@ -72,3 +72,20 @@ rem, so padding, card gaps, chart height, and controls scale with the text.
 Five rails above 1500px, three rails from 1100–1500px, two from 700–1100px, and
 one below 700px. Desktop rails scroll independently; narrower screens scroll the
 page.
+
+## Resizing
+
+On the five-rail desktop layout, drag the thin divider between two rails to
+change their widths. The rest of the board shares the leftover width, so the
+five rails still fit the viewport. Focus a divider and use Left/Right to nudge
+it.
+
+Each card has a small bottom grip. Dragging any card in a rail sets one shared
+height for every card in that rail; the card body scrolls when its content is
+taller. Focus a grip and use Up/Down to resize, or Home to restore automatic
+height.
+
+Widths and card heights are saved in `localStorage` under
+`autobees.rail-layout.v1`. A `reset layout` footer control restores the even
+five-rail layout. Below 1500px the responsive grid ignores saved rail widths and
+card heights.
