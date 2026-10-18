@@ -1,1 +1,4 @@
-.codegraph/
+/target
+/.env
+/.superpowers
+*.log

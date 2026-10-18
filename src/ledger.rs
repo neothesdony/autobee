@@ -1,0 +1,133 @@
+use std::collections::HashMap;
+
+use rust_decimal::Decimal;
+use rust_decimal::prelude::Signed;
+use serde::{Deserialize, Serialize};
+
+use crate::exchange::types::{Fill, Side};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Position {
+    pub symbol: String,
+    pub side: Side,
+    /// Signed quantity: positive long, negative short.
+    pub qty: Decimal,
+    pub entry: Decimal,
+    pub leverage: f64,
+    pub stop_px: Option<Decimal>,
+    pub take_profit_px: Option<Decimal>,
+}
+
+impl Position {
+    pub fn notional(&self, mark: Decimal) -> Decimal {
+        self.qty.abs() * mark
+    }
+
+    pub fn unrealised(&self, mark: Decimal) -> Decimal {
+        (mark - self.entry) * self.qty
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Ledger {
+    /// Realised cash. Starts at the account's starting balance in paper.
+    pub cash: Decimal,
+    /// Isolated margin committed to open positions.
+    pub margin_used: Decimal,
+    pub positions: HashMap<String, Position>,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum LedgerError {
+    #[error("position not found: {0}")]
+    PositionNotFound(String),
+    #[error("reduce-only fill exceeds position size")]
+    ReduceOnlyExceedsPosition,
+}
+
+impl Ledger {
+    pub fn equity(&self, marks: &HashMap<String, Decimal>) -> Decimal {
+        let up: Decimal = self
+            .positions
+            .values()
+            .map(|p| marks.get(&p.symbol).map_or(Decimal::ZERO, |m| p.unrealised(*m)))
+            .sum();
+        self.cash + up
+    }
+
+    pub fn free_margin(&self, marks: &HashMap<String, Decimal>) -> Decimal {
+        self.equity(marks) - self.margin_used
+    }
+
+    /// Apply a signed fill: open/add/reduce/flip fall out of signed quantity.
+    #[allow(clippy::unnecessary_wraps)]
+    pub fn apply_fill(&mut self, fill: &Fill) -> Result<(), LedgerError> {
+        let signed = fill.side.signum() * fill.qty;
+        let mut remove = false;
+
+        if let Some(pos) = self.positions.get_mut(&fill.symbol) {
+            let old_qty = pos.qty;
+            let new_qty = old_qty + signed;
+
+            if old_qty.signum() == signed.signum() {
+                // Add: weighted-average entry.
+                let total = old_qty.abs() + fill.qty;
+                if !total.is_zero() {
+                    pos.entry = (pos.entry * old_qty.abs() + fill.price * fill.qty) / total;
+                }
+            } else {
+                // Reduction or flip: realise PnL on the closed portion.
+                let close_qty = fill.qty.min(old_qty.abs());
+                self.cash += (fill.price - pos.entry) * close_qty * old_qty.signum();
+            }
+
+            if new_qty.is_zero() {
+                remove = true;
+            } else {
+                pos.qty = new_qty;
+                pos.side = if new_qty.is_sign_positive() {
+                    Side::Long
+                } else {
+                    Side::Short
+                };
+            }
+        } else {
+            let pos = Position {
+                symbol: fill.symbol.clone(),
+                side: fill.side,
+                qty: signed,
+                entry: fill.price,
+                leverage: fill.leverage,
+                stop_px: None,
+                take_profit_px: None,
+            };
+            self.positions.insert(fill.symbol.clone(), pos);
+        }
+
+        if remove {
+            self.positions.remove(&fill.symbol);
+        }
+
+        self.margin_used = self
+            .positions
+            .values()
+            .map(|p| {
+                let lev = Decimal::try_from(p.leverage).unwrap_or(Decimal::ONE);
+                if lev.is_zero() {
+                    p.entry * p.qty.abs()
+                } else {
+                    p.entry * p.qty.abs() / lev
+                }
+            })
+            .sum();
+        Ok(())
+    }
+
+    /// Worst-case loss if every stop is hit, as a positive number.
+    pub fn risk_at_stops(&self) -> Decimal {
+        self.positions
+            .values()
+            .filter_map(|p| p.stop_px.map(|stop| (p.entry - stop).abs() * p.qty.abs()))
+            .sum()
+    }
+}
