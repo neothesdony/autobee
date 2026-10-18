@@ -1,0 +1,15 @@
+.git
+.gitignore
+.codegraph
+.superpowers
+target
+data
+.env
+.env.*
+!.env.example
+dashboard
+node_modules
+*.sqlite*
+*.log
+docs
+tests

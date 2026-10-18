@@ -37,6 +37,7 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|v| v.parse::<rust_decimal::Decimal>().ok())
         .unwrap_or_else(|| rust_decimal::Decimal::from(10_000));
     runtime.queen.ledger.write().await.cash = start_cash;
+    runtime.queen.refresh_snapshot().await;
 
     let state = AppState {
         snapshot: runtime.queen.snapshot.clone(),

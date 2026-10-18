@@ -55,6 +55,10 @@ impl QueenLoop {
         maker: Box<dyn DecisionMaker>,
         cfg: LoopConfig,
     ) -> Self {
+        let snapshot = Snapshot {
+            agent_enabled: cfg.agent_enabled,
+            ..Snapshot::default()
+        };
         Self {
             memory,
             ledger: Arc::new(RwLock::new(Ledger::default())),
@@ -63,7 +67,7 @@ impl QueenLoop {
             venue: None,
             exec,
             bus: EventBus::default(),
-            snapshot: Arc::new(RwLock::new(Snapshot::default())),
+            snapshot: Arc::new(RwLock::new(snapshot)),
             cfg,
             maker,
         }
@@ -200,7 +204,7 @@ impl QueenLoop {
         decision
     }
 
-    async fn refresh_snapshot(&self) {
+    pub async fn refresh_snapshot(&self) {
         let marks = self.marks.read().await.clone();
         let ledger = self.ledger.read().await;
         *self.snapshot.write().await = Snapshot::from_ledger(&ledger, marks);

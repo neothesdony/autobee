@@ -1,0 +1,106 @@
+# autobees: the Queen on Binance USDⓈ-M perpetuals, paper by default.
+#
+#   docker compose up -d --build        then open http://<your-server-ip>/
+#   docker compose logs -f engine       watch the Queen think
+#   docker compose down                 stop (data stays in the autobees-data volume)
+#
+# Ports 80/443 are configurable (WEB_HTTP_PORT / WEB_HTTPS_PORT) so this can
+# coexist with another service on the same host.
+#
+# Live needs all four acks and real keys in .env — see docs/DOCKER.md.
+
+name: autobees
+
+services:
+  engine:
+    image: autobees-engine:local
+    build: .
+    restart: always
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Kill switch. true runs the Queen; false boots and exits like the L1 reference.
+      AGENT_ENABLED: ${AGENT_ENABLED:-true}
+      MODE: ${MODE:-paper}
+      DRY_RUN: ${DRY_RUN:-true}
+      EXCHANGE: ${EXCHANGE:-binance}
+      MARGIN_MODE: ${MARGIN_MODE:-isolated}
+      PORT: "3000"
+      AUTOBEES_DB: /data/autobees.sqlite
+      AUTOBEES_START_CASH: ${AUTOBEES_START_CASH:-10000}
+
+      # The deep model that drives the tool loop. Inside a container, localhost is
+      # the container: point at Ollama on the host via host.docker.internal.
+      AGENT_PROVIDER: ${AGENT_PROVIDER:-typesafe}
+      AGENT_DEEP_PROVIDER: ${AGENT_DEEP_PROVIDER:-ollama}
+      AGENT_DEEP_MODEL: ${AGENT_DEEP_MODEL:-deepseek-v4.1-flash}
+      AGENT_DEEP_API_BASE: ${AGENT_DEEP_API_BASE:-http://host.docker.internal:11434/v1}
+      AGENT_DEEP_API_KEY: ${AGENT_DEEP_API_KEY:-}
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+
+      AGENT_DAILY_USD_CAP: ${AGENT_DAILY_USD_CAP:-2}
+      AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-10}
+      AGENT_MAX_POSITIONS: ${AGENT_MAX_POSITIONS:-10}
+      AGENT_SELF_EDIT: ${AGENT_SELF_EDIT:-true}
+
+      # Paper needs no keys. Live needs all four acks (see docs/DOCKER.md).
+      QUEEN_BINANCE_API_KEY: ${QUEEN_BINANCE_API_KEY:-}
+      QUEEN_BINANCE_API_SECRET: ${QUEEN_BINANCE_API_SECRET:-}
+      BINANCE_DEMO_API_BASE: ${BINANCE_DEMO_API_BASE:-}
+      LIVE_ACK: ${LIVE_ACK:-}
+      AGENT_LIVE_ACK: ${AGENT_LIVE_ACK:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - autobees-data:/data
+    expose:
+      - "3000"
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+  web:
+    image: autobees-web:local
+    build:
+      context: .
+      dockerfile: deploy/web.Dockerfile
+    restart: always
+    depends_on: [engine]
+    user: "1000:1000"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    ports:
+      - "${WEB_HTTP_PORT:-80}:80"
+      - "${WEB_HTTPS_PORT:-443}:443"
+      - "${WEB_HTTPS_PORT:-443}:443/udp"
+    environment:
+      # Blank = plain HTTP on the server's IP. Set a domain to get automatic HTTPS.
+      SITE_ADDRESS: ${PUBLIC_DOMAIN:-:80}
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  backup:
+    image: autobees-backup:local
+    build:
+      context: deploy
+      dockerfile: backup.Dockerfile
+    restart: always
+    depends_on: [engine]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    volumes:
+      - autobees-data:/data
+
+volumes:
+  autobees-data:
+  caddy-data:
+  caddy-config:
