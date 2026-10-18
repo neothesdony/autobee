@@ -45,6 +45,16 @@ pub struct Config {
     pub binance_demo_api_base: Option<String>,
     pub typesafe_api_key: Option<String>,
     pub typesafe_api_base: String,
+    pub jev_model: String,
+    pub jev_timeout_ms: u64,
+    pub laya_base_url: String,
+    pub laya_model: String,
+    pub laya_timeout_ms: u64,
+    pub agent_provider_base_url: Option<String>,
+    pub agent_provider_api_key: Option<String>,
+    pub agent_provider_model: Option<String>,
+    pub agent_provider_timeout_ms: u64,
+    pub deep_timeout_ms: u64,
     pub deep_api_base: String,
     pub deep_api_key: Option<String>,
     pub news_rss_enabled: bool,
@@ -96,12 +106,16 @@ impl Config {
             }
         }
 
+        let deep_provider = get_or("AGENT_DEEP_PROVIDER", "ollama");
+        let deep_api_base =
+            get("AGENT_DEEP_API_BASE").unwrap_or_else(|| deep_preset(&deep_provider).to_string());
+
         Ok(Self {
             exchange: get_or("EXCHANGE", "binance"),
             margin_mode: get_or("MARGIN_MODE", "isolated"),
             agent_enabled: parse_or("AGENT_ENABLED", false)?,
-            agent_provider: get_or("AGENT_PROVIDER", "typesafe"),
-            agent_deep_provider: get_or("AGENT_DEEP_PROVIDER", "ollama"),
+            agent_provider: get_or("AGENT_PROVIDER", "laya"),
+            agent_deep_provider: deep_provider,
             agent_deep_model: get_or("AGENT_DEEP_MODEL", "deepseek-v4.1-flash"),
             agent_daily_usd_cap: parse_or("AGENT_DAILY_USD_CAP", Decimal::from(2))?,
             agent_max_steps: parse_or("AGENT_MAX_STEPS", 10)?,
@@ -127,7 +141,17 @@ impl Config {
             binance_demo_api_base: get("BINANCE_DEMO_API_BASE"),
             typesafe_api_key: get("TYPESAFE_API_KEY").or_else(|| get("LAYA_API_KEY")),
             typesafe_api_base: get_or("TYPESAFE_API_BASE", "https://api.typesafe.ai"),
-            deep_api_base: get_or("AGENT_DEEP_API_BASE", "http://localhost:11434/v1"),
+            jev_model: get_or("JEV_MODEL", "jev-latest"),
+            jev_timeout_ms: parse_or("JEV_TIMEOUT_MS", 2_000)?,
+            laya_base_url: get_or("LAYA_BASE_URL", "http://127.0.0.1:8000"),
+            laya_model: get_or("LAYA_MODEL", "laya-beebots-futures"),
+            laya_timeout_ms: parse_or("LAYA_TIMEOUT_MS", 2_000)?,
+            agent_provider_base_url: get("AGENT_PROVIDER_BASE_URL"),
+            agent_provider_api_key: get("AGENT_PROVIDER_API_KEY"),
+            agent_provider_model: get("AGENT_PROVIDER_MODEL"),
+            agent_provider_timeout_ms: parse_or("AGENT_PROVIDER_TIMEOUT_MS", 2_000)?,
+            deep_timeout_ms: parse_or("AGENT_DEEP_TIMEOUT_MS", 8_000)?,
+            deep_api_base,
             deep_api_key: get("AGENT_DEEP_API_KEY"),
             news_rss_enabled: parse_or("NEWS_RSS_ENABLED", true)?,
             news_rss_ttl_minutes: parse_or("NEWS_RSS_TTL_MINUTES", 45)?,
@@ -141,5 +165,16 @@ impl Config {
             .map(ToString::to_string)
             .collect(),
         })
+    }
+}
+
+/// Base URL presets for OpenAI-compatible chat providers.
+fn deep_preset(provider: &str) -> &'static str {
+    match provider {
+        "ollama-cloud" => "https://ollama.com/v1",
+        "openrouter" => "https://openrouter.ai/api/v1",
+        "opencode" | "opencode-go" => "https://opencode.ai/zen/go/v1",
+        // ollama, local, other, none
+        _ => "http://localhost:11434/v1",
     }
 }

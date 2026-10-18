@@ -34,11 +34,19 @@ services:
 
       # The deep model that drives the tool loop. Inside a container, localhost is
       # the container: point at Ollama on the host via host.docker.internal.
-      AGENT_PROVIDER: ${AGENT_PROVIDER:-typesafe}
+      AGENT_PROVIDER: ${AGENT_PROVIDER:-laya}
+      LAYA_BASE_URL: ${LAYA_BASE_URL:-http://host.docker.internal:8000}
+      LAYA_MODEL: ${LAYA_MODEL:-laya-beebots-futures}
+      LAYA_TIMEOUT_MS: ${LAYA_TIMEOUT_MS:-2000}
+      AGENT_PROVIDER_BASE_URL: ${AGENT_PROVIDER_BASE_URL:-}
+      AGENT_PROVIDER_API_KEY: ${AGENT_PROVIDER_API_KEY:-}
+      AGENT_PROVIDER_MODEL: ${AGENT_PROVIDER_MODEL:-}
+      AGENT_PROVIDER_TIMEOUT_MS: ${AGENT_PROVIDER_TIMEOUT_MS:-2000}
       AGENT_DEEP_PROVIDER: ${AGENT_DEEP_PROVIDER:-ollama}
       AGENT_DEEP_MODEL: ${AGENT_DEEP_MODEL:-deepseek-v4.1-flash}
       AGENT_DEEP_API_BASE: ${AGENT_DEEP_API_BASE:-http://host.docker.internal:11434/v1}
       AGENT_DEEP_API_KEY: ${AGENT_DEEP_API_KEY:-}
+      AGENT_DEEP_TIMEOUT_MS: ${AGENT_DEEP_TIMEOUT_MS:-8000}
       TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
 
       AGENT_DAILY_USD_CAP: ${AGENT_DAILY_USD_CAP:-2}

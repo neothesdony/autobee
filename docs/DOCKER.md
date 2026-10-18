@@ -40,15 +40,30 @@ leave it blank for plain HTTP.
 
 ## Model wiring
 
-The deep tool loop talks to any OpenAI-compatible endpoint.
+Two independent choices.
 
-- **Ollama on the host:** the compose file maps `host.docker.internal` to the
-  gateway. Default: `AGENT_DEEP_API_BASE=http://host.docker.internal:11434/v1`.
-- **Remote provider:** set `AGENT_DEEP_API_BASE`, `AGENT_DEEP_API_KEY`, and
-  `AGENT_DEEP_MODEL`.
-- **Perception (Jev):** set `TYPESAFE_API_KEY`. Without it perception is
-  fail-closed (empty scan), never a trade.
-- **No model at all:** set `AGENT_DEEP_PROVIDER=none`; the Queen holds.
+**Perception** (`AGENT_PROVIDER`) speaks `/v1/systemone`:
+
+| Value | Endpoint | Key |
+|---|---|---|
+| `laya` (default) | `LAYA_BASE_URL` (default `127.0.0.1:8000`; Docker `host.docker.internal:8000`) | none |
+| `jev` / `typesafe` | `TYPESAFE_API_BASE` | `TYPESAFE_API_KEY` |
+| `other` | `AGENT_PROVIDER_BASE_URL` | `AGENT_PROVIDER_API_KEY` (optional) |
+| `none` | — | fail-closed empty scan |
+
+**Deep brain** (`AGENT_DEEP_PROVIDER`) speaks OpenAI-compatible `/chat/completions`:
+
+| Value | Preset base URL |
+|---|---|
+| `ollama` / `local` | `http://localhost:11434/v1` (Docker: set `AGENT_DEEP_API_BASE=http://host.docker.internal:11434/v1`) |
+| `ollama-cloud` | `https://ollama.com/v1` |
+| `openrouter` | `https://openrouter.ai/api/v1` |
+| `opencode` | `https://opencode.ai/zen/go/v1` |
+| `other` | set `AGENT_DEEP_API_BASE` |
+| `none` | the Queen holds |
+
+Set `AGENT_DEEP_API_KEY` for hosted providers. `AGENT_DEEP_TIMEOUT_MS` defaults
+to 8000.
 
 ## Live switch
 

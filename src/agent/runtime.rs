@@ -82,6 +82,7 @@ pub fn init(
     let chat: Arc<dyn ChatTransport> = Arc::new(HttpChat::new(
         cfg.deep_api_base.clone(),
         cfg.deep_api_key.clone(),
+        cfg.deep_timeout_ms,
     ));
 
     let maker: Box<dyn DecisionMaker> = if cfg.agent_deep_provider == "none" {
@@ -159,11 +160,37 @@ pub fn init(
         queen = queen.with_news(news);
     }
 
-    if let Some(key) = &cfg.typesafe_api_key {
-        queen = queen.with_judge(Arc::new(HttpJudge::new(
-            cfg.typesafe_api_base.clone(),
-            key.clone(),
-        )));
+    let judge: Option<Arc<dyn crate::agent::perception::JudgeTransport>> =
+        match cfg.agent_provider.as_str() {
+            "laya" => Some(Arc::new(HttpJudge::new(
+                cfg.laya_base_url.clone(),
+                None,
+                cfg.laya_model.clone(),
+                cfg.laya_timeout_ms,
+            ))
+                as Arc<dyn crate::agent::perception::JudgeTransport>),
+            "typesafe" | "jev" | "jev-server" => cfg.typesafe_api_key.as_ref().map(|key| {
+                Arc::new(HttpJudge::new(
+                    cfg.typesafe_api_base.clone(),
+                    Some(key.clone()),
+                    cfg.jev_model.clone(),
+                    cfg.jev_timeout_ms,
+                )) as Arc<dyn crate::agent::perception::JudgeTransport>
+            }),
+            "other" => cfg.agent_provider_base_url.as_ref().map(|base| {
+                Arc::new(HttpJudge::new(
+                    base.clone(),
+                    cfg.agent_provider_api_key.clone(),
+                    cfg.agent_provider_model
+                        .clone()
+                        .unwrap_or_else(|| "default".into()),
+                    cfg.agent_provider_timeout_ms,
+                )) as Arc<dyn crate::agent::perception::JudgeTransport>
+            }),
+            _ => None,
+        };
+    if let Some(judge) = judge {
+        queen = queen.with_judge(judge);
     }
     if let Some(venue) = venue {
         queen = queen.with_venue(venue);

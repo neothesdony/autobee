@@ -50,14 +50,16 @@ pub struct HttpChat {
     client: reqwest::Client,
     base: String,
     api_key: Option<String>,
+    timeout: std::time::Duration,
 }
 
 impl HttpChat {
-    pub fn new(base: impl Into<String>, api_key: Option<String>) -> Self {
+    pub fn new(base: impl Into<String>, api_key: Option<String>, timeout_ms: u64) -> Self {
         Self {
             client: reqwest::Client::new(),
             base: base.into(),
             api_key,
+            timeout: std::time::Duration::from_millis(timeout_ms.max(100)),
         }
     }
 }
@@ -78,6 +80,7 @@ impl ChatTransport for HttpChat {
                 "{}/chat/completions",
                 self.base.trim_end_matches('/')
             ))
+            .timeout(self.timeout)
             .json(&body);
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key);

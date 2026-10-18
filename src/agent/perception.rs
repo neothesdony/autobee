@@ -39,15 +39,24 @@ pub async fn perceive(transport: &dyn JudgeTransport, snapshot: &str) -> Percept
 pub struct HttpJudge {
     client: reqwest::Client,
     base: String,
-    api_key: String,
+    api_key: Option<String>,
+    model: String,
+    timeout: std::time::Duration,
 }
 
 impl HttpJudge {
-    pub fn new(base: impl Into<String>, api_key: impl Into<String>) -> Self {
+    pub fn new(
+        base: impl Into<String>,
+        api_key: Option<String>,
+        model: impl Into<String>,
+        timeout_ms: u64,
+    ) -> Self {
         Self {
             client: reqwest::Client::new(),
             base: base.into(),
-            api_key: api_key.into(),
+            api_key,
+            model: model.into(),
+            timeout: std::time::Duration::from_millis(timeout_ms.max(100)),
         }
     }
 }
@@ -57,7 +66,7 @@ impl JudgeTransport for HttpJudge {
     async fn judge(&self, state: &str, question: &str) -> Result<f64, String> {
         let body = serde_json::json!({
             "state": state,
-            "model": "jev-latest",
+            "model": self.model,
             "questions": {
                 "opportunity": {
                     "type": "noul",
@@ -65,14 +74,15 @@ impl JudgeTransport for HttpJudge {
                 }
             }
         });
-        let resp = self
+        let mut request = self
             .client
             .post(format!("{}/v1/systemone", self.base.trim_end_matches('/')))
-            .bearer_auth(&self.api_key)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
+            .timeout(self.timeout)
+            .json(&body);
+        if let Some(key) = &self.api_key {
+            request = request.bearer_auth(key);
+        }
+        let resp = request.send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             return Err(format!("systemone status {}", resp.status()));
         }
