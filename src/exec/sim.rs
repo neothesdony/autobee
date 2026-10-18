@@ -18,6 +18,10 @@ impl SimExecutor {
 
 #[async_trait]
 impl Executor for SimExecutor {
+    fn kind(&self) -> &'static str {
+        "sim"
+    }
+
     async fn place(&self, req: OrderReq) -> Result<Fill, ExchangeError> {
         let price = self
             .marks

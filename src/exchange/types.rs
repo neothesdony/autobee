@@ -91,6 +91,11 @@ pub trait MarketApi: Send + Sync {
 #[async_trait]
 pub trait Executor: Send + Sync {
     async fn place(&self, req: OrderReq) -> Result<Fill, ExchangeError>;
+
+    /// Which executor built this: `sim` or `binance`.
+    fn kind(&self) -> &'static str {
+        "executor"
+    }
 }
 
 /// Marker for a full venue adapter.
