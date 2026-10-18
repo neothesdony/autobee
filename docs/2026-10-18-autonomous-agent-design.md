@@ -2,7 +2,7 @@
 
 **Date:** 2026-10-18
 **Status:** Design, awaiting approval. No code.
-**Repo:** `thesdony/autobees` (fork of beebots v2026.9.26)
+**Repo:** `thesdony/autobees` (Rust port of the beebots design, v2026.9.26)
 **Owner ask:** "one queen-bee that thinks, analyzes and reasons for itself like a human pro trader, evolves, and can spawn other bees to help it analyze — paper by default, switchable to live."
 
 ---
@@ -46,7 +46,7 @@ That answer is a first-class artifact, not a vibe. It lives at the top of the pl
 
 Rules:
 
-1. **Every `QueenIntent` declares its `edgeClass`.** A trade that doesn't map to a declared edge is a trade she cannot explain. The decision is malformed and the Queen holds.
+1. **Every `QueenIntent` declares its `edge_class`.** A trade that doesn't map to a declared edge is a trade she cannot explain. The decision is malformed and the Queen holds.
 2. **The thesis is versioned with the playbook** and revised only with evidence, under the same shadow-test gate as any other process change (§8.8).
 3. **The decay condition is checked, not remembered.** It is read at every wake, and a breached decay condition forces a thesis review before new risk.
 4. **No thesis, no trade.** If she cannot state why the money should come from the other side of the trade, she stays flat and journals why.
@@ -63,7 +63,7 @@ This is the difference between a trader and a generator of orders: a trader can 
 - No OKX path in v1. The beebots adapter stays in the tree as reference, unused.
 - No vector/embedding memory in v1.
 - No live-by-default, ever.
-- Not a backtest engine. `src/replay/` is reused.
+- Not a backtest engine. `src/replay/` (the replay harness) is reused.
 
 ## 4. Anti-goals (failure even if it works)
 
@@ -74,31 +74,34 @@ This is the difference between a trader and a generator of orders: a trader can 
 
 ## 5. Constraints
 
-- TypeScript, Node 22+, modules reused from beebots: `src/market/`, `src/exchange/binance/`, `src/exec/`, `src/ledger.ts`, `src/db.ts`, `src/events.ts`, `src/server.ts`. **Not** `src/bees/`.
-- Providers already available (`src/ai/types.ts:171`): `laya`, `local`, `ollama`, `opencode`, `openrouter`. Laya config exists (`src/config.ts:125-127`); the OpenAI-compatible chat brain exists (`src/ai/chat.ts`).
-- **None of the existing brains can call tools.** `LayaBrain`/`Jev` answer a typed choice over a menu; `OpenAiCompatBrain` sends one prompt and parses one JSON object. Multi-step tool calling is new code in the fork.
-- **Laya cannot drive the loop.** It speaks `/v1/systemone` — labels in, labels out. It is usable for single-shot perception, scoring and judging one tool result. It cannot request a tool and continue.
+- Rust, edition 2024, `rust-version = "1.85"`, `unsafe_code = "warn"`. A single binary crate `autobees` at the repo root; the React dashboard lives in `dashboard/` and talks to it over HTTP/SSE.
+- **A port, not a fork.** Only the beebots *design* and *test intent* carry over; the Binance adapter, feed, executor, ledger and server are rewritten. The dashboard keeps the beebots look.
+- **Precision:** money and prices are `rust_decimal::Decimal`, never `f64`. Ratios that are not money — leverage, confidence, ATR multiples, probabilities — are `f64`. The TS design used `number` throughout; Rust corrects this per the fintech rule (no floating point for money).
+- Providers already available: `laya` (TypeSafe, single-shot), `local`, `ollama`, `opencode`, `openrouter`. Laya config exists; the OpenAI-compatible chat brain exists in beebots.
+- **TypeSafe has no Rust SDK** (only Python and JS). The Queen reaches Jev over the HTTP API — `POST https://api.typesafe.ai/v1/systemone` with `model: "jev-latest"` and typed `noul`/`choice`/`score` questions — via `reqwest`. The deep chat loop uses OpenAI-compatible `/chat/completions`.
+- **None of the existing brains can call tools.** `LayaBrain`/`Jev` answer a typed question (one label or one score); `OpenAiCompatBrain` sends one prompt and parses one JSON object. Multi-step tool calling is new code in the port.
+- **Jev cannot drive the loop.** It speaks `/v1/systemone` — questions in, typed answers out. It is usable for single-shot perception, scoring and judging one tool result. It cannot request a tool and continue.
 - A zero-cost local path remains valuable, but it is a *scanner*, not the thinker.
 
 ### 5.1 Venue scope
 
 **One venue: Binance USDⓈ-M perpetual futures (USDT-margined).** Symbols are `*USDT` (`BTCUSDT`, `ETHUSDT`), endpoints under `/fapi`. Later, other venues and product types can be added; not now.
 
-Reused from beebots, not rewritten:
+Port of the beebots venue seam (rewritten in Rust, same contracts):
 
-| Concern | File |
+| Concern | Module |
 |---|---|
-| exchange-neutral contracts | `src/exchange/types.ts` (`MarketApi`, `ExchangeApi`, `OrderReq`, `StopReq`) |
-| Binance public data | `src/exchange/binance/public.ts` |
-| Binance signed API | `src/exchange/binance/private.ts` |
-| symbols, filters, lot/tick | `src/exchange/binance/symbols.ts` |
-| **leverage brackets** | `src/exchange/binance/brackets.ts` |
-| order execution | `src/exchange/binance/executor.ts` |
-| request signing | `src/exchange/binance/signing.ts` |
+| exchange-neutral contracts | `src/exchange/types.rs` (`MarketApi`, `ExchangeApi`, `OrderReq`, `StopReq`) |
+| Binance public data | `src/exchange/binance/public.rs` |
+| Binance signed API | `src/exchange/binance/private.rs` |
+| symbols, filters, lot/tick | `src/exchange/binance/symbols.rs` |
+| **leverage brackets** | `src/exchange/binance/brackets.rs` |
+| order execution | `src/exchange/binance/executor.rs` |
+| request signing | `src/exchange/binance/sign.rs` |
 
 The venue seam already exists (`MarketApi` / `ExchangeApi`), so adding COIN-M or spot later is an adapter, not a refactor. The Queen's tool surface is venue-neutral; only the adapter knows it is talking to Binance.
 
-**Consequence for validation:** Binance's maximum leverage is not a constant. It depends on the position notional tier (`/fapi/v1/leverageBracket`, `brackets.ts`). The Queen may choose any leverage up to the bracket that its chosen notional falls into; code clamps to that bracket and nothing lower.
+**Consequence for validation:** Binance's maximum leverage is not a constant. It depends on the position notional tier (`/fapi/v1/leverageBracket`, `brackets.rs`). The Queen may choose any leverage up to the bracket that its chosen notional falls into; code clamps to that bracket and nothing lower.
 
 ## 6. Decisions made by the owner
 
@@ -112,17 +115,17 @@ The venue seam already exists (`MarketApi` / `ExchangeApi`), so adding COIN-M or
 | Paper default, live switchable | "paper by default but can be change to live" |
 | Real data, own reasoning | "bee calculated base on data, real data" |
 | Evolves | "can make it smarter" |
-| Fork | "create new repo autobees" |
-| Models | Laya + DeepSeek-class |
+| Port | "create new repo autobees" |
+| Models | Laya (Jev) + DeepSeek-class |
 
 ## 7. Decisions I am making (veto any)
 
-1. **Repo shape:** separate repo `autobees` (settled). Shared machinery is copied at a pinned commit; venue rules and ledger arithmetic are pulled from beebots deliberately, never inherited silently.
-2. **Two model speeds, split by capability (owner-accepted):** Laya (local, $0) for single-shot perception, scoring, and judging one tool result; a DeepSeek-class chat model for the Queen's tool loop and for workers, because they must call tools. A Laya worker is only possible as a single-shot judgment over data the Queen already fetched.
+1. **Repo shape:** separate repo `autobees` (settled). It is a **Rust port** — a fresh crate, not a TypeScript fork. The design and test intent are ported from beebots deliberately; venue rules and ledger arithmetic are rewritten to match, never inherited silently.
+2. **Two model speeds, split by capability (owner-accepted):** Jev (TypeSafe, local/cheap) for single-shot perception, scoring, and judging one tool result; a DeepSeek-class chat model for the Queen's tool loop and for workers, because they must call tools. A Jev worker is only possible as a single-shot judgment over data the Queen already fetched.
 3. **Event-driven loop:** candle close, real move, stop proximity, funding flip, material news, position review. No 10s tick.
 4. **Validation is physical and operational only:** instrument exists, margin available, venue minimums, venue bracket max leverage, lot/tick rounding, `reduceOnly` on exits, and an **operational** position ceiling (`AGENT_MAX_POSITIONS`, default 10 — API rate limits, one stop order per position, reconciliation cost). **No notional ceiling, no leverage ceiling, no daily stop, no confidence gate, no forced entry.** The Queen may risk the account; that is the experiment. **Isolated margin per position** (owner-accepted): a bad idea can only kill itself, and margin accounting stays per-position.
 5. **Workers are read-only analysts** (owner-confirmed): ephemeral, budgeted, deadline-bound, no order authority, and not restricted to market analysis — the Queen may commission any read-only investigation it needs. One accountable decision-maker keeps the audit trail clean.
-6. **Journal in SQLite** via `node:sqlite`, alongside existing tables.
+6. **Journal in SQLite** via `rusqlite` (bundled), alongside the existing tables.
 7. **Dashboard stays recognisably beebots** but the headline is the Queen's reasoning, not PnL.
 8. **Holds are journaled (owner-accepted).** Every cycle that ends in no action writes a one-line reason, so selectivity can be told apart from paralysis.
 9. **No burn-in gate.** Live timing is the owner's decision. The dashboard shows readiness — closed trades, calibration, shadow results — without blocking the switch.
@@ -133,39 +136,53 @@ The venue seam already exists (`MarketApi` / `ExchangeApi`), so adding COIN-M or
 
 One think cycle produces a decision — zero or more actions, applied in order:
 
-```ts
-/** Empty `actions` is "hold". Each action is validated after the previous one has landed.
- *  `rationale` is written to the journal on every cycle, including holds — this is the "why not" record. */
-export interface QueenDecision {
-  actions: QueenIntent[];
-  rationale: string;
+```rust
+/// Empty `actions` is "hold". Each action is validated after the previous one has landed.
+/// `rationale` is written to the journal on every cycle, including holds — this is the "why not" record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueenDecision {
+    pub actions: Vec<QueenIntent>,
+    pub rationale: String,
 }
 
-/** Which declared edge a trade expresses (§2.1). */
-export type EdgeClass = "funding" | "basis" | "microstructure" | "trend" | "mean-reversion" | "news" | "other";
+/// Which declared edge a trade expresses (§2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EdgeClass { Funding, Basis, Microstructure, Trend, MeanReversion, News, Other }
 
-export interface QueenIntent {
-  action: "open" | "add" | "trim" | "close" | "hold";
-  coin: string | null;
-  side: "long" | "short" | null;
-  sizeUsd: number | null;        // notional, chosen from equity
-  leverage: number | null;
-  stopPx: number | null;
-  takeProfitPx: number | null;
-  edgeClass: EdgeClass;          // required; a trade with no declared edge holds instead
-  thesis: string;                // one sentence: why now
-  invalidation: string;          // one sentence: what proves this wrong
-  confidence: number;            // 0..1, self-reported, tracked for calibration
-  evidence: string[];            // tool results and worker memos actually used
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Action { Open, Add, Trim, Close, Hold }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side { Long, Short }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueenIntent {
+    pub action: Action,
+    pub coin: Option<String>,
+    pub side: Option<Side>,
+    pub size_usd: Option<Decimal>,        // notional, chosen from equity
+    pub leverage: Option<f64>,
+    pub stop_px: Option<Decimal>,
+    pub take_profit_px: Option<Decimal>,
+    pub edge_class: EdgeClass,           // required; a trade with no declared edge holds instead
+    pub thesis: String,                  // one sentence: why now
+    pub invalidation: String,            // one sentence: what proves this wrong
+    pub confidence: f64,                 // 0..1, self-reported, tracked for calibration
+    pub evidence: Vec<String>,            // tool results and worker memos actually used
 }
 ```
+
+`Decimal` is `rust_decimal::Decimal`. The `size_usd`, `stop_px`, `take_profit_px` fields are money and are `Decimal`; `leverage` and `confidence` are ratios and are `f64`. `edge_class` is a Rust enum, so an unknown class fails deserialization instead of passing a bad string.
 
 ### 8.2 The loop
 
 ```
 wake(trigger)
   → load playbook, journal, open thesis, position, equity, calibration
-  → perceive (fast scan, Laya)
+  → perceive (fast scan, Jev)
   → [if opportunity or review due]
       → reason (deep model, tool loop, up to AGENT_MAX_STEPS)
       → optionally commission workers (§8.3)
@@ -182,8 +199,16 @@ Bounded at `AGENT_MAX_STEPS` (default 10). If no valid intent by the last step, 
 
 A tool the Queen can call:
 
-```ts
-spawn_worker({ name, question, tools, budgetTokens?, deadlineMs? }): Promise<WorkerMemo>
+```rust
+async fn spawn_worker(spec: WorkerSpec, ctx: &WorkerCtx) -> Result<WorkerMemo, WorkerError>;
+
+pub struct WorkerSpec {
+    pub name: String,
+    pub question: String,
+    pub tools: Vec<ToolName>,
+    pub budget_tokens: Option<u32>,
+    pub deadline_ms: Option<u64>,
+}
 ```
 
 - **Purpose-bound.** A worker gets one question, a restricted tool set, and a token budget. It returns a memo: findings, numbers, confidence, and what it could not determine.
@@ -192,8 +217,8 @@ spawn_worker({ name, question, tools, budgetTokens?, deadlineMs? }): Promise<Wor
 - **Ephemeral.** Created for the question, killed after. Nothing persists except the memo (and a counter).
 - **Named by the Queen.** It picks the names; names are recorded so the dashboard can show the staff at work.
 - **Bounded:** `AGENT_WORKERS_MAX` concurrent (default 4), `AGENT_WORKERS_PER_DECISION` (default 4), `AGENT_WORKER_TOKENS` (default 2000), `AGENT_WORKER_DEADLINE_MS` (default 20000).
-- **Paid from the same pot.** Worker spend counts against `AGENT_DAILY_USD_CAP`; Laya workers are free.
-- **Parallelism:** workers run concurrently; the Queen waits with a deadline and proceeds with whatever memos returned. A missing memo is recorded as missing — it does not block the decision.
+- **Paid from the same pot.** Worker spend counts against `AGENT_DAILY_USD_CAP`; Jev workers are free.
+- **Parallelism:** workers run concurrently (`tokio::spawn` + `tokio::time::timeout`); the Queen waits with a deadline and proceeds with whatever memos returned. A missing memo is recorded as missing — it does not block the decision.
 - **Memo hygiene:** every memo passes through `redact()` before persistence and broadcast. Model output is untrusted.
 
 Why this shape: "spawn anything it wants" is powerful and expensive. Purpose-bound, read-only, bounded workers give the Queen a staff without giving it a way to bypass its own accountability or the budget.
@@ -202,20 +227,20 @@ Why this shape: "spawn anything it wants" is powerful and expensive. Purpose-bou
 
 | Tool | Backed by | Queen | Worker |
 |---|---|---|---|
-| `market(coin, tf, n)` | `src/market/data.ts` | ✓ | ✓ |
-| `indicators(coin)` | `src/market/indicators.ts` | ✓ | ✓ |
-| `funding(coin)` | existing funding fetch | ✓ | ✓ |
-| `open_interest(coin)` | existing OI fetch | ✓ | ✓ |
-| `news(coin \| "macro")` | `src/market/news.ts` | ✓ | ✓ |
-| `universe()` | `src/market/universe.ts` | ✓ | ✓ |
-| `positions()` | `src/ledger.ts` + venue | ✓ | ✓ |
-| `equity()` | `src/ledger.ts` | ✓ | ✓ |
+| `market(coin, tf, n)` | `src/exchange/…` + feed | ✓ | ✓ |
+| `indicators(coin)` | indicators module | ✓ | ✓ |
+| `funding(coin)` | funding fetch | ✓ | ✓ |
+| `open_interest(coin)` | OI fetch | ✓ | ✓ |
+| `news(coin \| "macro")` | news fetch | ✓ | ✓ |
+| `universe()` | instruments | ✓ | ✓ |
+| `positions()` | `src/ledger.rs` + venue | ✓ | ✓ |
+| `equity()` | `src/ledger.rs` | ✓ | ✓ |
 | `history(n)` | `decisions` + `fills` | ✓ | ✓ |
-| `calibration()` | `src/bees/calibrate.ts` | ✓ | — |
-| `journal_read/write` | new tables | ✓ | read only |
-| `lesson_write` | new table | ✓ | — |
+| `calibration()` | calibration repo | ✓ | — |
+| `journal_read/write` | memory tables | ✓ | read only |
+| `lesson_write` | memory table | ✓ | — |
 | `spawn_worker` | §8.3 | ✓ | — |
-| `order(intent)` | `src/exec/executor.ts` | ✓ | ✗ |
+| `order(intent)` | `src/exec/…` | ✓ | ✗ |
 
 Design rule: **no tool encodes a trading judgment.** If a tool can answer "should I?", it is wrong. The only judgment in the system is the Queen's.
 
@@ -233,14 +258,14 @@ Design rule: **no tool encodes a trading judgment.** If a tool can answer "shoul
 
 Two layers, neither of which is a risk opinion:
 
-- **Schema** — the decision is well-formed: required fields present, `edgeClass` one of the declared classes, sizes finite and positive. A malformed decision **holds**; it is never guessed at.
+- **Schema** — the decision is well-formed: required fields present, `edge_class` a known variant, sizes finite and positive. A malformed decision **holds**; it is never guessed at. (Serde rejects unknown enum variants and non-finite/negative `Decimal` at the type boundary; explicit invariants catch the rest.)
 - **Physical** — the venue can accept it.
 
 `validate(intent, queen, venue)` may only reject or clamp on those grounds:
 
 - instrument exists and is tradeable at the venue (`/fapi/v1/exchangeInfo` filters)
 - notional ≥ venue minimum; **remaining account margin covers the initial margin** after every earlier action in the same decision
-- leverage ≤ the **venue's bracket maximum** for the notional tier the position lands in (`brackets.ts`)
+- leverage ≤ the **venue's bracket maximum** for the notional tier the position lands in (`brackets.rs`)
 - `close`/`trim` are `reduceOnly` and ≤ that position's size
 - rounding to lot size / tick size
 
@@ -252,7 +277,7 @@ Rejections are recorded with a reason and fed into the next thought, so the Quee
 
 ### 8.7 Memory
 
-New SQLite tables (WAL, same DB):
+New SQLite tables (WAL, same DB), via `rusqlite`:
 
 - `queen_journal` — append-only: ts, kind (thought/thesis/review/lesson/**hold**), coin, text, tags, decision_id
 - `queen_thesis` — one live row per open position: thesis, invalidation, created, last_reviewed
@@ -260,7 +285,7 @@ New SQLite tables (WAL, same DB):
 - `queen_workers` — name, question, tokens, cost, outcome, memo_id, created
 - `queen_worker_memos` — memo text, findings, confidence, created
 - `queen_tool_stats` — per tool, per regime: uses, hits, usefulness
-- `queen_calibration` — bucket history extending `src/bees/calibrate.ts`
+- `queen_calibration` — bucket history extending the calibration table
 
 Retrieval at wake: playbook + last N journal entries + entries tagged with this coin + open thesis + equity + calibration summary. Bounded by `AGENT_CONTEXT_TOKENS` (default 4000).
 
@@ -318,7 +343,7 @@ There is no notional or leverage ceiling. Sizing comes from equity, and the Quee
 EXCHANGE=binance
 MARGIN_MODE=isolated
 AGENT_ENABLED=false
-AGENT_PROVIDER=laya
+AGENT_PROVIDER=typesafe
 AGENT_DEEP_PROVIDER=ollama
 AGENT_DEEP_MODEL=deepseek-v4.1-flash
 AGENT_DAILY_USD_CAP=2
@@ -338,7 +363,9 @@ AGENT_EVOLVE_TRADES=50
 AGENT_SHADOW_TRADES=25
 ```
 
-Cost fail-closed: when the daily cap trips, the deep model and paid workers are unavailable; the Queen degrades to Laya-only perception and hold. Exits remain available on the fast path — it can always get out.
+Config is parsed manually in Rust (no zod) — a missing or malformed key fails startup with an error naming the key. `AGENT_PROVIDER=typesafe` selects Jev for perception; `AGENT_DEEP_PROVIDER` selects the OpenAI-compatible chat base URL for the tool loop.
+
+Cost fail-closed: when the daily cap trips, the deep model and paid workers are unavailable; the Queen degrades to Jev-only perception and hold. Exits remain available on the fast path — it can always get out.
 
 ## 11. Testing
 
@@ -348,12 +375,14 @@ Cost fail-closed: when the daily cap trips, the deep model and paid workers are 
 - **Position ceiling:** the 11th open is rejected with `position_cap`, and the reason is fed back.
 - **Margin:** each order is placed `isolated`; a position's loss cannot be covered by another's collateral.
 - **Worker authority:** a worker that tries `order` or `journal_write` is refused and the attempt is logged.
-- **Edge contract:** an intent with a missing or unknown `edgeClass` is schema-invalid and holds; every closed trade carries its class.
+- **Edge contract:** an intent with a missing or unknown `edge_class` is schema-invalid and holds; every closed trade carries its class.
 - **Thesis promotion:** an edge-thesis edit that wins on later trades but fails on a shifted regime window is rejected.
-- **Deterministic harness:** scripted fake Queen emitting fixed tool calls, worker spawns and intents; asserts loop, persistence, execution order, rejection feedback. Extends `test/e2e-dry.harness.ts`.
-- **Replay:** historical candles + recorded transcript; decisions reproducible given a fixed transcript (`src/replay/`).
+- **Deterministic harness:** scripted fake Queen emitting fixed tool calls, worker spawns and intents; asserts loop, persistence, execution order, rejection feedback.
+- **Replay:** historical candles + recorded transcript; decisions reproducible given a fixed transcript.
 - **Kill-switch:** `AGENT_ENABLED=false` is byte-identical to beebots.
-- **Live guard:** every live-only path tested with the ack missing → throws.
+- **Live guard:** every live-only path tested with the ack missing → returns `Err`.
+
+Rust test harness: inline `#[cfg(test)] mod tests` for unit tests, `tests/` for integration tests, `cargo test` to run, `cargo clippy -- -D warnings` and `cargo fmt --check` as gates.
 
 ## 12. Success measures
 
@@ -379,12 +408,13 @@ Success = calibration and process adherence improve while expectancy does not de
 | Risk | Mitigation |
 |---|---|
 | Confidence inflation | calibration tracked as a number that can worsen; promotion gate is code-owned |
-| Runaway cost from workers | caps, budgets, deadlines, Laya default |
+| Runaway cost from workers | caps, budgets, deadlines, Jev default |
 | Worker committee theater | staff value is a measured metric; memos must cite numbers |
 | Overtrading | selectivity is a success metric |
 | Live blow-up | paper default; double ack; balance is the only ceiling — by design |
 | Unreproducible behaviour | every decision persisted pre-execution; replay transcript |
 | Prompt drift | playbook versioned and diffable |
+| Precision drift | money is `Decimal` end-to-end; no `f64` touches a balance, price, or size |
 
 ## 14. Left to the builder
 
@@ -393,8 +423,9 @@ Success = calibration and process adherence improve while expectancy does not de
 - Trigger threshold tuning.
 - Worker memo schema and how the Queen cites them.
 - Dashboard layout for the Queen panel and staff view.
-- Whether beebots' `position_management.ts` heuristics survive as *defaults the Queen can ignore* (recommended) or disappear.
-- The `Venue` abstraction boundary: keep `MarketApi`/`ExchangeApi` as-is and add USDⓈ-M specifics beside it, rather than pre-building COIN-M and spot shapes.
+- Whether beebots' position-management heuristics survive as *defaults the Queen can ignore* (recommended) or disappear.
+- The `Venue` abstraction boundary: keep `MarketApi`/`ExchangeApi` as traits and add USDⓈ-M specifics beside them, rather than pre-building COIN-M and spot shapes.
+- Crate choice for the Binance websocket feed (the beebots `ws.ts` port) — tokio-tungstenite, or REST polling for v1.
 
 ## 15. Resolved
 
