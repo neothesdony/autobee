@@ -1,0 +1,16 @@
+//! The Queen's decision layer. Kept behind `AGENT_ENABLED` so the disabled
+//! path initialises none of it.
+
+pub mod brain;
+pub mod evolution;
+pub mod r#loop;
+pub mod memory;
+pub mod metrics;
+pub mod perception;
+pub mod runtime;
+pub mod tools;
+pub mod types;
+pub mod validate;
+pub mod workers;
+
+pub use r#loop::{DecisionMaker, LoopConfig, QueenLoop};

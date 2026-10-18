@@ -1,0 +1,130 @@
+use std::env;
+use std::str::FromStr;
+
+use rust_decimal::Decimal;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("missing required environment variable: {0}")]
+    Missing(&'static str),
+    #[error("invalid value for {key}: {value}")]
+    Invalid { key: &'static str, value: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub exchange: String,
+    pub margin_mode: String,
+    pub agent_enabled: bool,
+    pub agent_provider: String,
+    pub agent_deep_provider: String,
+    pub agent_deep_model: String,
+    pub agent_daily_usd_cap: Decimal,
+    pub agent_max_steps: u32,
+    pub agent_max_positions: usize,
+    pub agent_trigger_candle: String,
+    pub agent_move_atr: f64,
+    pub agent_stop_proximity_atr: f64,
+    pub agent_review_min: u64,
+    pub agent_context_tokens: usize,
+    pub agent_workers_max: usize,
+    pub agent_workers_per_decision: usize,
+    pub agent_worker_tokens: u32,
+    pub agent_worker_deadline_ms: u64,
+    pub agent_self_edit: bool,
+    pub agent_evolve_trades: usize,
+    pub agent_shadow_trades: usize,
+    pub mode: String,
+    pub dry_run: bool,
+    pub live_ack: Option<String>,
+    pub agent_live_ack: Option<String>,
+    pub queen_binance_api_key: Option<String>,
+    pub queen_binance_api_secret: Option<String>,
+    pub binance_demo_api_base: Option<String>,
+    pub typesafe_api_key: Option<String>,
+    pub typesafe_api_base: String,
+    pub deep_api_base: String,
+    pub deep_api_key: Option<String>,
+}
+
+fn get(key: &str) -> Option<String> {
+    env::var(key).ok().filter(|v| !v.is_empty())
+}
+
+fn get_or(key: &str, default: &str) -> String {
+    get(key).unwrap_or_else(|| default.to_string())
+}
+
+fn parse_or<T>(key: &'static str, default: T) -> Result<T, ConfigError>
+where
+    T: FromStr,
+    T::Err: std::fmt::Display,
+{
+    match get(key) {
+        None => Ok(default),
+        Some(raw) => raw.parse().map_err(|e: T::Err| ConfigError::Invalid {
+            key,
+            value: e.to_string(),
+        }),
+    }
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let mode = get_or("MODE", "paper");
+        let dry_run = parse_or("DRY_RUN", true)?;
+        let live_ack = get("LIVE_ACK");
+        let agent_live_ack = get("AGENT_LIVE_ACK");
+
+        if mode == "live" {
+            if dry_run {
+                return Err(ConfigError::Invalid {
+                    key: "DRY_RUN",
+                    value: "true (must be false when MODE=live)".into(),
+                });
+            }
+            if live_ack.is_none() {
+                return Err(ConfigError::Missing("LIVE_ACK"));
+            }
+            if agent_live_ack.is_none() {
+                return Err(ConfigError::Missing("AGENT_LIVE_ACK"));
+            }
+        }
+
+        Ok(Self {
+            exchange: get_or("EXCHANGE", "binance"),
+            margin_mode: get_or("MARGIN_MODE", "isolated"),
+            agent_enabled: parse_or("AGENT_ENABLED", false)?,
+            agent_provider: get_or("AGENT_PROVIDER", "typesafe"),
+            agent_deep_provider: get_or("AGENT_DEEP_PROVIDER", "ollama"),
+            agent_deep_model: get_or("AGENT_DEEP_MODEL", "deepseek-v4.1-flash"),
+            agent_daily_usd_cap: parse_or("AGENT_DAILY_USD_CAP", Decimal::from(2))?,
+            agent_max_steps: parse_or("AGENT_MAX_STEPS", 10)?,
+            agent_max_positions: parse_or("AGENT_MAX_POSITIONS", 10)?,
+            agent_trigger_candle: get_or("AGENT_TRIGGER_CANDLE", "15m"),
+            agent_move_atr: parse_or("AGENT_MOVE_ATR", 1.0)?,
+            agent_stop_proximity_atr: parse_or("AGENT_STOP_PROXIMITY_ATR", 0.3)?,
+            agent_review_min: parse_or("AGENT_REVIEW_MIN", 60)?,
+            agent_context_tokens: parse_or("AGENT_CONTEXT_TOKENS", 4000)?,
+            agent_workers_max: parse_or("AGENT_WORKERS_MAX", 4)?,
+            agent_workers_per_decision: parse_or("AGENT_WORKERS_PER_DECISION", 4)?,
+            agent_worker_tokens: parse_or("AGENT_WORKER_TOKENS", 2000)?,
+            agent_worker_deadline_ms: parse_or("AGENT_WORKER_DEADLINE_MS", 20_000)?,
+            agent_self_edit: parse_or("AGENT_SELF_EDIT", true)?,
+            agent_evolve_trades: parse_or("AGENT_EVOLVE_TRADES", 50)?,
+            agent_shadow_trades: parse_or("AGENT_SHADOW_TRADES", 25)?,
+            mode,
+            dry_run,
+            live_ack,
+            agent_live_ack,
+            queen_binance_api_key: get("QUEEN_BINANCE_API_KEY"),
+            queen_binance_api_secret: get("QUEEN_BINANCE_API_SECRET"),
+            binance_demo_api_base: get("BINANCE_DEMO_API_BASE"),
+            typesafe_api_key: get("TYPESAFE_API_KEY").or_else(|| get("LAYA_API_KEY")),
+            typesafe_api_base: get_or("TYPESAFE_API_BASE", "https://api.typesafe.ai"),
+            deep_api_base: get_or("AGENT_DEEP_API_BASE", "http://localhost:11434/v1"),
+            deep_api_key: get("AGENT_DEEP_API_KEY"),
+        })
+    }
+}

@@ -1,1 +1,6 @@
-.codegraph/
+/target
+/.env
+/.superpowers
+*.log
+node_modules/
+dashboard/dist/

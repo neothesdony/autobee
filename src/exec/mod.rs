@@ -1,0 +1,30 @@
+pub mod sim;
+
+use std::collections::HashMap;
+
+use anyhow::{Result, anyhow};
+
+use crate::config::Config;
+use crate::exchange::binance::BinanceExecutor;
+use crate::exchange::types::Executor;
+pub use sim::SimExecutor;
+
+/// Paper by default; the live executor only exists behind the four acks.
+pub fn build_executor(cfg: &Config) -> Result<Box<dyn Executor>> {
+    if cfg.dry_run || cfg.mode != "live" {
+        return Ok(Box::new(SimExecutor::new(HashMap::new())));
+    }
+    let key = cfg
+        .queen_binance_api_key
+        .clone()
+        .ok_or_else(|| anyhow!("missing QUEEN_BINANCE_API_KEY"))?;
+    let secret = cfg
+        .queen_binance_api_secret
+        .clone()
+        .ok_or_else(|| anyhow!("missing QUEEN_BINANCE_API_SECRET"))?;
+    let base = cfg
+        .binance_demo_api_base
+        .clone()
+        .unwrap_or_else(|| "https://fapi.binance.com".into());
+    Ok(Box::new(BinanceExecutor::new(base, key, secret)))
+}
