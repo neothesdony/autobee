@@ -37,6 +37,7 @@ pub struct Config {
     pub agent_evolve_trades: usize,
     pub agent_shadow_trades: usize,
     pub mode: String,
+    pub start_cash: Decimal,
     pub dry_run: bool,
     pub live_ack: Option<String>,
     pub agent_live_ack: Option<String>,
@@ -132,6 +133,7 @@ impl Config {
             });
         }
 
+        let start_cash = parse_or("AUTOBEES_START_CASH", Decimal::from(10_000))?;
         let deep_provider = get_or("AGENT_DEEP_PROVIDER", "ollama");
         let deep_api_base =
             get("AGENT_DEEP_API_BASE").unwrap_or_else(|| deep_preset(&deep_provider).to_string());
@@ -159,6 +161,7 @@ impl Config {
             agent_evolve_trades: parse_or("AGENT_EVOLVE_TRADES", 50)?,
             agent_shadow_trades: parse_or("AGENT_SHADOW_TRADES", 25)?,
             mode,
+            start_cash,
             dry_run,
             live_ack,
             agent_live_ack,

@@ -84,11 +84,9 @@ async fn main() -> anyhow::Result<()> {
     )
     .ok_or_else(|| anyhow!("agent not initialised"))?;
 
-    let start_cash = std::env::var("AUTOBEES_START_CASH")
-        .ok()
-        .and_then(|v| v.parse::<rust_decimal::Decimal>().ok())
-        .unwrap_or_else(|| rust_decimal::Decimal::from(10_000));
-    runtime.queen.ledger.write().await.cash = start_cash;
+    let start_cash = cfg.start_cash;
+    let ledger = runtime::load_boot_ledger(&runtime.queen.memory, &cfg.mode, start_cash);
+    *runtime.queen.ledger.write().await = ledger;
     {
         let mut snap = runtime.queen.snapshot.write().await;
         snap.start_equity = start_cash;

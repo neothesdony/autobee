@@ -1,12 +1,13 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::metrics::ClosedTrade;
 use crate::agent::types::EdgeClass;
+use crate::ledger::Ledger;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JournalEntry {
@@ -86,6 +87,14 @@ pub struct WorkerRecord {
     pub memo_id: Option<i64>,
 }
 
+/// Persisted paper account: the start cash is part of the key so changing
+/// `AUTOBEES_START_CASH` does not silently mix two different accounts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedLedger {
+    pub start_cash: Decimal,
+    pub ledger: Ledger,
+}
+
 /// SQLite-backed Queen memory. One connection behind a mutex; WAL keeps
 /// readers and the writer from blocking each other in the real process.
 pub struct Memory {
@@ -130,6 +139,47 @@ impl Memory {
             params![now(), kind, coin, text, tags, decision_id],
         )?;
         Ok(conn.last_insert_rowid())
+    }
+
+    /// Save the paper account under a mode-scoped key. Live mode is
+    /// deliberately not restored from this snapshot: it must reconcile with
+    /// the venue first.
+    pub fn save_ledger(
+        &self,
+        mode: &str,
+        start_cash: Decimal,
+        ledger: &Ledger,
+    ) -> rusqlite::Result<()> {
+        let saved = SavedLedger {
+            start_cash,
+            ledger: ledger.clone(),
+        };
+        let encoded = serde_json::to_string(&saved)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        self.guard().execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![format!("ledger:{mode}"), encoded],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_ledger(&self, mode: &str) -> rusqlite::Result<Option<SavedLedger>> {
+        let raw: Option<String> = self
+            .guard()
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![format!("ledger:{mode}")],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let saved = serde_json::from_str(&raw).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+        Ok(Some(saved))
     }
 
     pub fn recent_journal(

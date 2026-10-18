@@ -26,6 +26,31 @@ pub fn boot_line() -> &'static str {
     "autobees boot — agent disabled"
 }
 
+/// Restore the paper ledger only when the saved snapshot belongs to the
+/// configured starting cash. Live mode is intentionally not restored from
+/// this local snapshot; it must reconcile with the venue first.
+pub fn load_boot_ledger(
+    memory: &crate::agent::memory::Memory,
+    mode: &str,
+    start_cash: rust_decimal::Decimal,
+) -> crate::ledger::Ledger {
+    let ledger = crate::ledger::Ledger {
+        cash: start_cash,
+        ..Default::default()
+    };
+    if mode != "paper" {
+        return ledger;
+    }
+    match memory.load_ledger("paper") {
+        Ok(Some(saved)) if saved.start_cash == start_cash => saved.ledger,
+        Ok(_) => ledger,
+        Err(err) => {
+            tracing::warn!("paper ledger snapshot not loaded: {err}");
+            ledger
+        }
+    }
+}
+
 struct HoldMaker;
 
 #[async_trait]
@@ -178,6 +203,8 @@ pub fn init(
             self_edit: cfg.agent_self_edit,
             workers_per_decision: cfg.agent_workers_per_decision,
             watchlist: cfg.agent_watchlist.clone(),
+            mode: cfg.mode.clone(),
+            start_cash: cfg.start_cash,
         },
     )
     .with_workers(workers)

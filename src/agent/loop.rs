@@ -45,6 +45,8 @@ pub struct LoopConfig {
     pub self_edit: bool,
     pub workers_per_decision: usize,
     pub watchlist: Vec<String>,
+    pub mode: String,
+    pub start_cash: Decimal,
 }
 
 impl Default for LoopConfig {
@@ -62,6 +64,8 @@ impl Default for LoopConfig {
             self_edit: true,
             workers_per_decision: 4,
             watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
+            mode: "paper".into(),
+            start_cash: Decimal::from(10_000),
         }
     }
 }
@@ -295,8 +299,17 @@ impl QueenLoop {
                                 .await
                                 .insert(fill.symbol.clone(), fill.price);
                             let cash_before = self.ledger.read().await.cash;
-                            self.ledger.write().await.apply_fill(&fill).ok();
+                            let applied = self.ledger.write().await.apply_fill(&fill);
                             let cash_after = self.ledger.read().await.cash;
+                            if applied.is_ok() && self.cfg.mode == "paper" {
+                                let ledger = self.ledger.read().await.clone();
+                                if let Err(err) =
+                                    self.memory
+                                        .save_ledger("paper", self.cfg.start_cash, &ledger)
+                                {
+                                    tracing::warn!("paper ledger snapshot not saved: {err}");
+                                }
+                            }
                             if clamped.action == Action::Open {
                                 open_count += 1;
                             }

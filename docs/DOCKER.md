@@ -116,6 +116,24 @@ Daily evidence (`market-*`, `decisions`, `equity`, `theses`, `calibration`,
 `rejections`) is pruned after `ARCHIVE_RETENTION_DAYS` (default 365).
 Playbooks, worker memos, run manifests and backups are kept.
 
+### Paper account persistence
+
+The paper ledger is snapshotted into SQLite (`meta`, key `ledger:paper`) after
+every successful fill. On boot it is restored when the saved snapshot's start
+cash matches `AUTOBEES_START_CASH`; otherwise the engine starts flat at the
+configured cash. This keeps a paper position and its cash across restarts and
+image rebuilds.
+
+Live mode is intentionally not restored from this local snapshot: it must
+reconcile with the venue first. To start a clean paper account, stop the engine
+and delete the snapshot:
+
+```sh
+docker compose stop engine
+sqlite3 data/autobees.sqlite "delete from meta where key='ledger:paper';"
+docker compose start engine
+```
+
 The engine entrypoint runs as root just long enough to `chown -R` `./data` to
 `PUID:PGID`, then drops privileges. Defaults are `1000:1000`; set them to your
 host user if different:
