@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -5,6 +7,7 @@ use anyhow::anyhow;
 use autobees::agent::memory::Memory;
 use autobees::agent::runtime;
 use autobees::agent::validate::VenueView;
+use autobees::archive::{Archive, utc_stamp};
 use autobees::config::Config;
 use autobees::exchange::binance::{BinanceMarket, BinanceVenue};
 use autobees::exchange::types::MarketApi;
@@ -28,6 +31,19 @@ async fn main() -> anyhow::Result<()> {
         std::fs::create_dir_all(parent).ok();
     }
     let memory = Arc::new(Memory::open(Path::new(&db_path))?);
+
+    let data_dir = std::env::var("AUTOBEES_DATA_DIR").unwrap_or_else(|_| "data".into());
+    let archive = if cfg.archive_enabled {
+        let archive = Arc::new(Archive::new(
+            &data_dir,
+            &cfg.mode,
+            cfg.archive_retention_days,
+        ));
+        archive.prune();
+        Some(archive)
+    } else {
+        None
+    };
     let exec = build_executor(&cfg)?;
     let exec: Arc<dyn autobees::exchange::types::Executor> = exec.into();
 
@@ -48,12 +64,25 @@ async fn main() -> anyhow::Result<()> {
     // leverageBracket is a signed endpoint. Paper has no keys, so it falls
     // back to the venue default in `BinanceVenue`.
     let brackets = market.fetch_brackets().await.unwrap_or_default();
+    if let Some(archive) = &archive {
+        archive.append_market(
+            "instruments",
+            &serde_json::json!({"instruments": &instruments}),
+        );
+    }
     let venue = Arc::new(BinanceVenue::new(instruments, brackets));
     let market_dyn: Arc<dyn MarketApi> = market;
     let venue_dyn: Arc<dyn VenueView> = venue;
 
-    let runtime = runtime::init(&cfg, memory, exec, Some(market_dyn), Some(venue_dyn))
-        .ok_or_else(|| anyhow!("agent not initialised"))?;
+    let runtime = runtime::init(
+        &cfg,
+        memory,
+        exec,
+        Some(market_dyn),
+        Some(venue_dyn),
+        archive.clone(),
+    )
+    .ok_or_else(|| anyhow!("agent not initialised"))?;
 
     let start_cash = std::env::var("AUTOBEES_START_CASH")
         .ok()
@@ -61,6 +90,23 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| rust_decimal::Decimal::from(10_000));
     runtime.queen.ledger.write().await.cash = start_cash;
     runtime.queen.refresh_snapshot().await;
+
+    if let Some(archive) = &archive {
+        archive.write_json(
+            &format!("runs/{}.json", utc_stamp()),
+            &serde_json::json!({
+                "ts": chrono::Utc::now().to_rfc3339(),
+                "mode": cfg.mode,
+                "exchange": cfg.exchange,
+                "agent_provider": cfg.agent_provider,
+                "deep_provider": cfg.agent_deep_provider,
+                "deep_model": cfg.agent_deep_model,
+                "max_positions": cfg.agent_max_positions,
+                "max_steps": cfg.agent_max_steps,
+                "start_cash": start_cash.to_string(),
+            }),
+        );
+    }
 
     let state = AppState {
         snapshot: runtime.queen.snapshot.clone(),

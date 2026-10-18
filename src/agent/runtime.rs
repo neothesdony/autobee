@@ -11,6 +11,7 @@ use crate::agent::tools::{ToolCtx, ToolName};
 use crate::agent::types::QueenDecision;
 use crate::agent::validate::VenueView;
 use crate::agent::workers::{BrainWorkerService, SharedChat, WorkerPool};
+use crate::archive::Archive;
 use crate::config::Config;
 use crate::exchange::types::{Executor, MarketApi};
 use crate::market::rss_news::{NewsApi, RssNews};
@@ -68,22 +69,30 @@ Never invent a declared edge. Size from account equity."#;
 
 /// Construct the Queen only when enabled. The disabled path initialises none
 /// of this and boots with the reference line.
+#[allow(clippy::needless_pass_by_value)]
 pub fn init(
     cfg: &Config,
     memory: Arc<Memory>,
     exec: Arc<dyn Executor>,
     market: Option<Arc<dyn MarketApi>>,
     venue: Option<Arc<dyn VenueView>>,
+    archive: Option<Arc<Archive>>,
 ) -> Option<AgentRuntime> {
     if !cfg.agent_enabled {
         return None;
     }
 
-    let chat: Arc<dyn ChatTransport> = Arc::new(HttpChat::new(
+    let mut chat = HttpChat::new(
         cfg.deep_api_base.clone(),
         cfg.deep_api_key.clone(),
         cfg.deep_timeout_ms,
-    ));
+    );
+    if cfg.agent_trace {
+        if let Some(archive) = &archive {
+            chat = chat.with_trace(archive.clone());
+        }
+    }
+    let chat: Arc<dyn ChatTransport> = Arc::new(chat);
 
     let maker: Box<dyn DecisionMaker> = if cfg.agent_deep_provider == "none" {
         Box::new(HoldMaker)
@@ -194,6 +203,9 @@ pub fn init(
     }
     if let Some(venue) = venue {
         queen = queen.with_venue(venue);
+    }
+    if let Some(archive) = archive {
+        queen = queen.with_archive(archive);
     }
 
     Some(AgentRuntime {

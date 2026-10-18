@@ -1,9 +1,11 @@
 use async_trait::async_trait;
 use rust_decimal::Decimal;
 use serde_json::Value;
+use std::sync::Arc;
 
 use crate::agent::tools::{ToolCtx, ToolName, call_named};
 use crate::agent::types::QueenDecision;
+use crate::archive::Archive;
 
 #[derive(Debug, Clone)]
 pub struct Budget {
@@ -51,6 +53,7 @@ pub struct HttpChat {
     base: String,
     api_key: Option<String>,
     timeout: std::time::Duration,
+    trace: Option<Arc<Archive>>,
 }
 
 impl HttpChat {
@@ -60,7 +63,14 @@ impl HttpChat {
             base: base.into(),
             api_key,
             timeout: std::time::Duration::from_millis(timeout_ms.max(100)),
+            trace: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_trace(mut self, archive: Arc<Archive>) -> Self {
+        self.trace = Some(archive);
+        self
     }
 }
 
@@ -94,7 +104,7 @@ impl ChatTransport for HttpChat {
         let message = &value["choices"][0]["message"];
 
         let content = message["content"].as_str().map(ToString::to_string);
-        let tool_calls = message["tool_calls"]
+        let tool_calls: Vec<ToolCall> = message["tool_calls"]
             .as_array()
             .map(|calls| {
                 calls
@@ -112,6 +122,27 @@ impl ChatTransport for HttpChat {
                     .collect()
             })
             .unwrap_or_default();
+
+        if let Some(archive) = &self.trace {
+            archive.write_json(
+                &format!(
+                    "traces/{}.json",
+                    chrono::Utc::now().format("%Y%m%d-%H%M%S-%6f")
+                ),
+                &serde_json::json!({
+                    "model": model,
+                    "messages": wire,
+                    "response": {
+                        "content": content,
+                        "tool_calls": tool_calls.iter().map(|call| serde_json::json!({
+                            "id": call.id,
+                            "name": call.name,
+                            "arguments": call.arguments,
+                        })).collect::<Vec<_>>(),
+                    }
+                }),
+            );
+        }
 
         Ok(ChatResponse {
             content,

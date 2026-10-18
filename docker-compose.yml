@@ -29,8 +29,12 @@ services:
       EXCHANGE: ${EXCHANGE:-binance}
       MARGIN_MODE: ${MARGIN_MODE:-isolated}
       PORT: "3000"
+      AUTOBEES_DATA_DIR: /data
       AUTOBEES_DB: /data/autobees.sqlite
       AUTOBEES_LOG_DIR: /data/logs
+      ARCHIVE_MARKET: ${ARCHIVE_MARKET:-true}
+      ARCHIVE_RETENTION_DAYS: ${ARCHIVE_RETENTION_DAYS:-365}
+      AGENT_TRACE: ${AGENT_TRACE:-false}
       AUTOBEES_START_CASH: ${AUTOBEES_START_CASH:-10000}
       # Own ./data with these host ids; set them to your `id -u`/`id -g`.
       PUID: ${PUID:-1000}

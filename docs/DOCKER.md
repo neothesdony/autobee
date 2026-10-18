@@ -88,10 +88,32 @@ Everything is bind-mounted under `./data` next to `docker-compose.yml`:
 
 ```
 data/
-  autobees.sqlite          # SQLite book
+  autobees.sqlite                  # SQLite book
   logs/autobees.log.YYYY-MM-DD
   backups/autobees-YYYY-MM-DD.sqlite
+  market-{paper|live}/             # raw JSONL evidence
+    candles-YYYYMMDD.jsonl
+    news-YYYYMMDD.jsonl
+    funding-YYYYMMDD.jsonl
+    open-interest-YYYYMMDD.jsonl
+    instruments-YYYYMMDD.jsonl
+    perception-YYYYMMDD.jsonl
+  decisions/YYYYMMDD.jsonl
+  equity/YYYYMMDD.jsonl
+  theses/YYYYMMDD.jsonl
+  calibration/YYYYMMDD.jsonl
+  fills/YYYYMMDD.jsonl
+  rejections/YYYYMMDD.jsonl
+  metrics/daily-YYYYMMDD.json
+  playbook/vN.md
+  workers/memo-<id>.json
+  runs/YYYYMMDD-HHMMSS.json
+  traces/                          # only when AGENT_TRACE=true
 ```
+
+Daily evidence (`market-*`, `decisions`, `equity`, `theses`, `calibration`,
+`rejections`) is pruned after `ARCHIVE_RETENTION_DAYS` (default 365).
+Playbooks, worker memos, run manifests and backups are kept.
 
 The engine entrypoint runs as root just long enough to `chown -R` `./data` to
 `PUID:PGID`, then drops privileges. Defaults are `1000:1000`; set them to your
@@ -129,7 +151,7 @@ want a quiet host.
 ## Verified
 
 ```sh
-cargo test                                   # 68/68
+cargo test                                   # 71/71
 docker compose build                         # engine + web + backup
 curl -fsS http://127.0.0.1:18080/            # 200
 curl -fsS http://127.0.0.1:18080/health      # ok

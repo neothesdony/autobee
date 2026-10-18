@@ -83,6 +83,14 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
             brier    REAL NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS queen_trades (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts         INTEGER NOT NULL,
+            coin       TEXT NOT NULL,
+            edge_class TEXT NOT NULL,
+            pnl        TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS decisions (
             id        INTEGER PRIMARY KEY AUTOINCREMENT,
             ts        INTEGER NOT NULL,

@@ -16,6 +16,33 @@ pub enum EdgeClass {
     Other,
 }
 
+impl EdgeClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Funding => "funding",
+            Self::Basis => "basis",
+            Self::Microstructure => "microstructure",
+            Self::Trend => "trend",
+            Self::MeanReversion => "mean-reversion",
+            Self::News => "news",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "funding" => Self::Funding,
+            "basis" => Self::Basis,
+            "microstructure" => Self::Microstructure,
+            "trend" => Self::Trend,
+            "mean-reversion" => Self::MeanReversion,
+            "news" => Self::News,
+            "other" => Self::Other,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Action {

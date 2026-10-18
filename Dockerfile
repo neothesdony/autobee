@@ -30,6 +30,7 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 
 ENV RUST_LOG=info \
     PORT=3000 \
+    AUTOBEES_DATA_DIR=/data \
     AUTOBEES_DB=/data/autobees.sqlite \
     AUTOBEES_LOG_DIR=/data/logs
 

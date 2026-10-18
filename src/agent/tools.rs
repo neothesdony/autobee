@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::agent::memory::Memory;
 use crate::agent::workers::{WorkerService, WorkerSpec, record_memo};
+use crate::archive::Archive;
 use crate::exchange::types::{Executor, MarketApi, OrderReq, Side};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
@@ -101,6 +102,7 @@ pub struct ToolCtx<'a> {
     pub worker: bool,
     pub workers: Option<&'a dyn WorkerService>,
     pub news: Option<&'a dyn NewsApi>,
+    pub archive: Option<&'a Archive>,
 }
 
 impl ToolCtx<'_> {
@@ -116,6 +118,7 @@ impl ToolCtx<'_> {
             worker: true,
             workers: None,
             news: self.news,
+            archive: self.archive,
         }
     }
 }
@@ -151,6 +154,12 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
                 .candles(&coin, tf, n)
                 .await
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            if let Some(archive) = ctx.archive {
+                archive.append_market(
+                    "candles",
+                    &json!({"coin": coin, "tf": tf, "n": n, "candles": &candles}),
+                );
+            }
             Ok(ToolOutput(json!(candles)))
         }
         ToolName::Funding => {
@@ -162,6 +171,9 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
                 .funding(&coin)
                 .await
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            if let Some(archive) = ctx.archive {
+                archive.append_market("funding", &json!({"coin": coin, "funding": funding}));
+            }
             Ok(ToolOutput(json!(funding)))
         }
         ToolName::OpenInterest => {
@@ -173,6 +185,9 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
                 .open_interest(&coin)
                 .await
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            if let Some(archive) = ctx.archive {
+                archive.append_market("open-interest", &json!({"coin": coin, "oi": oi}));
+            }
             Ok(ToolOutput(json!(oi)))
         }
         ToolName::Universe => {
@@ -183,6 +198,9 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
                 .instruments()
                 .await
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            if let Some(archive) = ctx.archive {
+                archive.append_market("instruments", &json!({"instruments": &instruments}));
+            }
             Ok(ToolOutput(json!(instruments)))
         }
         ToolName::Positions => Ok(ToolOutput(json!(ctx.ledger.positions))),
@@ -240,26 +258,30 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
                 })));
             };
             let items = news.headlines().await;
-            if topic == "macro" {
+            let response = if topic == "macro" {
                 let text = items
                     .iter()
                     .map(|h| h.title.as_str())
                     .collect::<Vec<_>>()
                     .join(" ");
                 let sentiment = crate::market::rss_news::score_headlines(&text);
-                Ok(ToolOutput(json!({
+                json!({
                     "topic": "macro",
-                    "items": items,
+                    "items": &items,
                     "sentiment": sentiment,
-                })))
+                })
             } else {
                 let reading = news.reading(std::slice::from_ref(&topic)).await;
-                Ok(ToolOutput(json!({
-                    "topic": topic,
-                    "items": items,
-                    "reading": reading,
-                })))
+                json!({
+                    "topic": &topic,
+                    "items": &items,
+                    "reading": &reading,
+                })
+            };
+            if let Some(archive) = ctx.archive {
+                archive.append_market("news", &response);
             }
+            Ok(ToolOutput(response))
         }
         ToolName::PlaybookWrite => {
             let body = str_arg(&args, "body")?;
@@ -282,6 +304,9 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
                 ctx.memory, &body, reason, &evidence,
             )
             .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            if let Some(archive) = ctx.archive {
+                archive.write_text(&format!("playbook/v{version}.md"), &body);
+            }
             Ok(ToolOutput(json!({ "version": version, "active": false })))
         }
         ToolName::Calibration => {
@@ -325,6 +350,12 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
             };
             let memo = service.spawn(spec.clone(), ctx).await;
             let memo_id = record_memo(ctx, &spec, &memo);
+            if let (Some(archive), Some(id)) = (ctx.archive, memo_id) {
+                archive.write_json(
+                    &format!("workers/memo-{id}.json"),
+                    &serde_json::to_value(&memo).unwrap_or_default(),
+                );
+            }
             Ok(ToolOutput(json!({ "memo": memo, "memo_id": memo_id })))
         }
         ToolName::Order => {
@@ -336,6 +367,18 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
                 .place(req)
                 .await
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            if let Some(archive) = ctx.archive {
+                archive.append_daily(
+                    "fills",
+                    &json!({
+                        "symbol": fill.symbol,
+                        "side": fill.side,
+                        "qty": fill.qty.to_string(),
+                        "price": fill.price.to_string(),
+                        "ts": chrono::Utc::now().to_rfc3339(),
+                    }),
+                );
+            }
             Ok(ToolOutput(json!({
                 "symbol": fill.symbol,
                 "side": fill.side,

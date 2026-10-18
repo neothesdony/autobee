@@ -2,7 +2,11 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, params};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+
+use crate::agent::metrics::ClosedTrade;
+use crate::agent::types::EdgeClass;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JournalEntry {
@@ -445,5 +449,32 @@ impl Memory {
             return Ok(out.chars().take(max_chars).collect());
         }
         Ok(out)
+    }
+}
+
+impl Memory {
+    /// Record one realised closed trade, for edge attribution.
+    pub fn record_trade(&self, coin: &str, edge_class: &str, pnl: Decimal) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO queen_trades (ts, coin, edge_class, pnl) VALUES (?1, ?2, ?3, ?4)",
+            params![now(), coin, edge_class, pnl.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn closed_trades(&self, limit: usize) -> rusqlite::Result<Vec<ClosedTrade>> {
+        let conn = self.guard();
+        let mut stmt =
+            conn.prepare("SELECT edge_class, pnl FROM queen_trades ORDER BY id DESC LIMIT ?1")?;
+        let rows = stmt.query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+            let edge: String = row.get(0)?;
+            let pnl: String = row.get(1)?;
+            Ok(ClosedTrade {
+                edge_class: EdgeClass::parse(&edge).unwrap_or(EdgeClass::Other),
+                pnl: pnl.parse().unwrap_or(Decimal::ZERO),
+            })
+        })?;
+        rows.collect()
     }
 }

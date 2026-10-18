@@ -10,12 +10,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::evolution;
 use crate::agent::memory::Memory;
+use crate::agent::metrics;
 use crate::agent::perception::{JudgeTransport, perceive};
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
 use crate::agent::types::{Action, QueenDecision, QueenIntent};
 use crate::agent::validate::{MarginView, VenueView, check_decision, physical_validate};
 use crate::agent::workers::WorkerService;
+use crate::archive::Archive;
 use crate::events::EventBus;
 use crate::exchange::types::{Executor, MarketApi, OrderReq, Side};
 use crate::ledger::Ledger;
@@ -67,6 +69,7 @@ pub struct QueenLoop {
     pub workers: Option<Arc<dyn WorkerService>>,
     pub judge: Option<Arc<dyn JudgeTransport>>,
     pub news: Option<Arc<dyn NewsApi>>,
+    pub archive: Option<Arc<Archive>>,
     pub exec: Arc<dyn Executor>,
     pub bus: EventBus,
     pub snapshot: Arc<RwLock<Snapshot>>,
@@ -74,6 +77,7 @@ pub struct QueenLoop {
     pub maker: Box<dyn DecisionMaker>,
     pub closed_trades: AtomicU64,
     pub last_evolved: AtomicU64,
+    pub peak_equity: std::sync::Mutex<Decimal>,
 }
 
 impl QueenLoop {
@@ -96,6 +100,7 @@ impl QueenLoop {
             workers: None,
             judge: None,
             news: None,
+            archive: None,
             exec,
             bus: EventBus::default(),
             snapshot: Arc::new(RwLock::new(snapshot)),
@@ -103,6 +108,7 @@ impl QueenLoop {
             maker,
             closed_trades: AtomicU64::new(0),
             last_evolved: AtomicU64::new(0),
+            peak_equity: std::sync::Mutex::new(Decimal::ZERO),
         }
     }
 
@@ -136,6 +142,12 @@ impl QueenLoop {
         self
     }
 
+    #[must_use]
+    pub fn with_archive(mut self, archive: Arc<Archive>) -> Self {
+        self.archive = Some(archive);
+        self
+    }
+
     /// One think cycle: decide → validate → persist → execute.
     pub async fn cycle(&self, venue: &dyn VenueView, margin: Decimal) -> QueenDecision {
         if !self.cfg.agent_enabled {
@@ -154,6 +166,17 @@ impl QueenLoop {
                 "",
                 None,
             );
+            if let Some(archive) = &self.archive {
+                archive.append_market(
+                    "perception",
+                    &serde_json::json!({
+                        "ts": chrono::Utc::now().to_rfc3339(),
+                        "score": perception.score,
+                        "confidence": perception.confidence,
+                        "flags": perception.flags,
+                    }),
+                );
+            }
         }
 
         let decision = {
@@ -167,6 +190,7 @@ impl QueenLoop {
                 worker: false,
                 workers: self.workers.as_deref(),
                 news: self.news.as_deref(),
+                archive: self.archive.as_deref(),
             };
             self.maker.decide(&ctx).await
         };
@@ -174,11 +198,23 @@ impl QueenLoop {
         if let Err(reasons) = check_decision(&decision) {
             let text = reasons.join("; ");
             let _ = self.memory.append_journal("hold", None, &text, "", None);
+            if let Some(archive) = &self.archive {
+                archive.append_daily(
+                    "rejections",
+                    &serde_json::json!({"kind": "schema", "reasons": reasons}),
+                );
+            }
             return QueenDecision::hold(text);
         }
 
         // Persist the decision BEFORE any order is sent.
         let decision_id = self.memory.record_decision(&decision).ok();
+        if let Some(archive) = &self.archive {
+            archive.append_daily(
+                "decisions",
+                &serde_json::to_value(&decision).unwrap_or_default(),
+            );
+        }
 
         if decision.actions.is_empty() {
             let _ = self
@@ -189,6 +225,8 @@ impl QueenLoop {
                 serde_json::json!({ "rationale": decision.rationale }),
             );
             self.refresh_snapshot().await;
+            self.archive_equity().await;
+            self.archive_metrics().await;
             return decision;
         }
 
@@ -222,12 +260,82 @@ impl QueenLoop {
                     let req = to_order(&clamped);
                     match self.exec.place(req).await {
                         Ok(fill) => {
+                            let cash_before = self.ledger.read().await.cash;
                             self.ledger.write().await.apply_fill(&fill).ok();
+                            let cash_after = self.ledger.read().await.cash;
                             if clamped.action == Action::Open {
                                 open_count += 1;
                             }
                             if clamped.action == Action::Close {
                                 self.closed_trades.fetch_add(1, Ordering::Relaxed);
+                                let pnl = cash_after - cash_before;
+                                let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
+                                let brier = metrics::brier(clamped.confidence, &[realised]);
+                                let _ = self.memory.append_calibration(
+                                    clamped.confidence,
+                                    realised,
+                                    brier,
+                                );
+                                if let Some(coin) = clamped.coin.as_deref() {
+                                    let _ = self.memory.record_trade(
+                                        coin,
+                                        clamped.edge_class.as_str(),
+                                        pnl,
+                                    );
+                                }
+                                if let Some(archive) = &self.archive {
+                                    archive.append_daily(
+                                        "calibration",
+                                        &serde_json::json!({
+                                            "ts": chrono::Utc::now().to_rfc3339(),
+                                            "said": clamped.confidence,
+                                            "realised": realised,
+                                            "brier": brier,
+                                            "pnl": pnl.to_string(),
+                                        }),
+                                    );
+                                }
+                                if let Some(coin) = clamped.coin.as_deref() {
+                                    if let Ok(Some(thesis)) = self.memory.thesis_by_coin(coin) {
+                                        if let Some(archive) = &self.archive {
+                                            archive.append_daily(
+                                                "theses",
+                                                &serde_json::json!({
+                                                    "event": "close",
+                                                    "coin": coin,
+                                                    "thesis": thesis.thesis,
+                                                    "invalidation": thesis.invalidation,
+                                                    "edge_class": thesis.edge_class,
+                                                }),
+                                            );
+                                        }
+                                    }
+                                    let _ = self.memory.close_thesis(coin);
+                                }
+                            }
+                            if let Some(archive) = &self.archive {
+                                archive.append_daily(
+                                    "fills",
+                                    &serde_json::json!({
+                                        "symbol": fill.symbol,
+                                        "side": fill.side,
+                                        "qty": fill.qty.to_string(),
+                                        "price": fill.price.to_string(),
+                                        "leverage": fill.leverage,
+                                        "ts": chrono::Utc::now().to_rfc3339(),
+                                    }),
+                                );
+                                archive.append_daily(
+                                    "theses",
+                                    &serde_json::json!({
+                                        "event": format!("{:?}", clamped.action).to_lowercase(),
+                                        "coin": clamped.coin,
+                                        "thesis": clamped.thesis,
+                                        "invalidation": clamped.invalidation,
+                                        "edge_class": clamped.edge_class,
+                                        "confidence": clamped.confidence,
+                                    }),
+                                );
                             }
                             let lev = Decimal::try_from(clamped.leverage.unwrap_or(1.0))
                                 .unwrap_or(Decimal::ONE)
@@ -257,6 +365,16 @@ impl QueenLoop {
                                 "",
                                 decision_id,
                             );
+                            if let Some(archive) = &self.archive {
+                                archive.append_daily(
+                                    "rejections",
+                                    &serde_json::json!({
+                                        "kind": "exec",
+                                        "coin": clamped.coin,
+                                        "reason": err.to_string(),
+                                    }),
+                                );
+                            }
                         }
                     }
                 }
@@ -268,6 +386,16 @@ impl QueenLoop {
                         "",
                         decision_id,
                     );
+                    if let Some(archive) = &self.archive {
+                        archive.append_daily(
+                            "rejections",
+                            &serde_json::json!({
+                                "kind": "physical",
+                                "coin": intent.coin,
+                                "reason": reason.code(),
+                            }),
+                        );
+                    }
                     self.bus.publish(
                         "validation_reject",
                         serde_json::json!({
@@ -301,7 +429,78 @@ impl QueenLoop {
             serde_json::json!({ "rationale": decision.rationale }),
         );
         self.refresh_snapshot().await;
+        self.archive_equity().await;
+        self.archive_metrics().await;
         decision
+    }
+
+    async fn archive_metrics(&self) {
+        let Some(archive) = &self.archive else {
+            return;
+        };
+        let snapshot = self.snapshot.read().await.clone();
+        let (samples, mean_brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
+        let trades = self.memory.closed_trades(10_000).unwrap_or_default();
+        let attribution = metrics::edge_attribution(&trades);
+        let mut edge = serde_json::Map::new();
+        for (class, stats) in attribution {
+            edge.insert(
+                class.as_str().to_string(),
+                serde_json::json!({
+                    "n": stats.n,
+                    "expectancy": stats.expectancy.to_string(),
+                }),
+            );
+        }
+        let equity = snapshot.equity;
+        let peak = {
+            let mut peak = self
+                .peak_equity
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if equity > *peak {
+                *peak = equity;
+            }
+            *peak
+        };
+        let drawdown = peak - equity;
+        archive.write_json(
+            &format!("metrics/daily-{}.json", crate::archive::utc_day()),
+            &serde_json::json!({
+                "date": chrono::Utc::now().format("%Y-%m-%d").to_string(),
+                "ts": chrono::Utc::now().to_rfc3339(),
+                "equity": equity.to_string(),
+                "free_margin": snapshot.free_margin.to_string(),
+                "margin_used": snapshot.margin_used.to_string(),
+                "positions": snapshot.positions.len(),
+                "closed_trades": snapshot.closed_trades,
+                "calibration": {
+                    "samples": samples,
+                    "mean_brier": mean_brier,
+                },
+                "edge_attribution": edge,
+                "drawdown": {
+                    "peak": peak.to_string(),
+                    "current": drawdown.to_string(),
+                },
+                "readiness": {
+                    "closed_trades": snapshot.closed_trades,
+                    "calibration": snapshot.calibration,
+                    "shadow": snapshot.shadow,
+                },
+            }),
+        );
+    }
+
+    async fn archive_equity(&self) {
+        let Some(archive) = &self.archive else {
+            return;
+        };
+        let snapshot = self.snapshot.read().await.clone();
+        archive.append_daily(
+            "equity",
+            &serde_json::to_value(&snapshot).unwrap_or_default(),
+        );
     }
 
     async fn perception_snapshot(&self, marks: &HashMap<String, Decimal>) -> String {
@@ -342,6 +541,7 @@ impl QueenLoop {
         if !self.cfg.agent_enabled {
             return;
         }
+        tracing::info!("queen loop started (venue={})", self.venue.is_some());
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
         let mut last_review = Instant::now();
         let mut last_marks: HashMap<String, Decimal> = HashMap::new();
@@ -358,6 +558,12 @@ impl QueenLoop {
 
                     let mut due = last_review.elapsed()
                         >= Duration::from_secs(self.cfg.review_secs.max(10));
+                    tracing::debug!(
+                        "queen tick elapsed={:?} due={} review_secs={}",
+                        last_review.elapsed(),
+                        due,
+                        self.cfg.review_secs
+                    );
 
                     if let Some(market) = self.market.clone() {
                         let positions: Vec<(String, Option<Decimal>)> = self

@@ -17,6 +17,7 @@ against the code. Updated after the gap-fix pass.
 | Dashboard placeholders | Snapshot carries `closed_trades`, `calibration`, `shadow`; readiness strip reads them |
 | Shallow replay | `tests/replay.rs` replays the full cycle and compares decisions + book |
 | Executor no rounding/stops | `round_step` for tick/lot, bracket-aware leverage, `STOP_MARKET` and `TAKE_PROFIT_MARKET` |
+| No evidence archive | `data/market-*` JSONL, decisions, equity, theses, calibration, fills, rejections, `metrics/daily-*.json`, `playbook/vN.md`, `workers/`, `runs/`, opt-in `traces/` |
 | Kill-switch parity | `runtime::init` returns `None`, boot line asserted |
 
 ## Honest limits
@@ -29,6 +30,6 @@ against the code. Updated after the gap-fix pass.
 
 ## Test evidence
 
-`cargo test` → 68/68 (+1 ignored live-RSS test, run with `--ignored`). `cargo clippy --all-targets -- -D warnings` clean.
+`cargo test` → 72/72 (+1 ignored live-RSS test, run with `--ignored`). `cargo clippy --all-targets -- -D warnings` clean.
 `docker compose build` → engine, web, backup. Full stack verified on
 `WEB_HTTP_PORT=18080` (dashboard 200, `/health` ok, `/snapshot`, SSE).
