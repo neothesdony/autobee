@@ -105,9 +105,11 @@ export default function App() {
 
       <footer className="readiness">
         <span className="gold">readiness</span>
-        <span className="muted">closed trades {snapshot?.positions.length ?? 0}</span>
-        <span className="muted">calibration —</span>
-        <span className="muted">shadow —</span>
+        <span className="muted">closed trades {snapshot?.closed_trades ?? 0}</span>
+        <span className="muted">
+          calibration {snapshot ? snapshot.calibration.toFixed(3) : "—"}
+        </span>
+        <span className="muted">shadow {snapshot?.shadow ?? "—"}</span>
         <span className="muted">paper by default · live needs four acks</span>
       </footer>
     </div>

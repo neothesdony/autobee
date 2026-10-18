@@ -18,6 +18,9 @@ export interface Snapshot {
   positions: Position[];
   marks: Record<string, string>;
   last_thought: string | null;
+  closed_trades: number;
+  calibration: number;
+  shadow: string;
 }
 
 export interface FeedEvent {

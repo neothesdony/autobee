@@ -45,6 +45,9 @@ services:
       AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-10}
       AGENT_MAX_POSITIONS: ${AGENT_MAX_POSITIONS:-10}
       AGENT_SELF_EDIT: ${AGENT_SELF_EDIT:-true}
+      NEWS_RSS_ENABLED: ${NEWS_RSS_ENABLED:-true}
+      NEWS_RSS_TTL_MINUTES: ${NEWS_RSS_TTL_MINUTES:-45}
+      NEWS_RSS_FEEDS: ${NEWS_RSS_FEEDS:-https://cointelegraph.com/rss,https://decrypt.co/rss,https://www.coindesk.com/arc/outboundfeeds/rss}
 
       # Paper needs no keys. Live needs all four acks (see docs/DOCKER.md).
       QUEEN_BINANCE_API_KEY: ${QUEEN_BINANCE_API_KEY:-}

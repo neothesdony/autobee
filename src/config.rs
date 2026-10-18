@@ -13,6 +13,7 @@ pub enum ConfigError {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Config {
     pub exchange: String,
     pub margin_mode: String,
@@ -46,6 +47,9 @@ pub struct Config {
     pub typesafe_api_base: String,
     pub deep_api_base: String,
     pub deep_api_key: Option<String>,
+    pub news_rss_enabled: bool,
+    pub news_rss_ttl_minutes: u64,
+    pub news_rss_feeds: Vec<String>,
 }
 
 fn get(key: &str) -> Option<String> {
@@ -125,6 +129,17 @@ impl Config {
             typesafe_api_base: get_or("TYPESAFE_API_BASE", "https://api.typesafe.ai"),
             deep_api_base: get_or("AGENT_DEEP_API_BASE", "http://localhost:11434/v1"),
             deep_api_key: get("AGENT_DEEP_API_KEY"),
+            news_rss_enabled: parse_or("NEWS_RSS_ENABLED", true)?,
+            news_rss_ttl_minutes: parse_or("NEWS_RSS_TTL_MINUTES", 45)?,
+            news_rss_feeds: get_or(
+                "NEWS_RSS_FEEDS",
+                "https://cointelegraph.com/rss,https://decrypt.co/rss,https://www.coindesk.com/arc/outboundfeeds/rss",
+            )
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect(),
         })
     }
 }

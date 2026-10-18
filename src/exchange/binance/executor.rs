@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use rust_decimal::Decimal;
 use serde_json::Value;
 
+use crate::exchange::binance::parse::{parse_brackets, parse_exchange_info};
 use crate::exchange::binance::sign::signed_query;
 use crate::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side};
 
@@ -28,6 +29,69 @@ impl BinanceExecutor {
         }
     }
 
+    async fn get_public(&self, path: &str) -> Result<Value, ExchangeError> {
+        let resp = self
+            .client
+            .get(format!("{}{path}", self.base.trim_end_matches('/')))
+            .send()
+            .await
+            .map_err(|e| ExchangeError::Other(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ExchangeError::Other(format!(
+                "binance public {path} status {}",
+                resp.status()
+            )));
+        }
+        resp.json()
+            .await
+            .map_err(|e| ExchangeError::Other(e.to_string()))
+    }
+
+    async fn filters(&self, symbol: &str) -> Option<(Decimal, Decimal)> {
+        let value = self.get_public("/fapi/v1/exchangeInfo").await.ok()?;
+        let instruments = parse_exchange_info(&value).ok()?;
+        instruments
+            .into_iter()
+            .find(|i| i.symbol == symbol)
+            .map(|i| (i.lot_size, i.tick_size))
+    }
+
+    async fn signed_get(&self, path: &str, query: &str) -> Result<Value, ExchangeError> {
+        let signed = signed_query(&self.api_secret, query);
+        let url = format!("{}{path}?{signed}", self.base.trim_end_matches('/'));
+        let resp = self
+            .client
+            .get(url)
+            .header("X-MBX-APIKEY", &self.api_key)
+            .send()
+            .await
+            .map_err(|e| ExchangeError::Other(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ExchangeError::Other(format!(
+                "binance signed {path} status {}",
+                resp.status()
+            )));
+        }
+        resp.json()
+            .await
+            .map_err(|e| ExchangeError::Other(e.to_string()))
+    }
+
+    async fn bracket_cap(&self, symbol: &str, notional: Decimal) -> Option<f64> {
+        let ts = now_ms();
+        let value = self
+            .signed_get("/fapi/v1/leverageBracket", &format!("timestamp={ts}"))
+            .await
+            .ok()?;
+        let brackets = parse_brackets(&value).ok()?;
+        let tiers = brackets.get(symbol)?;
+        tiers
+            .iter()
+            .find(|b| notional >= b.floor && notional <= b.cap)
+            .or_else(|| tiers.last())
+            .map(|b| b.max_leverage)
+    }
+
     async fn signed_post(&self, path: &str, query: &str) -> Result<Value, ExchangeError> {
         let signed = signed_query(&self.api_secret, query);
         let resp = self
@@ -51,17 +115,24 @@ impl BinanceExecutor {
 
     /// Set isolated margin and the requested leverage. Best-effort: some
     /// symbols reject a redundant margin-type change.
-    pub async fn prepare(&self, symbol: &str, leverage: f64) -> Result<(), ExchangeError> {
+    pub async fn prepare(
+        &self,
+        symbol: &str,
+        notional: Decimal,
+        leverage: f64,
+    ) -> Result<f64, ExchangeError> {
         let ts = now_ms();
         let margin = format!("symbol={symbol}&marginType=ISOLATED&timestamp={ts}");
         let _ = self.signed_post("/fapi/v1/marginType", &margin).await;
 
+        let cap = self.bracket_cap(symbol, notional).await.unwrap_or(leverage);
+        let effective = leverage.min(cap).max(1.0);
         let lev = format!(
             "symbol={symbol}&leverage={}&timestamp={ts}",
-            leverage.round() as i64
+            effective.round() as i64
         );
         let _ = self.signed_post("/fapi/v1/leverage", &lev).await;
-        Ok(())
+        Ok(effective)
     }
 }
 
@@ -72,7 +143,9 @@ impl Executor for BinanceExecutor {
     }
 
     async fn place(&self, req: OrderReq) -> Result<Fill, ExchangeError> {
-        self.prepare(&req.symbol, req.leverage).await?;
+        let effective = self
+            .prepare(&req.symbol, req.notional, req.leverage)
+            .await?;
 
         let side = match req.side {
             Side::Long => "BUY",
@@ -87,6 +160,42 @@ impl Executor for BinanceExecutor {
             query.push_str("&reduceOnly=true");
         }
         let value = self.signed_post("/fapi/v1/order", &query).await?;
+
+        if let Some(stop) = req.stop_px {
+            let tick = self
+                .filters(&req.symbol)
+                .await
+                .map_or(Decimal::new(1, 2), |(_, tick)| tick);
+            let stop = round_step(stop, tick);
+            let exit_side = match req.side {
+                Side::Long => "SELL",
+                Side::Short => "BUY",
+            };
+            let ts = now_ms();
+            let query = format!(
+                "symbol={}&side={exit_side}&type=STOP_MARKET&stopPrice={stop}&closePosition=true&workingType=MARK_PRICE&timestamp={ts}",
+                req.symbol
+            );
+            let _ = self.signed_post("/fapi/v1/order", &query).await;
+        }
+
+        if let Some(take_profit) = req.take_profit_px {
+            let tick = self
+                .filters(&req.symbol)
+                .await
+                .map_or(Decimal::new(1, 2), |(_, tick)| tick);
+            let take_profit = round_step(take_profit, tick);
+            let exit_side = match req.side {
+                Side::Long => "SELL",
+                Side::Short => "BUY",
+            };
+            let ts = now_ms();
+            let query = format!(
+                "symbol={}&side={exit_side}&type=TAKE_PROFIT_MARKET&stopPrice={take_profit}&closePosition=true&workingType=MARK_PRICE&timestamp={ts}",
+                req.symbol
+            );
+            let _ = self.signed_post("/fapi/v1/order", &query).await;
+        }
 
         let qty = value["executedQty"]
             .as_str()
@@ -103,9 +212,17 @@ impl Executor for BinanceExecutor {
             qty,
             price,
             fee: Decimal::ZERO,
-            leverage: req.leverage,
+            leverage: effective,
         })
     }
+}
+
+/// Round down to a whole number of venue steps (lot size or tick size).
+pub fn round_step(value: Decimal, step: Decimal) -> Decimal {
+    if step <= Decimal::ZERO {
+        return value;
+    }
+    (value / step).floor() * step
 }
 
 fn now_ms() -> i64 {

@@ -105,7 +105,7 @@ want a quiet host.
 ## Verified
 
 ```sh
-cargo test                                   # 44/44
+cargo test                                   # 68/68
 docker compose build                         # engine + web + backup
 curl -fsS http://127.0.0.1:18080/            # 200
 curl -fsS http://127.0.0.1:18080/health      # ok

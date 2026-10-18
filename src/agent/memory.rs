@@ -349,3 +349,101 @@ fn row_to_playbook(row: &rusqlite::Row<'_>) -> rusqlite::Result<Playbook> {
         active: row.get::<_, i64>(4)? != 0,
     })
 }
+
+impl Memory {
+    /// Entries about one coin, by column or tag.
+    pub fn recent_journal_for(&self, coin: &str, n: usize) -> rusqlite::Result<Vec<JournalEntry>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT id, ts, kind, coin, text, tags, decision_id
+             FROM queen_journal
+             WHERE coin = ?1 OR tags LIKE '%' || ?1 || '%'
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![coin, i64::try_from(n).unwrap_or(i64::MAX)],
+            row_to_journal,
+        )?;
+        rows.collect()
+    }
+
+    /// Mean Brier score over the calibration history, and the sample count.
+    pub fn calibration_summary(&self) -> rusqlite::Result<(i64, f64)> {
+        let conn = self.guard();
+        conn.query_row(
+            "SELECT COUNT(*), COALESCE(AVG(brier), 0) FROM queen_calibration",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    pub fn calibration_buckets(&self, n: usize) -> rusqlite::Result<Vec<(f64, f64, f64)>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT said, realised, brier FROM queen_calibration ORDER BY ts DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        rows.collect()
+    }
+
+    /// Everything the Queen should see at wake, bounded by a token budget.
+    #[allow(clippy::format_push_string)]
+    pub fn context_pack(
+        &self,
+        coin: Option<&str>,
+        budget_tokens: usize,
+    ) -> rusqlite::Result<String> {
+        let mut out = String::new();
+
+        let playbook = self.current_playbook()?;
+        if !playbook.body.is_empty() {
+            out.push_str(&format!(
+                "PLAYBOOK v{}:\n{}\n\n",
+                playbook.version, playbook.body
+            ));
+        }
+
+        let theses = self.open_theses()?;
+        if !theses.is_empty() {
+            out.push_str("OPEN THESES:\n");
+            for t in theses {
+                out.push_str(&format!(
+                    "- {} {}: {} | invalidation: {}\n",
+                    t.coin, t.side, t.thesis, t.invalidation
+                ));
+            }
+            out.push('\n');
+        }
+
+        let n = (budget_tokens / 40).max(4);
+        let entries = match coin {
+            Some(coin) => self.recent_journal_for(coin, n)?,
+            None => self.recent_journal(n, None)?,
+        };
+        if !entries.is_empty() {
+            out.push_str("RECENT JOURNAL:\n");
+            for e in entries {
+                out.push_str(&format!(
+                    "- [{}] {}: {}\n",
+                    e.kind,
+                    e.coin.as_deref().unwrap_or("macro"),
+                    e.text
+                ));
+            }
+            out.push('\n');
+        }
+
+        let (count, brier) = self.calibration_summary()?;
+        out.push_str(&format!(
+            "CALIBRATION: {count} samples, mean brier {brier:.3}\n"
+        ));
+
+        let max_chars = budget_tokens.saturating_mul(4);
+        if out.chars().count() > max_chars {
+            return Ok(out.chars().take(max_chars).collect());
+        }
+        Ok(out)
+    }
+}

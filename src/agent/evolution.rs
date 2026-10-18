@@ -1,6 +1,11 @@
+use std::collections::HashMap;
+
 use rust_decimal::Decimal;
 
 use crate::agent::memory::{Memory, Playbook};
+use crate::agent::types::{Action, QueenIntent, Side};
+use crate::exchange::types::Fill;
+use crate::ledger::Ledger;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromoteDecision {
@@ -24,7 +29,11 @@ pub struct PromoMetrics {
 pub struct ShadowResult {
     pub version: u32,
     pub trades: usize,
-    pub intended: Vec<crate::agent::types::QueenIntent>,
+    pub starting_equity: Decimal,
+    pub ending_equity: Decimal,
+    pub pnl: Decimal,
+    pub max_drawdown: Decimal,
+    pub intended: Vec<QueenIntent>,
 }
 
 /// Store an inactive candidate. Never changes the active version.
@@ -51,17 +60,74 @@ pub fn propose_playbook_edit(
     Ok(next)
 }
 
-/// Record intended actions without executing them.
+/// Replay intended actions against marks, on a cloned paper book. Nothing
+/// reaches the exchange.
+#[allow(clippy::implicit_hasher)]
 pub fn shadow_run(
     version: u32,
     trades: usize,
-    intended: Vec<crate::agent::types::QueenIntent>,
+    intents: &[QueenIntent],
+    marks: &[HashMap<String, Decimal>],
+    starting_cash: Decimal,
 ) -> ShadowResult {
+    let mut ledger = Ledger {
+        cash: starting_cash,
+        ..Ledger::default()
+    };
+    let mut peak = starting_cash;
+    let mut max_drawdown = Decimal::ZERO;
+    let mut applied = Vec::new();
+
+    for (i, intent) in intents.iter().take(trades).enumerate() {
+        let Some(step_marks) = marks.get(i) else {
+            continue;
+        };
+        let symbol = intent.coin.clone().unwrap_or_default();
+        let Some(mark) = step_marks.get(&symbol).copied() else {
+            continue;
+        };
+        let qty = intent.size_usd.unwrap_or(Decimal::ZERO) / mark;
+        if qty.is_zero() {
+            continue;
+        }
+        let side = match intent.action {
+            Action::Open | Action::Add => intent.side.unwrap_or(Side::Long),
+            Action::Close | Action::Trim => match intent.side {
+                Some(Side::Short) => Side::Long,
+                _ => Side::Short,
+            },
+            Action::Hold => continue,
+        };
+        let _ = ledger.apply_fill(&Fill {
+            symbol: symbol.clone(),
+            side,
+            qty,
+            price: mark,
+            fee: Decimal::ZERO,
+            leverage: intent.leverage.unwrap_or(1.0),
+        });
+        applied.push(intent.clone());
+        let equity = ledger.equity(step_marks);
+        peak = peak.max(equity);
+        max_drawdown = max_drawdown.max(peak - equity);
+    }
+
+    let ending = marks.last().map_or(starting_cash, |m| ledger.equity(m));
+
     ShadowResult {
         version,
-        trades,
-        intended: intended.into_iter().take(trades).collect(),
+        trades: applied.len(),
+        starting_equity: starting_cash,
+        ending_equity: ending,
+        pnl: ending - starting_cash,
+        max_drawdown,
+        intended: applied,
     }
+}
+
+/// Process review becomes due every `every` closed trades.
+pub fn cadence_due(closed: u64, every: usize) -> bool {
+    every > 0 && closed > 0 && closed % u64::try_from(every).unwrap_or(u64::MAX) == 0
 }
 
 /// Deterministic gate. The Queen proposes; code promotes.

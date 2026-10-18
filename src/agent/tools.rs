@@ -4,8 +4,10 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
 use crate::agent::memory::Memory;
+use crate::agent::workers::{WorkerService, WorkerSpec, record_memo};
 use crate::exchange::types::{Executor, MarketApi, OrderReq, Side};
 use crate::ledger::Ledger;
+use crate::market::rss_news::NewsApi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolName {
@@ -22,6 +24,7 @@ pub enum ToolName {
     JournalRead,
     JournalWrite,
     LessonWrite,
+    PlaybookWrite,
     SpawnWorker,
     Order,
 }
@@ -42,6 +45,7 @@ impl ToolName {
             "journal_read" => Self::JournalRead,
             "journal_write" => Self::JournalWrite,
             "lesson_write" => Self::LessonWrite,
+            "playbook_write" => Self::PlaybookWrite,
             "spawn_worker" => Self::SpawnWorker,
             "order" => Self::Order,
             _ => return None,
@@ -51,7 +55,11 @@ impl ToolName {
     pub fn is_write(self) -> bool {
         matches!(
             self,
-            Self::JournalWrite | Self::LessonWrite | Self::SpawnWorker | Self::Order
+            Self::JournalWrite
+                | Self::LessonWrite
+                | Self::PlaybookWrite
+                | Self::SpawnWorker
+                | Self::Order
         )
     }
 }
@@ -91,6 +99,8 @@ pub struct ToolCtx<'a> {
     pub ledger: &'a Ledger,
     pub marks: &'a HashMap<String, Decimal>,
     pub worker: bool,
+    pub workers: Option<&'a dyn WorkerService>,
+    pub news: Option<&'a dyn NewsApi>,
 }
 
 impl ToolCtx<'_> {
@@ -104,6 +114,8 @@ impl ToolCtx<'_> {
             ledger: self.ledger,
             marks: self.marks,
             worker: true,
+            workers: None,
+            news: self.news,
         }
     }
 }
@@ -197,11 +209,124 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
             Ok(ToolOutput(json!({ "id": id })))
         }
-        ToolName::Calibration => Ok(ToolOutput(json!([]))),
-        ToolName::Indicators | ToolName::News | ToolName::SpawnWorker => Err(ToolError::new(
-            ToolErrorCode::NotAvailable,
-            format!("{name:?} is not wired yet"),
-        )),
+        ToolName::Indicators => {
+            let market = ctx
+                .market
+                .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no market feed"))?;
+            let coin = str_arg(&args, "coin")?;
+            let tf = args.get("tf").and_then(Value::as_str).unwrap_or("15m");
+            let candles = market
+                .candles(&coin, tf, 80)
+                .await
+                .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            let closes: Vec<Decimal> = candles.iter().map(|c| c.close).collect();
+            Ok(ToolOutput(json!({
+                "sma20": crate::market::indicators::sma(&closes, 20).map(|d| d.to_string()),
+                "ema20": crate::market::indicators::ema(&closes, 20).map(|d| d.to_string()),
+                "rsi14": crate::market::indicators::rsi(&closes, 14).map(|d| d.to_string()),
+                "atr14": crate::market::indicators::atr(&candles, 14).to_string(),
+            })))
+        }
+        ToolName::News => {
+            let topic = args
+                .get("coin")
+                .and_then(Value::as_str)
+                .unwrap_or("macro")
+                .to_string();
+            let Some(news) = ctx.news else {
+                return Ok(ToolOutput(json!({
+                    "items": [],
+                    "note": "no news provider configured",
+                })));
+            };
+            let items = news.headlines().await;
+            if topic == "macro" {
+                let text = items
+                    .iter()
+                    .map(|h| h.title.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let sentiment = crate::market::rss_news::score_headlines(&text);
+                Ok(ToolOutput(json!({
+                    "topic": "macro",
+                    "items": items,
+                    "sentiment": sentiment,
+                })))
+            } else {
+                let reading = news.reading(std::slice::from_ref(&topic)).await;
+                Ok(ToolOutput(json!({
+                    "topic": topic,
+                    "items": items,
+                    "reading": reading,
+                })))
+            }
+        }
+        ToolName::PlaybookWrite => {
+            let body = str_arg(&args, "body")?;
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("queen proposal");
+            let evidence: Vec<String> = args
+                .get("evidence")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let version = crate::agent::evolution::propose_playbook_edit(
+                ctx.memory, &body, reason, &evidence,
+            )
+            .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            Ok(ToolOutput(json!({ "version": version, "active": false })))
+        }
+        ToolName::Calibration => {
+            let (samples, brier) = ctx
+                .memory
+                .calibration_summary()
+                .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            let buckets = ctx
+                .memory
+                .calibration_buckets(50)
+                .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            Ok(ToolOutput(json!({
+                "samples": samples,
+                "mean_brier": brier,
+                "buckets": buckets,
+            })))
+        }
+        ToolName::SpawnWorker => {
+            let service = ctx
+                .workers
+                .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no worker service"))?;
+            let spec = WorkerSpec {
+                name: str_arg(&args, "name")?,
+                question: str_arg(&args, "question")?,
+                tools: args
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .map(|tools| {
+                        tools
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter_map(ToolName::parse)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                budget_tokens: args
+                    .get("budgetTokens")
+                    .and_then(Value::as_u64)
+                    .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+                deadline_ms: args.get("deadlineMs").and_then(Value::as_u64).unwrap_or(0),
+            };
+            let memo = service.spawn(spec.clone(), ctx).await;
+            let memo_id = record_memo(ctx, &spec, &memo);
+            Ok(ToolOutput(json!({ "memo": memo, "memo_id": memo_id })))
+        }
         ToolName::Order => {
             let executor = ctx
                 .executor

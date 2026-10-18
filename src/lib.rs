@@ -20,6 +20,7 @@ pub mod events;
 pub mod exchange;
 pub mod exec;
 pub mod ledger;
+pub mod market;
 pub mod redact;
 pub mod replay;
 pub mod server;

@@ -14,6 +14,9 @@ pub struct Snapshot {
     pub positions: Vec<Position>,
     pub marks: HashMap<String, Decimal>,
     pub last_thought: Option<String>,
+    pub closed_trades: usize,
+    pub calibration: f64,
+    pub shadow: String,
 }
 
 impl Snapshot {
@@ -26,6 +29,9 @@ impl Snapshot {
             positions: ledger.positions.values().cloned().collect(),
             marks,
             last_thought: None,
+            closed_trades: 0,
+            calibration: 0.0,
+            shadow: String::new(),
         }
     }
 }

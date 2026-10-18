@@ -3,9 +3,14 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
+use serde::Serialize;
 use tokio::sync::Semaphore;
 
+use crate::agent::brain::{Budget, ChatMessage, ChatToolBrain, ChatTransport, Session};
+use crate::agent::memory::WorkerRecord;
 use crate::agent::tools::{ToolCtx, ToolError, ToolErrorCode, ToolName, ToolOutput, call};
+use rust_decimal::Decimal;
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -17,7 +22,7 @@ pub struct WorkerSpec {
     pub deadline_ms: u64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct WorkerMemo {
     pub name: String,
     pub findings: String,
@@ -125,4 +130,115 @@ pub async fn read_only_call(
             format!("unknown tool: {name}"),
         )),
     }
+}
+
+/// The Queen's worker commissioning hook. `spawn_worker` is callable from the
+/// tool loop only when a service is present.
+#[async_trait]
+pub trait WorkerService: Send + Sync {
+    async fn spawn(&self, spec: WorkerSpec, ctx: &ToolCtx<'_>) -> WorkerMemo;
+}
+
+/// `ChatTransport` behind an `Arc`, so one model client serves the Queen and
+/// every worker.
+pub struct SharedChat(pub Arc<dyn ChatTransport>);
+
+#[async_trait]
+impl ChatTransport for SharedChat {
+    async fn complete(
+        &self,
+        model: &str,
+        messages: &[ChatMessage],
+    ) -> Result<crate::agent::brain::ChatResponse, String> {
+        self.0.complete(model, messages).await
+    }
+}
+
+const WORKER_SYSTEM: &str = r#"You are a worker bee. Answer the Queen's one question from the
+data you can fetch. You are read-only: you cannot order, write the journal, or spawn.
+Return {"actions":[],"rationale":"<findings with the numbers you used>"}."#;
+
+/// A real worker: bounded pool, deadline, restricted tool set, memo output.
+pub struct BrainWorkerService {
+    pub pool: Arc<WorkerPool>,
+    pub chat: Arc<dyn ChatTransport>,
+    pub model: String,
+    pub max_tokens: u32,
+    pub deadline_ms: u64,
+}
+
+#[async_trait]
+impl WorkerService for BrainWorkerService {
+    async fn spawn(&self, mut spec: WorkerSpec, ctx: &ToolCtx<'_>) -> WorkerMemo {
+        if spec.budget_tokens == 0 {
+            spec.budget_tokens = self.max_tokens;
+        }
+        if spec.deadline_ms == 0 {
+            spec.deadline_ms = self.deadline_ms;
+        }
+
+        let pool = self.pool.clone();
+        let chat = self.chat.clone();
+        let model = self.model.clone();
+        let run_spec = spec.clone();
+
+        match spawn_worker(&spec, &pool, async move {
+            let brain = ChatToolBrain::new(SharedChat(chat), run_spec.tools.clone());
+            let mut session = Session {
+                model,
+                system: WORKER_SYSTEM.to_string(),
+                messages: vec![ChatMessage {
+                    role: "user".into(),
+                    content: Some(run_spec.question.clone()),
+                    ..Default::default()
+                }],
+            };
+            let worker_ctx = ctx.as_worker();
+            let decision = brain
+                .run(
+                    &mut session,
+                    Budget {
+                        steps: 3,
+                        usd: Decimal::ZERO,
+                    },
+                    &worker_ctx,
+                )
+                .await;
+            WorkerMemo {
+                name: run_spec.name.clone(),
+                findings: decision.rationale,
+                numbers: HashMap::new(),
+                confidence: 0.5,
+                missing: false,
+            }
+        })
+        .await
+        {
+            Ok(memo) => memo,
+            Err(_) => WorkerMemo {
+                name: spec.name,
+                findings: "worker_cap".into(),
+                missing: true,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+/// Persist the attempt and its memo; the dashboard reads the staff from here.
+pub fn record_memo(ctx: &ToolCtx<'_>, spec: &WorkerSpec, memo: &WorkerMemo) -> Option<i64> {
+    let worker = ctx
+        .memory
+        .record_worker(&WorkerRecord {
+            name: spec.name.clone(),
+            question: spec.question.clone(),
+            tokens: i64::from(spec.budget_tokens),
+            cost: "0".into(),
+            outcome: if memo.missing { "missing" } else { "ok" }.into(),
+            memo_id: None,
+        })
+        .ok()?;
+    ctx.memory
+        .put_memo(worker, &memo.findings, "", memo.confidence)
+        .ok()
 }

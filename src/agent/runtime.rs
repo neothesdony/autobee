@@ -3,13 +3,17 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::Mutex;
 
-use crate::agent::brain::{Budget, ChatToolBrain, HttpChat, Session};
+use crate::agent::brain::{Budget, ChatToolBrain, ChatTransport, HttpChat, Session};
 use crate::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use crate::agent::memory::Memory;
+use crate::agent::perception::HttpJudge;
 use crate::agent::tools::{ToolCtx, ToolName};
 use crate::agent::types::QueenDecision;
+use crate::agent::validate::VenueView;
+use crate::agent::workers::{BrainWorkerService, SharedChat, WorkerPool};
 use crate::config::Config;
-use crate::exchange::types::Executor;
+use crate::exchange::types::{Executor, MarketApi};
+use crate::market::rss_news::{NewsApi, RssNews};
 
 pub struct AgentRuntime {
     pub queen: Arc<QueenLoop>,
@@ -29,15 +33,26 @@ impl DecisionMaker for HoldMaker {
 }
 
 struct BrainMaker {
-    brain: ChatToolBrain<HttpChat>,
+    brain: ChatToolBrain<SharedChat>,
     session: Mutex<Session>,
     budget: Budget,
+    memory: Arc<Memory>,
+    context_tokens: usize,
 }
 
 #[async_trait]
 impl DecisionMaker for BrainMaker {
     async fn decide(&self, ctx: &ToolCtx<'_>) -> QueenDecision {
         let mut session = self.session.lock().await;
+        let pack = self
+            .memory
+            .context_pack(None, self.context_tokens)
+            .unwrap_or_default();
+        session.system = if pack.is_empty() {
+            SYSTEM.to_string()
+        } else {
+            format!("{SYSTEM}\n\nMEMORY:\n{pack}")
+        };
         self.brain.run(&mut session, self.budget.clone(), ctx).await
     }
 }
@@ -53,29 +68,44 @@ Never invent a declared edge. Size from account equity."#;
 
 /// Construct the Queen only when enabled. The disabled path initialises none
 /// of this and boots with the reference line.
-pub fn init(cfg: &Config, memory: Arc<Memory>, exec: Arc<dyn Executor>) -> Option<AgentRuntime> {
+pub fn init(
+    cfg: &Config,
+    memory: Arc<Memory>,
+    exec: Arc<dyn Executor>,
+    market: Option<Arc<dyn MarketApi>>,
+    venue: Option<Arc<dyn VenueView>>,
+) -> Option<AgentRuntime> {
     if !cfg.agent_enabled {
         return None;
     }
 
+    let chat: Arc<dyn ChatTransport> = Arc::new(HttpChat::new(
+        cfg.deep_api_base.clone(),
+        cfg.deep_api_key.clone(),
+    ));
+
     let maker: Box<dyn DecisionMaker> = if cfg.agent_deep_provider == "none" {
         Box::new(HoldMaker)
     } else {
-        let chat = HttpChat::new(cfg.deep_api_base.clone(), cfg.deep_api_key.clone());
         let tools = vec![
             ToolName::Market,
+            ToolName::Indicators,
             ToolName::Funding,
             ToolName::OpenInterest,
+            ToolName::News,
             ToolName::Universe,
             ToolName::Positions,
             ToolName::Equity,
             ToolName::History,
+            ToolName::Calibration,
             ToolName::JournalWrite,
             ToolName::LessonWrite,
+            ToolName::PlaybookWrite,
+            ToolName::SpawnWorker,
             ToolName::Order,
         ];
         Box::new(BrainMaker {
-            brain: ChatToolBrain::new(chat, tools),
+            brain: ChatToolBrain::new(SharedChat(chat.clone()), tools),
             session: Mutex::new(Session {
                 model: cfg.agent_deep_model.clone(),
                 system: SYSTEM.to_string(),
@@ -85,18 +115,60 @@ pub fn init(cfg: &Config, memory: Arc<Memory>, exec: Arc<dyn Executor>) -> Optio
                 steps: cfg.agent_max_steps,
                 usd: cfg.agent_daily_usd_cap,
             },
+            memory: memory.clone(),
+            context_tokens: cfg.agent_context_tokens,
         })
     };
 
-    let queen = QueenLoop::new(
+    let workers = Arc::new(BrainWorkerService {
+        pool: Arc::new(WorkerPool::new(cfg.agent_workers_max)),
+        chat,
+        model: cfg.agent_deep_model.clone(),
+        max_tokens: cfg.agent_worker_tokens,
+        deadline_ms: cfg.agent_worker_deadline_ms,
+    });
+
+    let mut queen = QueenLoop::new(
         memory,
         exec,
         maker,
         LoopConfig {
             agent_enabled: cfg.agent_enabled,
             max_positions: cfg.agent_max_positions,
+            review_secs: cfg.agent_review_min * 60,
+            context_tokens: cfg.agent_context_tokens,
+            trigger_candle: cfg.agent_trigger_candle.clone(),
+            move_atr: cfg.agent_move_atr,
+            stop_proximity_atr: cfg.agent_stop_proximity_atr,
+            evolve_trades: cfg.agent_evolve_trades,
+            shadow_trades: cfg.agent_shadow_trades,
+            self_edit: cfg.agent_self_edit,
         },
-    );
+    )
+    .with_workers(workers);
+
+    if let Some(market) = market {
+        queen = queen.with_market(market);
+    }
+    if cfg.news_rss_enabled {
+        let news: Arc<dyn NewsApi> = Arc::new(RssNews::new(
+            cfg.news_rss_feeds.clone(),
+            cfg.news_rss_ttl_minutes,
+            24,
+        ));
+        queen = queen.with_news(news);
+    }
+
+    if let Some(key) = &cfg.typesafe_api_key {
+        queen = queen.with_judge(Arc::new(HttpJudge::new(
+            cfg.typesafe_api_base.clone(),
+            key.clone(),
+        )));
+    }
+    if let Some(venue) = venue {
+        queen = queen.with_venue(venue);
+    }
+
     Some(AgentRuntime {
         queen: Arc::new(queen),
     })
