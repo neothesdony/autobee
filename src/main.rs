@@ -15,12 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let _log_guard = init_tracing();
 
     let cfg = Config::from_env()?;
     if !cfg.agent_enabled {
@@ -28,7 +23,10 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let db_path = std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "autobees.db".into());
+    let db_path = std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "data/autobees.sqlite".into());
+    if let Some(parent) = Path::new(&db_path).parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
     let memory = Arc::new(Memory::open(Path::new(&db_path))?);
     let exec = build_executor(&cfg)?;
     let exec: Arc<dyn autobees::exchange::types::Executor> = exec.into();
@@ -91,4 +89,37 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Log to stdout (Docker captures it) and to a rolling file under
+/// `AUTOBEES_LOG_DIR` (default `data/logs`). A failed log directory must not
+/// stop the engine: fall back to stdout only.
+fn init_tracing() -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    use tracing_subscriber::prelude::*;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let stdout_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stdout);
+
+    let log_dir = std::env::var("AUTOBEES_LOG_DIR").unwrap_or_else(|_| "data/logs".into());
+    if std::fs::create_dir_all(&log_dir).is_ok() {
+        let file = tracing_appender::rolling::daily(&log_dir, "autobees.log");
+        let (non_blocking, guard) = tracing_appender::non_blocking(file);
+        let file_layer = tracing_subscriber::fmt::layer()
+            .with_writer(non_blocking)
+            .with_ansi(false);
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(stdout_layer)
+            .with(file_layer)
+            .init();
+        Some(guard)
+    } else {
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(stdout_layer)
+            .init();
+        None
+    }
 }

@@ -2,7 +2,7 @@
 #
 #   docker compose up -d --build        then open http://<your-server-ip>/
 #   docker compose logs -f engine       watch the Queen think
-#   docker compose down                 stop (data stays in the autobees-data volume)
+#   docker compose down                 stop (data stays in ./data)
 #
 # Ports 80/443 are configurable (WEB_HTTP_PORT / WEB_HTTPS_PORT) so this can
 # coexist with another service on the same host.
@@ -30,7 +30,11 @@ services:
       MARGIN_MODE: ${MARGIN_MODE:-isolated}
       PORT: "3000"
       AUTOBEES_DB: /data/autobees.sqlite
+      AUTOBEES_LOG_DIR: /data/logs
       AUTOBEES_START_CASH: ${AUTOBEES_START_CASH:-10000}
+      # Own ./data with these host ids; set them to your `id -u`/`id -g`.
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
 
       # The deep model that drives the tool loop. Inside a container, localhost is
       # the container: point at Ollama on the host via host.docker.internal.
@@ -66,7 +70,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - autobees-data:/data
+      - ./data:/data
     expose:
       - "3000"
     logging:
@@ -108,10 +112,12 @@ services:
     depends_on: [engine]
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
     volumes:
-      - autobees-data:/data
+      - ./data:/data
 
 volumes:
-  autobees-data:
   caddy-data:
   caddy-config:

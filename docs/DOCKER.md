@@ -23,7 +23,7 @@ Paper is the default: `DRY_RUN=true`, `MODE=paper`, no API keys needed.
 ```sh
 docker compose logs -f engine     # the Queen's boot + cycles
 docker compose ps                 # engine health, web, backup
-docker compose down               # stop; the autobees-data volume survives
+docker compose down               # stop; ./data survives
 ```
 
 ## Ports
@@ -84,21 +84,30 @@ system can lose the whole account.
 
 ## Data and backups
 
-The engine writes `/data/autobees.sqlite` on the `autobees-data` named volume.
-The backup sidecar writes `/data/backups/autobees-YYYY-MM-DD.sqlite` daily.
+Everything is bind-mounted under `./data` next to `docker-compose.yml`:
 
-Inspect without leaving a shell process:
-
-```sh
-docker compose exec engine sh -c 'ls -l /data /data/backups'
-docker run --rm -v autobees-data:/data alpine ls -l /data/backups
+```
+data/
+  autobees.sqlite          # SQLite book
+  logs/autobees.log.YYYY-MM-DD
+  backups/autobees-YYYY-MM-DD.sqlite
 ```
 
-To use a host bind mount instead, replace the volume with `./data:/data` and
-make the host directory writable by UID `10001`:
+The engine entrypoint runs as root just long enough to `chown -R` `./data` to
+`PUID:PGID`, then drops privileges. Defaults are `1000:1000`; set them to your
+host user if different:
 
 ```sh
-mkdir -p data && sudo chown -R 10001:10001 data
+echo "PUID=$(id -u)" >> .env
+echo "PGID=$(id -g)" >> .env
+```
+
+Inspect and back up directly on the host:
+
+```sh
+ls -l data data/logs data/backups
+sqlite3 data/autobees.sqlite '.tables'
+docker compose exec engine sh -c 'ls -l /data /data/logs /data/backups'
 ```
 
 ## Kill switch
@@ -110,7 +119,7 @@ want a quiet host.
 
 ## Security posture
 
-- engine: non-root UID `10001`, `cap_drop: ALL`, `no-new-privileges`.
+- engine: entrypoint drops to `PUID:PGID` (default 1000), `cap_drop: ALL`, `no-new-privileges`.
 - web: non-root UID `1000`, capabilities dropped, unprivileged-port sysctl.
 - backup: non-root UID `10001`.
 - only `web` publishes ports; `engine` is exposed on the compose network only.

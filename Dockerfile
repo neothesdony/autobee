@@ -17,7 +17,7 @@ RUN touch src/main.rs && cargo build --release --locked
 FROM debian:bookworm-slim
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl libgcc-s1 \
+ && apt-get install -y --no-install-recommends ca-certificates curl gosu libgcc-s1 \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 autobees \
  && useradd -u 10001 -g autobees -m -s /usr/sbin/nologin autobees \
@@ -25,15 +25,18 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=build /app/target/release/autobees /usr/local/bin/autobees
+COPY deploy/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
 
 ENV RUST_LOG=info \
     PORT=3000 \
-    AUTOBEES_DB=/data/autobees.sqlite
+    AUTOBEES_DB=/data/autobees.sqlite \
+    AUTOBEES_LOG_DIR=/data/logs
 
-USER autobees
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT}/health" || exit 1
 
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["autobees"]
