@@ -93,6 +93,20 @@ pub struct ToolCtx<'a> {
     pub worker: bool,
 }
 
+impl<'a> ToolCtx<'a> {
+    /// Same tools, read-only: write tools are refused.
+    pub fn as_worker(&self) -> Self {
+        Self {
+            memory: self.memory,
+            market: self.market,
+            executor: self.executor,
+            ledger: self.ledger,
+            marks: self.marks,
+            worker: true,
+        }
+    }
+}
+
 pub async fn call_named(
     name: &str,
     args: Value,

@@ -256,6 +256,25 @@ impl Memory {
         )?;
         Ok(())
     }
+
+    /// Persist a decision before any order is sent.
+    pub fn record_decision(
+        &self,
+        decision: &crate::agent::types::QueenDecision,
+    ) -> rusqlite::Result<i64> {
+        let conn = self.guard();
+        let actions = serde_json::to_string(&decision.actions).unwrap_or_else(|_| "[]".into());
+        conn.execute(
+            "INSERT INTO decisions (ts, rationale, actions) VALUES (?1, ?2, ?3)",
+            params![now(), decision.rationale, actions],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn decision_count(&self) -> rusqlite::Result<i64> {
+        let conn = self.guard();
+        conn.query_row("SELECT COUNT(*) FROM decisions", [], |row| row.get(0))
+    }
 }
 
 fn now() -> i64 {

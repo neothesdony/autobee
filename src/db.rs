@@ -81,6 +81,13 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
             said     REAL NOT NULL,
             realised REAL NOT NULL,
             brier    REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS decisions (
+            id        INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts        INTEGER NOT NULL,
+            rationale TEXT NOT NULL,
+            actions   TEXT NOT NULL
         );",
     )
 }

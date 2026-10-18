@@ -2,8 +2,12 @@
 //! path initialises none of it.
 
 pub mod brain;
+pub mod r#loop;
 pub mod memory;
 pub mod perception;
 pub mod tools;
 pub mod types;
 pub mod validate;
+pub mod workers;
+
+pub use r#loop::{DecisionMaker, LoopConfig, QueenLoop};
