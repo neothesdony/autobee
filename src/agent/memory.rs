@@ -1,0 +1,300 @@
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalEntry {
+    pub id: i64,
+    pub ts: i64,
+    pub kind: String,
+    pub coin: Option<String>,
+    pub text: String,
+    pub tags: String,
+    pub decision_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Thesis {
+    pub id: i64,
+    pub coin: String,
+    pub side: String,
+    pub thesis: String,
+    pub invalidation: String,
+    pub edge_class: String,
+    pub created: i64,
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Playbook {
+    pub version: i64,
+    pub body: String,
+    pub reason: String,
+    pub created: i64,
+    pub active: bool,
+}
+
+impl Default for Playbook {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            body: String::new(),
+            reason: "empty".into(),
+            created: 0,
+            active: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerRecord {
+    pub name: String,
+    pub question: String,
+    pub tokens: i64,
+    pub cost: String,
+    pub outcome: String,
+    pub memo_id: Option<i64>,
+}
+
+/// SQLite-backed Queen memory. One connection behind a mutex; WAL keeps
+/// readers and the writer from blocking each other in the real process.
+pub struct Memory {
+    conn: Mutex<Connection>,
+}
+
+impl Memory {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        let conn = crate::db::open_db(path)?;
+        crate::db::create_schema(&conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    pub fn in_memory() -> rusqlite::Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        crate::db::create_schema(&conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn guard(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn append_journal(
+        &self,
+        kind: &str,
+        coin: Option<&str>,
+        text: &str,
+        tags: &str,
+        decision_id: Option<i64>,
+    ) -> rusqlite::Result<i64> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO queen_journal (ts, kind, coin, text, tags, decision_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![now(), kind, coin, text, tags, decision_id],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn recent_journal(
+        &self,
+        n: usize,
+        tag: Option<&str>,
+    ) -> rusqlite::Result<Vec<JournalEntry>> {
+        let conn = self.guard();
+        let mut entries = Vec::new();
+        if let Some(tag) = tag {
+            let mut stmt = conn.prepare(
+                "SELECT id, ts, kind, coin, text, tags, decision_id
+                 FROM queen_journal
+                 WHERE tags LIKE '%' || ?1 || '%'
+                 ORDER BY id DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![tag, n as i64], row_to_journal)?;
+            for row in rows {
+                entries.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, ts, kind, coin, text, tags, decision_id
+                 FROM queen_journal ORDER BY id DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![n as i64], row_to_journal)?;
+            for row in rows {
+                entries.push(row?);
+            }
+        }
+        Ok(entries)
+    }
+
+    pub fn upsert_thesis(&self, t: &Thesis) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO queen_thesis (coin, side, thesis, invalidation, edge_class, created, closed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(coin) DO UPDATE SET
+                side = excluded.side,
+                thesis = excluded.thesis,
+                invalidation = excluded.invalidation,
+                edge_class = excluded.edge_class,
+                closed = excluded.closed",
+            params![
+                t.coin,
+                t.side,
+                t.thesis,
+                t.invalidation,
+                t.edge_class,
+                if t.created == 0 { now() } else { t.created },
+                i64::from(t.closed)
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn open_theses(&self) -> rusqlite::Result<Vec<Thesis>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed
+             FROM queen_thesis WHERE closed = 0 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], row_to_thesis)?;
+        rows.collect()
+    }
+
+    pub fn thesis_by_coin(&self, coin: &str) -> rusqlite::Result<Option<Thesis>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed
+             FROM queen_thesis WHERE coin = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![coin], row_to_thesis)?;
+        rows.next().transpose()
+    }
+
+    pub fn close_thesis(&self, coin: &str) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "UPDATE queen_thesis SET closed = 1 WHERE coin = ?1",
+            params![coin],
+        )?;
+        Ok(())
+    }
+
+    pub fn current_playbook(&self) -> rusqlite::Result<Playbook> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT version, body, reason, created, active
+             FROM queen_playbook WHERE active = 1 ORDER BY version DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([], row_to_playbook)?;
+        Ok(rows.next().transpose()?.unwrap_or_default())
+    }
+
+    pub fn save_playbook_version(&self, p: &Playbook) -> rusqlite::Result<()> {
+        let mut conn = self.guard();
+        let tx = conn.transaction()?;
+        tx.execute("UPDATE queen_playbook SET active = 0", [])?;
+        tx.execute(
+            "INSERT INTO queen_playbook (version, body, reason, created, active)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(version) DO UPDATE SET
+                body = excluded.body,
+                reason = excluded.reason,
+                active = excluded.active",
+            params![
+                p.version,
+                p.body,
+                p.reason,
+                if p.created == 0 { now() } else { p.created },
+                i64::from(p.active)
+            ],
+        )?;
+        tx.commit()
+    }
+
+    pub fn playbook_versions(&self) -> rusqlite::Result<Vec<Playbook>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT version, body, reason, created, active
+             FROM queen_playbook ORDER BY version",
+        )?;
+        let rows = stmt.query_map([], row_to_playbook)?;
+        rows.collect()
+    }
+
+    pub fn record_worker(&self, w: &WorkerRecord) -> rusqlite::Result<i64> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO queen_workers (name, question, tokens, cost, outcome, memo_id, created)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![w.name, w.question, w.tokens, w.cost, w.outcome, w.memo_id, now()],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn put_memo(&self, worker_id: i64, text: &str, findings: &str, confidence: f64) -> rusqlite::Result<i64> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO queen_worker_memos (worker_id, text, findings, confidence, created)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![worker_id, text, findings, confidence, now()],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn append_calibration(&self, said: f64, realised: f64, brier: f64) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO queen_calibration (ts, said, realised, brier) VALUES (?1, ?2, ?3, ?4)",
+            params![now(), said, realised, brier],
+        )?;
+        Ok(())
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn row_to_journal(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalEntry> {
+    Ok(JournalEntry {
+        id: row.get(0)?,
+        ts: row.get(1)?,
+        kind: row.get(2)?,
+        coin: row.get(3)?,
+        text: row.get(4)?,
+        tags: row.get(5)?,
+        decision_id: row.get(6)?,
+    })
+}
+
+fn row_to_thesis(row: &rusqlite::Row<'_>) -> rusqlite::Result<Thesis> {
+    Ok(Thesis {
+        id: row.get(0)?,
+        coin: row.get(1)?,
+        side: row.get(2)?,
+        thesis: row.get(3)?,
+        invalidation: row.get(4)?,
+        edge_class: row.get(5)?,
+        created: row.get(6)?,
+        closed: row.get::<_, i64>(7)? != 0,
+    })
+}
+
+fn row_to_playbook(row: &rusqlite::Row<'_>) -> rusqlite::Result<Playbook> {
+    Ok(Playbook {
+        version: row.get(0)?,
+        body: row.get(1)?,
+        reason: row.get(2)?,
+        created: row.get(3)?,
+        active: row.get::<_, i64>(4)? != 0,
+    })
+}
