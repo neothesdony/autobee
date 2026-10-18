@@ -18,10 +18,9 @@ pub fn redact(input: &str) -> String {
     input
         .lines()
         .map(|line| {
-            let trimmed = line.trim_start();
-            let upper = trimmed.to_ascii_uppercase();
-            if SECRET_KEYS.iter().any(|k| upper.starts_with(k) && upper.contains('=')) {
-                if let Some((key, _)) = line.split_once('=') {
+            if let Some((key, _)) = line.split_once('=') {
+                let key_upper = key.trim().to_ascii_uppercase();
+                if SECRET_KEYS.iter().any(|k| key_upper.contains(k)) {
                     return format!("{key}=***");
                 }
             }
