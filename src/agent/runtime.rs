@@ -266,6 +266,7 @@ pub fn init(
             agent_enabled: cfg.agent_enabled,
             max_positions: cfg.agent_max_positions,
             review_secs: cfg.agent_review_min * 60,
+            tick_secs: cfg.agent_tick_secs,
             context_tokens: cfg.agent_context_tokens,
             trigger_candle: cfg.agent_trigger_candle.clone(),
             move_atr: cfg.agent_move_atr,

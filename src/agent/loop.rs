@@ -36,6 +36,7 @@ pub struct LoopConfig {
     pub agent_enabled: bool,
     pub max_positions: usize,
     pub review_secs: u64,
+    pub tick_secs: u64,
     pub context_tokens: usize,
     pub trigger_candle: String,
     pub move_atr: f64,
@@ -58,6 +59,7 @@ impl Default for LoopConfig {
             agent_enabled: true,
             max_positions: 10,
             review_secs: 3600,
+            tick_secs: 10,
             context_tokens: 4000,
             trigger_candle: "15m".into(),
             move_atr: 1.0,
@@ -729,7 +731,8 @@ impl QueenLoop {
             return;
         }
         tracing::info!("queen loop started (venue={})", self.venue.is_some());
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
+        let mut tick =
+            tokio::time::interval(std::time::Duration::from_secs(self.cfg.tick_secs.max(1)));
         let mut last_review = Instant::now();
         let mut last_marks: HashMap<String, Decimal> = HashMap::new();
         let mut last_funding: HashMap<String, Decimal> = HashMap::new();
