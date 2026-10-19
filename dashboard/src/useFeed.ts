@@ -38,8 +38,10 @@ export interface CalibrationRow {
 }
 
 export interface ClosedTrade {
+  coin: string;
   edge_class: string;
   pnl: string;
+  ts: number;
 }
 
 export interface Headline {
@@ -88,7 +90,11 @@ export interface Snapshot {
   last_thought: string | null;
   closed_trades: number;
   calibration: number;
+  calibration_samples: number;
   shadow: string;
+  shadow_version: number;
+  shadow_decisions: number;
+  shadow_max: number;
   decisions: number;
   tool_calls: number;
   workers: number;
@@ -105,6 +111,8 @@ export interface Snapshot {
   equity_curve: EquityPoint[];
   theses: Thesis[];
   recent_activity: JournalEntry[];
+  recent_decisions: JournalEntry[];
+  recent_rejects: JournalEntry[];
   workers_recent: WorkerRow[];
   tool_stats: ToolStat[];
   calibration_rows: CalibrationRow[];

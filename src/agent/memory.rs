@@ -203,6 +203,34 @@ impl Memory {
         Ok(Some(saved))
     }
 
+    /// Newest journal entries whose kind is one of `kinds`.
+    pub fn recent_journal_kinds(
+        &self,
+        kinds: &[&str],
+        n: usize,
+    ) -> rusqlite::Result<Vec<JournalEntry>> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.guard();
+        let placeholders = vec!["?"; kinds.len()].join(",");
+        let sql = format!(
+            "SELECT id, ts, kind, coin, text, tags, decision_id
+             FROM queen_journal WHERE kind IN ({placeholders})
+             ORDER BY id DESC LIMIT ?{}",
+            kinds.len() + 1
+        );
+        let limit = i64::try_from(n).unwrap_or(i64::MAX);
+        let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(kinds.len() + 1);
+        for kind in kinds {
+            binds.push(kind);
+        }
+        binds.push(&limit);
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(binds.as_slice(), row_to_journal)?;
+        rows.collect()
+    }
+
     pub fn recent_journal(
         &self,
         n: usize,
@@ -695,14 +723,19 @@ impl Memory {
 
     pub fn closed_trades(&self, limit: usize) -> rusqlite::Result<Vec<ClosedTrade>> {
         let conn = self.guard();
-        let mut stmt =
-            conn.prepare("SELECT edge_class, pnl FROM queen_trades ORDER BY id DESC LIMIT ?1")?;
+        let mut stmt = conn.prepare(
+            "SELECT coin, edge_class, pnl, ts
+             FROM queen_trades ORDER BY id DESC LIMIT ?1",
+        )?;
         let rows = stmt.query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
-            let edge: String = row.get(0)?;
-            let pnl: String = row.get(1)?;
+            let coin: String = row.get(0)?;
+            let edge: String = row.get(1)?;
+            let pnl: String = row.get(2)?;
             Ok(ClosedTrade {
+                coin,
                 edge_class: EdgeClass::parse(&edge).unwrap_or(EdgeClass::Other),
                 pnl: pnl.parse().unwrap_or(Decimal::ZERO),
+                ts: row.get(3)?,
             })
         })?;
         rows.collect()

@@ -84,7 +84,7 @@ function FundingCard({ snapshot }: { snapshot: Snapshot | null }) {
 
   return (
     <Card className="funding-card">
-      <CardHead eyebrow="funding" value={symbols.length} sub="per 8h" tone="violet" />
+      <CardHead eyebrow="funding" value={symbols.length} sub="current rate" tone="violet" />
       {symbols.length === 0 ? (
         <Empty>
           <span className="dim">No funding prints yet.</span>
@@ -115,9 +115,13 @@ function FundingCard({ snapshot }: { snapshot: Snapshot | null }) {
   );
 }
 
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 function NewsCard({ snapshot }: { snapshot: Snapshot | null }) {
   const items = snapshot?.headlines ?? [];
-  const symbols = (snapshot?.watchlist ?? []).map((s) => s.replace("USDT", ""));
+  const symbols = (snapshot?.watchlist ?? [])
+    .map((s) => s.replace("USDT", ""))
+    .filter(Boolean);
   const aliases: Record<string, string[]> = {
     BTC: ["BTC", "BITCOIN"],
     ETH: ["ETH", "ETHER", "ETHEREUM"],
@@ -134,15 +138,23 @@ function NewsCard({ snapshot }: { snapshot: Snapshot | null }) {
       ) : (
         <div className="news">
           {items.map((h, i) => {
-            const hit = symbols.find((sym) =>
+            const hits = symbols.filter((sym) =>
               (aliases[sym] ?? [sym]).some((alias) =>
-                new RegExp(`\\b${alias}\\b`, "i").test(h.title)
+                new RegExp(`\\b${escapeRegExp(alias)}\\b`, "i").test(h.title)
               )
             );
             return (
               <div className="news-item" key={`${h.ts}-${i}`}>
                 <div className="news-top">
-                  {hit ? <Chip tone="gold">{hit}</Chip> : <span className="eyebrow">wire</span>}
+                  {hits.length ? (
+                    hits.map((hit) => (
+                      <Chip key={hit} tone="gold">
+                        {hit}
+                      </Chip>
+                    ))
+                  ) : (
+                    <span className="eyebrow">wire</span>
+                  )}
                   <span className="dim num">{ago(h.ts)}</span>
                 </div>
                 <p>{h.title}</p>
@@ -171,8 +183,8 @@ function MarketHealthCard({
       <CardHead
         eyebrow="market data"
         value={marketAge === null ? "—" : duration(marketAge)}
-        sub={stale ? "stale" : "fresh"}
-        tone={stale ? "red" : "green"}
+        sub={marketAge === null ? "no data" : stale ? "stale" : "fresh"}
+        tone={marketAge === null ? undefined : stale ? "red" : "green"}
       />
       <Rows
         items={[

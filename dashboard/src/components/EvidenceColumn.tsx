@@ -67,7 +67,13 @@ function liveText(event: FeedEvent): string {
     case "worker_memo":
       return `${String(p.name ?? "worker")} · ${String(p.findings ?? "")}`;
     case "playbook_change":
-      return `playbook ${String(p.status ?? "change")}`;
+      return `playbook ${String(p.status ?? "change")}${
+        p.version === undefined ? "" : ` v${String(p.version)}`
+      }`;
+    case "perception":
+      return `opportunity ${num(p.opportunity).toFixed(2)} · confidence ${num(
+        p.confidence
+      ).toFixed(2)}`;
     case "review_due":
       return "review due";
     default:
@@ -245,9 +251,7 @@ function WorkersCard({
 }
 
 function RejectsCard({ snapshot }: { snapshot: Snapshot | null }) {
-  const rows = (snapshot?.recent_activity ?? [])
-    .filter((j) => j.kind === "validation_reject")
-    .slice(0, 6);
+  const rows = snapshot?.recent_rejects ?? [];
   return (
     <Card className="rejects-card">
       <CardHead eyebrow="code vetoes" value={rows.length} sub="validation rejects" tone="red" />

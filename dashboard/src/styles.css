@@ -1477,6 +1477,13 @@ input {
   background: rgba(232, 182, 76, 0.035);
 }
 
+.playbook-shadow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.125rem 0.5rem;
+}
+
 .playbook-body {
   margin: 0;
   padding: 0.5625rem 0.625rem;
@@ -1782,6 +1789,11 @@ input {
 
 .trade-row:first-child {
   border-top: 0;
+}
+
+.trade-coin {
+  flex: 1;
+  color: var(--text-2);
 }
 
 /* ---------- motion ---------- */

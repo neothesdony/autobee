@@ -92,8 +92,7 @@ function ThesisCard({ snapshot }: { snapshot: Snapshot | null }) {
 
 function DecisionCard({ snapshot }: { snapshot: Snapshot | null }) {
   const seen = new Set<string>();
-  const rows = (snapshot?.recent_activity ?? [])
-    .filter((j) => ["thesis", "hold", "validation_reject"].includes(j.kind))
+  const rows = (snapshot?.recent_decisions ?? [])
     .filter((j) => {
       const key = `${j.kind}:${j.text}`;
       if (seen.has(key)) return false;
@@ -140,6 +139,7 @@ function DecisionCard({ snapshot }: { snapshot: Snapshot | null }) {
 
 function PlaybookCard({ snapshot }: { snapshot: Snapshot | null }) {
   const body = (snapshot?.playbook_body ?? "").trim();
+  const shadowVersion = snapshot?.shadow_version ?? 0;
   return (
     <Card className="playbook-card" tone="violet">
       <CardHead
@@ -148,6 +148,14 @@ function PlaybookCard({ snapshot }: { snapshot: Snapshot | null }) {
         sub={snapshot?.playbook_reason || "empty"}
         tone="violet"
       />
+      {shadowVersion > 0 ? (
+        <div className="playbook-shadow">
+          <Chip tone="violet">shadow v{shadowVersion}</Chip>
+          <span className="dim num">
+            {snapshot?.shadow_decisions ?? 0}/{snapshot?.shadow_max ?? 0}
+          </span>
+        </div>
+      ) : null}
       {body ? (
         <pre className="playbook-body">{body}</pre>
       ) : (
@@ -163,12 +171,13 @@ function PlaybookCard({ snapshot }: { snapshot: Snapshot | null }) {
 function CalibrationCard({ snapshot }: { snapshot: Snapshot | null }) {
   const rows = snapshot?.calibration_rows ?? [];
   const mean = num(snapshot?.calibration);
+  const samples = snapshot?.calibration_samples ?? rows.length;
   return (
     <Card className="calibration-card">
       <CardHead
         eyebrow="calibration"
         value={mean.toFixed(3)}
-        sub={`${rows.length} scored entries`}
+        sub={`${samples} scored entries`}
         tone="gold"
       />
       {rows.length === 0 ? (

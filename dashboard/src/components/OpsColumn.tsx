@@ -95,8 +95,10 @@ function RecentTradesCard({ snapshot }: { snapshot: Snapshot | null }) {
           {trades.map((trade, i) => {
             const pnl = num(trade.pnl);
             return (
-              <div className="trade-row" key={`${trade.edge_class}-${i}`}>
+              <div className="trade-row" key={`${trade.coin}-${trade.ts}-${i}`}>
+                <span className="trade-coin">{trade.coin}</span>
                 <Chip tone="violet">{trade.edge_class}</Chip>
+                <span className="dim num">{ago(trade.ts)}</span>
                 <span className={`num ${pnl >= 0 ? "good" : "bad"}`}>{signedUsd(pnl)}</span>
               </div>
             );
@@ -148,7 +150,7 @@ function ConfigCard({ snapshot }: { snapshot: Snapshot | null }) {
           ["dry run", s?.dry_run ? "true" : "false"],
           ["max positions", `${s?.max_positions ?? 0}`],
           ["review", `${s?.review_min ?? 0}m`],
-          ["fee", `${num(s?.fee_bps).toFixed(1)} bps`],
+          ["sim fee", `${num(s?.fee_bps).toFixed(1)} bps`],
           ["perception", s?.perception_provider || "—"]
         ]}
       />

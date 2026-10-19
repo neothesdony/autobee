@@ -986,6 +986,30 @@ impl QueenLoop {
         let funding = self.funding.read().await.clone();
         let ledger = self.ledger.read().await;
         let equity = ledger.equity(&marks);
+        let (shadow, shadow_version, shadow_decisions, shadow_max) = {
+            let window = self.shadow.lock().await;
+            window.as_ref().map_or_else(
+                || {
+                    (
+                        format!(
+                            "idle · every {} trades · {} window",
+                            self.cfg.evolve_trades, self.cfg.shadow_trades
+                        ),
+                        0,
+                        0,
+                        0,
+                    )
+                },
+                |w| {
+                    (
+                        format!("shadow v{} · {}/{}", w.version, w.decisions, w.max),
+                        w.version,
+                        w.decisions,
+                        w.max,
+                    )
+                },
+            )
+        };
         let mut snap = self.snapshot.write().await;
 
         snap.agent_enabled = self.cfg.agent_enabled;
@@ -1012,18 +1036,14 @@ impl QueenLoop {
         let now = chrono::Utc::now().timestamp();
         snap.uptime_secs = u64::try_from((now - snap.started_at).max(0)).unwrap_or(0);
         snap.closed_trades = usize::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
-        snap.calibration = self
-            .memory
-            .calibration_summary()
-            .map_or(0.0, |(_, brier)| brier);
-        snap.shadow = if self.cfg.self_edit {
-            format!(
-                "due every {} trades · {} shadow",
-                self.cfg.evolve_trades, self.cfg.shadow_trades
-            )
-        } else {
-            "self-edit off".into()
-        };
+        let (calibration_samples, calibration) =
+            self.memory.calibration_summary().unwrap_or((0, 0.0));
+        snap.calibration = calibration;
+        snap.calibration_samples = calibration_samples;
+        snap.shadow = shadow;
+        snap.shadow_version = shadow_version;
+        snap.shadow_decisions = shadow_decisions;
+        snap.shadow_max = shadow_max;
         snap.decisions = self.memory.decision_count().unwrap_or(0);
         snap.tool_calls = self.memory.tool_call_total().unwrap_or(0);
         snap.workers = self.memory.worker_count().unwrap_or(0);
@@ -1046,11 +1066,18 @@ impl QueenLoop {
         };
         let market_at = self.market_updated_at.load(Ordering::Relaxed);
         snap.market_updated_at = (market_at > 0).then_some(market_at);
-        snap.db_bytes = std::env::var("AUTOBEES_DB")
-            .ok()
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map_or(0, |meta| meta.len());
+        let db_path =
+            std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "data/autobees.sqlite".into());
+        snap.db_bytes = std::fs::metadata(db_path).map_or(0, |meta| meta.len());
         snap.recent_activity = self.memory.recent_journal(40, None).unwrap_or_default();
+        snap.recent_decisions = self
+            .memory
+            .recent_journal_kinds(&["thesis", "hold", "validation_reject"], 20)
+            .unwrap_or_default();
+        snap.recent_rejects = self
+            .memory
+            .recent_journal_kinds(&["validation_reject"], 6)
+            .unwrap_or_default();
         snap.workers_recent = self.memory.recent_workers(12).unwrap_or_default();
         snap.tool_stats = self.memory.tool_stats(8).unwrap_or_default();
         snap.calibration_rows = self.memory.calibration_rows(8).unwrap_or_default();
@@ -1116,6 +1143,7 @@ impl QueenLoop {
                 _ = tick.tick() => {
                     let Some(venue) = self.venue.clone() else {
                         self.bus.publish("review_due", serde_json::json!({}));
+                        self.refresh_snapshot().await;
                         continue;
                     };
 
@@ -1249,6 +1277,10 @@ impl QueenLoop {
                         let marks = self.marks.read().await.clone();
                         let margin = self.ledger.read().await.free_margin(&marks);
                         self.cycle(venue.as_ref(), margin).await;
+                    } else {
+                        // Keep the board live between wakes: marks, funding,
+                        // ages, and the wake meter all read this snapshot.
+                        self.refresh_snapshot().await;
                     }
                 }
             }

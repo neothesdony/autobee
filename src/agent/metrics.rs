@@ -7,8 +7,10 @@ use crate::agent::types::EdgeClass;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClosedTrade {
+    pub coin: String,
     pub edge_class: EdgeClass,
     pub pnl: Decimal,
+    pub ts: i64,
 }
 
 #[derive(Debug, Clone, Default)]
