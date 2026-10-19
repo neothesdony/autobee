@@ -73,19 +73,56 @@ struct BrainMaker {
 #[async_trait]
 impl DecisionMaker for BrainMaker {
     async fn decide(&self, ctx: &ToolCtx<'_>) -> QueenDecision {
-        if self.spend.remaining() <= Decimal::ZERO {
-            return QueenDecision::hold("daily cap");
-        }
-        let mut session = self.session.lock().await;
         let pack = self
             .memory
             .context_pack(None, self.context_tokens)
             .unwrap_or_default();
-        session.system = if pack.is_empty() {
+        let system = if pack.is_empty() {
             SYSTEM.to_string()
         } else {
             format!("{SYSTEM}\n\nMEMORY:\n{pack}")
         };
+        self.run_with_system(ctx, system).await
+    }
+
+    async fn decide_under(&self, ctx: &ToolCtx<'_>, playbook: &str) -> QueenDecision {
+        let pack = self
+            .memory
+            .context_pack(None, self.context_tokens)
+            .unwrap_or_default();
+        let system = format!(
+            "{SYSTEM}\n\nMEMORY:\n{pack}\n\nCANDIDATE PLAYBOOK (follow this instead of the active one):\n{playbook}"
+        );
+        self.run_with_system(ctx, system).await
+    }
+
+    async fn propose_playbook(&self, _ctx: &ToolCtx<'_>) -> Option<String> {
+        if self.spend.remaining() <= Decimal::ZERO {
+            return None;
+        }
+        let pack = self
+            .memory
+            .context_pack(None, self.context_tokens)
+            .unwrap_or_default();
+        let mut session = self.session.lock().await;
+        session.system = format!("{PROPOSE_SYSTEM}\n\nMEMORY:\n{pack}");
+        session.messages.clear();
+        session.messages.push(crate::agent::brain::ChatMessage {
+            role: "user".into(),
+            content: Some("Propose the next playbook version now.".into()),
+            ..Default::default()
+        });
+        self.brain.complete(&session).await
+    }
+}
+
+impl BrainMaker {
+    async fn run_with_system(&self, ctx: &ToolCtx<'_>, system: String) -> QueenDecision {
+        if self.spend.remaining() <= Decimal::ZERO {
+            return QueenDecision::hold("daily cap");
+        }
+        let mut session = self.session.lock().await;
+        session.system = system;
         // Each cycle is a fresh turn. The system prompt carries the memory
         // pack; keeping old tool chatter would only grow the context.
         session.messages.clear();
@@ -97,6 +134,11 @@ impl DecisionMaker for BrainMaker {
         self.brain.run(&mut session, self.budget.clone(), ctx).await
     }
 }
+
+const PROPOSE_SYSTEM: &str = r"You maintain the Queen's trading playbook.
+Return ONLY a Markdown playbook body, no prose before or after, with these sections:
+edge_thesis, risk_model, selection, invalidation, tool_preferences.
+Keep it under 400 words. Change only what the journal and calibration evidence supports.";
 
 const SYSTEM: &str = r#"You are the Queen, an autonomous trader on Binance USDⓈ-M perpetuals.
 Return ONLY the final JSON object when you are done; no prose before or after.
@@ -315,10 +357,21 @@ pub fn init(
 
 #[cfg(test)]
 mod tests {
-    use super::{SYSTEM, top_by_volume};
+    use super::{BrainMaker, SYSTEM, top_by_volume};
+    use crate::agent::brain::{
+        Budget, ChatMessage, ChatResponse, ChatToolBrain, ChatTransport, Session,
+    };
+    use crate::agent::r#loop::DecisionMaker;
+    use crate::agent::memory::Memory;
+    use crate::agent::spend::SpendTracker;
+    use crate::agent::tools::ToolCtx;
+    use crate::agent::workers::SharedChat;
     use crate::exchange::types::Instrument;
+    use crate::ledger::Ledger;
     use rust_decimal::Decimal;
     use std::collections::HashMap;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
 
     fn instrument(symbol: &str) -> Instrument {
         Instrument {
@@ -372,6 +425,84 @@ mod tests {
             top_by_volume(&instruments, &partial, 5),
             vec!["BTCUSDT".to_string()]
         );
+    }
+
+    struct CaptureTransport {
+        systems: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ChatTransport for CaptureTransport {
+        async fn complete(
+            &self,
+            _model: &str,
+            messages: &[ChatMessage],
+            _tools: &[serde_json::Value],
+        ) -> Result<ChatResponse, String> {
+            self.systems.lock().unwrap().push(
+                messages
+                    .first()
+                    .and_then(|m| m.content.clone())
+                    .unwrap_or_default(),
+            );
+            Ok(ChatResponse {
+                content: Some(r#"{"actions":[],"rationale":"ok"}"#.into()),
+                ..Default::default()
+            })
+        }
+    }
+
+    fn maker(transport: Arc<CaptureTransport>) -> BrainMaker {
+        let memory = Arc::new(Memory::in_memory().unwrap());
+        BrainMaker {
+            brain: ChatToolBrain::new(SharedChat(transport), Vec::new()),
+            session: Mutex::new(Session {
+                model: "test".into(),
+                system: String::new(),
+                messages: Vec::new(),
+            }),
+            budget: Budget { steps: 1 },
+            memory,
+            context_tokens: 4000,
+            spend: Arc::new(SpendTracker::new(
+                Decimal::from(10),
+                Decimal::ZERO,
+                Decimal::ZERO,
+            )),
+        }
+    }
+
+    #[tokio::test]
+    async fn decide_under_injects_candidate_playbook() {
+        let transport = Arc::new(CaptureTransport {
+            systems: std::sync::Mutex::new(Vec::new()),
+        });
+        let maker = maker(transport.clone());
+        let memory = maker.memory.clone();
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let ctx = ToolCtx {
+            memory: &memory,
+            market: None,
+            executor: None,
+            ledger: &ledger,
+            marks: &marks,
+            worker: false,
+            workers: None,
+            news: None,
+            archive: None,
+            spawned: None,
+            max_workers: 0,
+            universe_max: 0,
+            bus: None,
+            judge: None,
+        };
+
+        let decision = maker.decide_under(&ctx, "CANDIDATE BODY").await;
+
+        assert!(decision.actions.is_empty());
+        let systems = transport.systems.lock().unwrap();
+        assert!(systems.iter().any(|s| s.contains("CANDIDATE BODY")));
     }
 
     #[test]

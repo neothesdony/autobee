@@ -247,6 +247,27 @@ impl<T: ChatTransport> ChatToolBrain<T> {
         self
     }
 
+    /// One plain completion with no tools, charged like a normal turn.
+    /// Used by the playbook proposer, which needs prose rather than a decision.
+    pub async fn complete(&self, session: &Session) -> Option<String> {
+        let mut wire = Vec::with_capacity(session.messages.len() + 1);
+        wire.push(ChatMessage {
+            role: "system".into(),
+            content: Some(session.system.clone()),
+            ..Default::default()
+        });
+        wire.extend(session.messages.iter().cloned());
+        let response = self
+            .transport
+            .complete(&session.model, &wire, &[])
+            .await
+            .ok()?;
+        if let Some(spend) = &self.spend {
+            spend.charge(response.usage.input_tokens, response.usage.output_tokens);
+        }
+        response.content
+    }
+
     /// Run until a final JSON decision or the step budget is exhausted.
     /// A model that never concludes holds; it never guesses a trade.
     pub async fn run(

@@ -29,6 +29,18 @@ use crate::snapshot::Snapshot;
 #[async_trait]
 pub trait DecisionMaker: Send + Sync {
     async fn decide(&self, ctx: &ToolCtx<'_>) -> QueenDecision;
+
+    /// Decide with `playbook` standing in for the active one. The default
+    /// ignores the override so non-LLM makers stay inert.
+    async fn decide_under(&self, ctx: &ToolCtx<'_>, _playbook: &str) -> QueenDecision {
+        self.decide(ctx).await
+    }
+
+    /// Propose a new playbook body at evolution cadence. `None` disables
+    /// evolution for this maker.
+    async fn propose_playbook(&self, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
