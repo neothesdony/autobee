@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>autobees — Sci-Fi HUD</title>
+<style>
+  :root {
+    --bg: #080806;
+    --card: #0e0d0a;
+    --card2: #15130e;
+    --line: rgba(255, 184, 72, 0.14);
+    --line-strong: rgba(255, 184, 72, 0.4);
+    --text: #f4eede;
+    --muted: #8f8467;
+    --gold: #ffb648;
+    --gold2: #ffd28a;
+    --green: #6fe3a0;
+    --red: #ff7b6b;
+    --mono: "SFMono-Regular", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--mono);
+    background: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+    padding: 26px;
+    line-height: 1.45;
+    position: relative; overflow-x: hidden;
+  }
+  .num { font-variant-numeric: tabular-nums; }
+  .scan { position: fixed; inset: 0; pointer-events: none; z-index: 0; }
+  .scan::before {
+    content: ""; position: absolute; inset: 0; opacity: 0.05;
+    background: repeating-linear-gradient(180deg, rgba(255,255,255,0.5) 0 1px, transparent 1px 3px);
+  }
+  .scan::after {
+    content: ""; position: absolute; left: 0; right: 0; height: 120px; top: -120px;
+    background: linear-gradient(180deg, transparent, rgba(255,184,72,0.06), transparent);
+    animation: sweep 7s linear infinite;
+  }
+  @keyframes sweep { to { top: 100vh; } }
+  .wrap { position: relative; z-index: 1; max-width: 1180px; margin: 0 auto; }
+
+  /* HUD brackets helper */
+  .brackets { position: relative; }
+  .brackets::before, .brackets::after,
+  .corner::before, .corner::after {
+    content: ""; position: absolute; width: 12px; height: 12px; border: 2px solid var(--gold); opacity: 0.8;
+  }
+  .brackets::before { top: -2px; left: -2px; border-right: 0; border-bottom: 0; }
+  .brackets::after { top: -2px; right: -2px; border-left: 0; border-bottom: 0; }
+  .corner::before { bottom: -2px; left: -2px; border-right: 0; border-top: 0; }
+  .corner::after { bottom: -2px; right: -2px; border-left: 0; border-top: 0; }
+
+  .top { display: flex; align-items: center; gap: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .crest { position: relative; width: 54px; height: 54px; display: grid; place-items: center; font-size: 26px;
+    color: var(--gold2); border-radius: 4px; }
+  .reticle { position: absolute; inset: 0; border: 1px solid rgba(255,184,72,0.5); border-radius: 50%; }
+  .reticle::after { content: ""; position: absolute; inset: 6px; border: 1px dashed rgba(255,184,72,0.5); border-radius: 50%;
+    animation: spin 10s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .logo { font-size: 26px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase;
+    color: var(--gold2); text-shadow: 0 0 18px rgba(255,184,72,0.5); }
+  .sub { font-size: 10px; color: var(--muted); letter-spacing: 0.08em; display: flex; gap: 8px; margin-top: 4px; }
+  .mode { font-size: 10px; font-weight: 800; letter-spacing: 0.16em; padding: 2px 8px; border: 1px solid var(--gold);
+    color: var(--gold2); text-transform: uppercase; }
+
+  .stats { display: flex; gap: 10px; flex: 1; justify-content: center; }
+  .stat { min-width: 150px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 2px;
+    background: linear-gradient(180deg, rgba(255,184,72,0.05), transparent 60%), var(--card);
+    display: flex; flex-direction: column; gap: 2px; position: relative; }
+  .stat::before { content: ""; position: absolute; top: -1px; left: 8px; right: 8px; height: 1px; background: rgba(255,184,72,0.6); }
+  .stat.hero { border-color: rgba(255,184,72,0.5); box-shadow: 0 0 22px rgba(255,184,72,0.10); }
+  .stat .eyebrow { font-size: 9px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted); }
+  .stat .v { font-size: 20px; font-weight: 700; letter-spacing: 0.01em; }
+  .stat.hero .v { font-size: 24px; }
+  .stat .s { font-size: 10px; color: var(--muted); }
+  .good { color: var(--green); text-shadow: 0 0 10px rgba(111,227,160,0.4); }
+  .topright { text-align: right; font-size: 10px; color: var(--muted); }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--green);
+    box-shadow: 0 0 10px rgba(111,227,160,0.8); animation: blink 2s infinite; margin-right: 4px; vertical-align: middle; }
+  @keyframes blink { 50% { opacity: 0.3; } }
+
+  .board { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 20px; }
+  .card { border: 1px solid var(--line); border-radius: 2px; padding: 18px 20px; background: var(--card);
+    box-shadow: 0 10px 26px rgba(0,0,0,0.4); transition: box-shadow .25s, border-color .25s; }
+  .card:hover { border-color: var(--line-strong); box-shadow: 0 0 34px rgba(255,184,72,0.08); }
+  .eyebrow { font-size: 9px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--muted); }
+  .head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 14px; }
+  .head .val { font-size: 14px; font-weight: 700; color: var(--gold2); }
+
+  .queen { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .orb { position: relative; width: 60px; height: 60px; flex: none; display: grid; place-items: center; font-size: 30px; color: var(--gold2); }
+  .qname { font-size: 22px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; }
+  .qtag { font-size: 11px; color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+  .chip { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; padding: 3px 9px;
+    border: 1px solid var(--line); background: var(--card2); color: var(--text); }
+  .chip.on { color: var(--green); border-color: rgba(111,227,160,0.4); background: rgba(111,227,160,0.06); }
+  .chip.gold { color: var(--gold2); border-color: rgba(255,184,72,0.4); background: rgba(255,184,72,0.06); }
+
+  .eqnum { font-size: 38px; font-weight: 800; letter-spacing: 0.01em; color: var(--gold2); text-shadow: 0 0 24px rgba(255,184,72,0.45); }
+  .eqdelta { font-size: 13px; font-weight: 700; margin-top: 2px; }
+  .eqquick { display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; font-size: 11px; }
+  .eqquick b { display: block; color: var(--text); font-weight: 700; font-size: 14px; }
+  .eqquick span { color: var(--muted); }
+  .chart { margin-top: 12px; height: 130px; position: relative; }
+  .chart svg { display: block; overflow: visible; }
+
+  .position { background: var(--card2); border: 1px solid var(--line); border-left: 2px solid var(--green); padding: 12px 14px; margin-bottom: 10px; transition: background .2s; }
+  .position.short { border-left-color: var(--red); }
+  .position:hover { background: rgba(255,184,72,0.03); }
+  .ptop { display: flex; align-items: baseline; gap: 8px; }
+  .side { font-size: 10px; font-weight: 800; letter-spacing: 0.1em; }
+  .side.long { color: var(--green); } .side.short { color: var(--red); }
+  .sym { font-size: 18px; font-weight: 750; }
+  .lev { font-size: 12px; color: var(--gold2); font-weight: 700; }
+  .size { margin-left: auto; font-size: 15px; font-weight: 700; }
+  .pnl { font-size: 14px; font-weight: 700; }
+
+  .risk { grid-column: span 3; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .meter { display: flex; flex-direction: column; gap: 6px; }
+  .mhead { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+  .track { height: 6px; background: rgba(255,255,255,0.06); overflow: hidden; }
+  .fill { height: 100%; background: linear-gradient(90deg, #c07b1e, var(--gold2)); box-shadow: 0 0 10px rgba(255,184,72,0.5); }
+
+  .note { margin-top: 22px; text-align: center; font-size: 10px; color: var(--muted); letter-spacing: 0.08em; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="scan" aria-hidden="true"></div>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <div class="crest"><span class="reticle"></span>♛</div>
+      <div>
+        <div class="logo">autobees</div>
+        <div class="sub"><span class="mode">paper</span> QUEEN · process over PnL</div>
+      </div>
+    </div>
+    <div class="stats">
+      <div class="stat hero"><span class="eyebrow">Equity</span><span class="v num">$10,214.87</span><span class="s num"><span class="good">▲ +$231.09 · +2.31%</span></span></div>
+      <div class="stat"><span class="eyebrow">Open risk</span><span class="v num">2</span><span class="s num">4.2% margin · $430</span></div>
+      <div class="stat"><span class="eyebrow">Decisions</span><span class="v num">47</span><span class="s num">review 03:12</span></div>
+      <div class="stat"><span class="eyebrow">Model</span><span class="v num">$0.042</span><span class="s num">gpt-5 · cap $5.00</span></div>
+    </div>
+    <div class="topright"><span class="dot"></span>LIVE FEED<br /><span class="num">14:32:07 UTC</span></div>
+  </header>
+
+  <main class="board">
+    <section class="card queen">
+      <div class="orb"><span class="reticle"></span>♛</div>
+      <div>
+        <div class="eyebrow">sovereign</div>
+        <div class="qname">The Queen</div>
+        <div class="qtag">process over PnL</div>
+      </div>
+      <div class="chips">
+        <span class="chip on">agent on</span>
+        <span class="chip gold">paper</span>
+        <span class="chip">gpt-5</span>
+        <span class="chip">playbook v12</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head"><span class="eyebrow">equity</span><span class="val num">$10,214.87</span></div>
+      <div class="eqnum num">$10,214.87</div>
+      <div class="eqdelta num"><span class="good">▲ +$231.09</span> <span style="color:var(--muted)">(+2.31%)</span></div>
+      <div class="eqquick">
+        <div><span>START</span><b class="num">$10,000</b></div>
+        <div><span>FREE COL</span><b class="num">$9,784</b></div>
+        <div><span>MARGIN</span><b class="num">$430</b></div>
+      </div>
+      <div class="chart">
+        <svg width="100%" height="130" viewBox="0 0 340 130" preserveAspectRatio="none">
+          <path d="M0,110 L40,96 L80,102 L120,80 L160,70 L200,62 L240,50 L280,38 L340,24" fill="none" stroke="#ffb648" stroke-width="2" stroke-linejoin="round"/>
+          <circle cx="340" cy="24" r="4" fill="#ffb648"/>
+        </svg>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head"><span class="eyebrow">open positions</span><span class="val num">2 / 5</span></div>
+      <div class="position">
+        <div class="ptop"><span class="side long">▲ LONG</span><span class="sym">BTC</span><span class="lev num">5×</span><span class="size num">$2,150</span></div>
+        <div class="pnl num good">+$184.20 <span style="color:var(--muted);font-size:11px">unrealised</span></div>
+      </div>
+      <div class="position short">
+        <div class="ptop"><span class="side short">▼ SHORT</span><span class="sym">ETH</span><span class="lev num">3×</span><span class="size num">$860</span></div>
+        <div class="pnl num" style="color:var(--red)">-$42.11 <span style="color:var(--muted);font-size:11px">unrealised</span></div>
+      </div>
+    </section>
+
+    <section class="card risk brackets corner">
+      <div class="meter">
+        <div class="mhead"><span>MARGIN USED</span><span class="num">4.2%</span></div>
+        <div class="track"><div class="fill" style="width:4.2%"></div></div>
+      </div>
+      <div class="meter">
+        <div class="mhead"><span>POSITION SLOTS</span><span class="num">2 / 5</span></div>
+        <div class="track"><div class="fill" style="width:40%"></div></div>
+      </div>
+      <div class="meter">
+        <div class="mhead"><span>MODEL SPEND</span><span class="num">$0.042 / $5.00</span></div>
+        <div class="track"><div class="fill" style="width:0.8%"></div></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="note">SCI-FI HUD — crisp terminal, corner brackets, reticle, scanlines.</div>
+</div>
+</body>
+</html>
