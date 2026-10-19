@@ -3,8 +3,8 @@
 //! JSON. `evidence_report` (sizing) combines the numbers; this module only
 //! defines the shifts.
 
-use crate::agent::tools::ToolName;
-use crate::agent::workers::WorkerSpec;
+use crate::agent::tools::{ToolCtx, ToolName};
+use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
@@ -85,4 +85,56 @@ pub fn coin_channels() -> Vec<Channel> {
         Channel::Positioning,
         Channel::Flow,
     ]
+}
+
+/// Run the shifts concurrently, capped at `max_workers`. Zero specs is an empty
+/// result; a `missing` memo is returned like any other. `tokio::join!` keeps the
+/// borrowed `service`/`ctx` alive without a `'static` spawn.
+pub async fn collect(
+    service: &dyn WorkerService,
+    specs: &[WorkerSpec],
+    max_workers: usize,
+    ctx: &ToolCtx<'_>,
+) -> Vec<WorkerMemo> {
+    let n = specs.len().min(max_workers).min(4);
+    match n {
+        0 => Vec::new(),
+        1 => vec![service.spawn(specs[0].clone(), ctx).await],
+        2 => {
+            let (first, second) = tokio::join!(
+                service.spawn(specs[0].clone(), ctx),
+                service.spawn(specs[1].clone(), ctx),
+            );
+            vec![first, second]
+        }
+        3 => {
+            let (first, second, third) = tokio::join!(
+                service.spawn(specs[0].clone(), ctx),
+                service.spawn(specs[1].clone(), ctx),
+                service.spawn(specs[2].clone(), ctx),
+            );
+            vec![first, second, third]
+        }
+        _ => {
+            let (first, second, third, fourth) = tokio::join!(
+                service.spawn(specs[0].clone(), ctx),
+                service.spawn(specs[1].clone(), ctx),
+                service.spawn(specs[2].clone(), ctx),
+                service.spawn(specs[3].clone(), ctx),
+            );
+            vec![first, second, third, fourth]
+        }
+    }
+}
+
+/// Render collected memos for the Queen's system prompt.
+pub fn memo_block(memos: &[WorkerMemo]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    for memo in memos {
+        let status = if memo.missing { " [missing]" } else { "" };
+        let _ = writeln!(out, "- {}{}: {}", memo.name, status, memo.findings);
+    }
+    out
 }

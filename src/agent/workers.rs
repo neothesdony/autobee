@@ -130,7 +130,8 @@ impl ChatTransport for SharedChat {
 
 const WORKER_SYSTEM: &str = r#"You are a worker bee. Answer the Queen's one question from the
 data you can fetch. You are read-only: you cannot order, write the journal, or spawn.
-Return {"actions":[],"rationale":"<findings with the numbers you used>"}."#;
+Return {"actions":[],"rationale":"<findings with the numbers you used>","metrics":{...}}.
+Put every numeric verdict the question asks for in "metrics"; never omit one."#;
 
 /// A real worker: bounded pool, deadline, restricted tool set, memo output.
 pub struct BrainWorkerService {
@@ -198,7 +199,11 @@ impl WorkerService for BrainWorkerService {
                     .map_or(0.5, |outcome| outcome.p),
                 None => 0.5,
             };
-            let numbers = collect_numbers(&session);
+            let numbers = {
+                let mut numbers = collect_numbers(&session);
+                numbers.extend(collect_metrics(&session));
+                numbers
+            };
             let tokens = spend
                 .as_ref()
                 .map_or(0, |s| s.tokens().saturating_sub(tokens_before));
@@ -239,6 +244,33 @@ fn spend_delta(after: Decimal, before: Decimal) -> Decimal {
 
 /// Scalar numbers the worker's tools returned, for the memo's `numbers`.
 /// Accepts numeric strings because the `indicators` tool emits `"123.4"`.
+/// Scalar values from the worker's final `metrics` object. The channel
+/// contract lives there; tool-output scalars are handled by `collect_numbers`.
+fn collect_metrics(session: &Session) -> HashMap<String, f64> {
+    let Some(content) = session
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant")
+        .and_then(|m| m.content.as_deref())
+    else {
+        return HashMap::new();
+    };
+    let Some(json) = crate::agent::brain::extract_json(content) else {
+        return HashMap::new();
+    };
+    let Ok(Value::Object(mut object)) = serde_json::from_str::<Value>(json) else {
+        return HashMap::new();
+    };
+    let Some(Value::Object(metrics)) = object.remove("metrics") else {
+        return HashMap::new();
+    };
+    metrics
+        .into_iter()
+        .filter_map(|(key, value)| value.as_f64().map(|n| (key, n)))
+        .collect()
+}
+
 fn collect_numbers(session: &Session) -> HashMap<String, f64> {
     let mut numbers = HashMap::new();
     for message in &session.messages {
@@ -286,6 +318,26 @@ pub fn record_memo(ctx: &ToolCtx<'_>, spec: &WorkerSpec, memo: &WorkerMemo) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collect_metrics_reads_final_json_metrics() {
+        let session = Session {
+            messages: vec![ChatMessage {
+                role: "assistant".into(),
+                content: Some(
+                    r#"{"actions":[],"rationale":"x","metrics":{"trend":1,"funding_sign":-1}}"#
+                        .into(),
+                ),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let metrics = collect_metrics(&session);
+
+        assert!((metrics["trend"] - 1.0).abs() < 1e-9);
+        assert!((metrics["funding_sign"] + 1.0).abs() < 1e-9);
+    }
 
     #[test]
     fn collect_numbers_reads_scalar_tool_outputs() {

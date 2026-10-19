@@ -361,6 +361,12 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             let Some(content) = response.content else {
                 return QueenDecision::hold("parse failure");
             };
+            session.messages.push(ChatMessage {
+                role: "assistant".into(),
+                content: Some(content.clone()),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
             return parse_decision(&content);
         }
         QueenDecision::hold("step limit")
@@ -379,7 +385,7 @@ fn parse_decision(content: &str) -> QueenDecision {
 
 /// Models often narrate before the JSON. Prefer the last fenced `json` block,
 /// then fall back to the first balanced object in the text.
-fn extract_json(text: &str) -> Option<&str> {
+pub(crate) fn extract_json(text: &str) -> Option<&str> {
     if let Some(start) = text.rfind("```json") {
         let rest = &text[start + "```json".len()..];
         if let Some(end) = rest.find("```") {

@@ -13,7 +13,7 @@ use crate::agent::spend::SpendTracker;
 use crate::agent::tools::{ToolCtx, ToolName};
 use crate::agent::types::QueenDecision;
 use crate::agent::validate::VenueView;
-use crate::agent::workers::{BrainWorkerService, SharedChat, WorkerPool};
+use crate::agent::workers::{BrainWorkerService, SharedChat, WorkerMemo, WorkerPool};
 use crate::archive::Archive;
 use crate::config::Config;
 use crate::exchange::types::{Executor, Instrument, MarketApi};
@@ -93,6 +93,20 @@ impl DecisionMaker for BrainMaker {
         let system = format!(
             "{SYSTEM}\n\nMEMORY:\n{pack}\n\nCANDIDATE PLAYBOOK (follow this instead of the active one):\n{playbook}"
         );
+        self.run_with_system(ctx, system).await
+    }
+
+    async fn decide_with(&self, ctx: &ToolCtx<'_>, memos: &[WorkerMemo]) -> QueenDecision {
+        let pack = self
+            .memory
+            .context_pack(None, self.context_tokens)
+            .unwrap_or_default();
+        let block = crate::agent::channels::memo_block(memos);
+        let system = if pack.is_empty() && block.is_empty() {
+            SYSTEM.to_string()
+        } else {
+            format!("{SYSTEM}\n\nMEMORY:\n{pack}\n\nMEMOS:\n{block}")
+        };
         self.run_with_system(ctx, system).await
     }
 
@@ -367,7 +381,7 @@ mod tests {
     use crate::agent::memory::Memory;
     use crate::agent::spend::SpendTracker;
     use crate::agent::tools::ToolCtx;
-    use crate::agent::workers::SharedChat;
+    use crate::agent::workers::{SharedChat, WorkerMemo};
     use crate::exchange::types::Instrument;
     use crate::ledger::Ledger;
     use rust_decimal::Decimal;
@@ -505,6 +519,45 @@ mod tests {
         assert!(decision.actions.is_empty());
         let systems = transport.systems.lock().unwrap();
         assert!(systems.iter().any(|s| s.contains("CANDIDATE BODY")));
+    }
+
+    #[tokio::test]
+    async fn decide_with_injects_memos() {
+        let transport = Arc::new(CaptureTransport {
+            systems: std::sync::Mutex::new(Vec::new()),
+        });
+        let maker = maker(transport.clone());
+        let memory = maker.memory.clone();
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let ctx = ToolCtx {
+            memory: &memory,
+            market: None,
+            executor: None,
+            ledger: &ledger,
+            marks: &marks,
+            worker: false,
+            workers: None,
+            news: None,
+            archive: None,
+            spawned: None,
+            max_workers: 0,
+            universe_max: 0,
+            bus: None,
+            judge: None,
+        };
+        let memos = vec![WorkerMemo {
+            name: "price-structure".into(),
+            findings: "trend=1 ema20=82000".into(),
+            ..Default::default()
+        }];
+
+        let decision = maker.decide_with(&ctx, &memos).await;
+
+        assert!(decision.actions.is_empty());
+        let systems = transport.systems.lock().unwrap();
+        assert!(systems.iter().any(|s| s.contains("MEMOS:")));
+        assert!(systems.iter().any(|s| s.contains("price-structure")));
     }
 
     #[test]

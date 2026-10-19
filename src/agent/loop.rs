@@ -9,6 +9,7 @@ use rust_decimal::prelude::ToPrimitive;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::channels;
 use crate::agent::evolution;
 use crate::agent::guard::Guard;
 use crate::agent::memory::{Memory, Playbook, Thesis};
@@ -19,7 +20,7 @@ use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
 use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent};
 use crate::agent::validate::{MarginView, VenueView, check_decision, physical_validate};
-use crate::agent::workers::WorkerService;
+use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use crate::archive::Archive;
 use crate::events::EventBus;
 use crate::exchange::types::{Executor, MarketApi, OrderReq, Side};
@@ -30,6 +31,12 @@ use crate::snapshot::Snapshot;
 #[async_trait]
 pub trait DecisionMaker: Send + Sync {
     async fn decide(&self, ctx: &ToolCtx<'_>) -> QueenDecision;
+
+    /// Decide with this cycle's worker memos. The default ignores them so
+    /// non-LLM makers stay inert.
+    async fn decide_with(&self, ctx: &ToolCtx<'_>, _memos: &[WorkerMemo]) -> QueenDecision {
+        self.decide(ctx).await
+    }
 
     /// Decide with `playbook` standing in for the active one. The default
     /// ignores the override so non-LLM makers stay inert.
@@ -315,13 +322,15 @@ impl QueenLoop {
         }
 
         let spawned = AtomicUsize::new(0);
-        let mut decision = {
-            let ledger = self.ledger.read().await;
+        // Distributed sensing: one worker per channel before the Queen thinks.
+        // The ledger is cloned so no lock is held across the worker awaits.
+        let ledger_snapshot = self.ledger.read().await.clone();
+        let memos = if let Some(workers) = &self.workers {
             let ctx = ToolCtx {
                 memory: &self.memory,
                 market: self.market.as_deref(),
                 executor: Some(&*self.exec),
-                ledger: &ledger,
+                ledger: &ledger_snapshot,
                 marks: &marks,
                 worker: false,
                 workers: self.workers.as_deref(),
@@ -333,7 +342,29 @@ impl QueenLoop {
                 bus: Some(&self.bus),
                 judge: self.judge.as_deref(),
             };
-            self.maker.decide(&ctx).await
+            let specs = fanout_specs(&ledger_snapshot, &self.cfg.watchlist);
+            channels::collect(workers.as_ref(), &specs, self.cfg.workers_per_decision, &ctx).await
+        } else {
+            Vec::new()
+        };
+        let mut decision = {
+            let ctx = ToolCtx {
+                memory: &self.memory,
+                market: self.market.as_deref(),
+                executor: Some(&*self.exec),
+                ledger: &ledger_snapshot,
+                marks: &marks,
+                worker: false,
+                workers: self.workers.as_deref(),
+                news: self.news.as_deref(),
+                archive: self.archive.as_deref(),
+                spawned: Some(&spawned),
+                max_workers: self.cfg.workers_per_decision,
+                universe_max: self.cfg.universe_max,
+                bus: Some(&self.bus),
+                judge: self.judge.as_deref(),
+            };
+            self.maker.decide_with(&ctx, &memos).await
         };
 
         // Re-derive each edge from the thesis with Jev, so the deep model does
@@ -1169,6 +1200,27 @@ impl VenueView for LedgerVenue<'_> {
     fn position_size(&self, symbol: &str) -> Decimal {
         self.positions.get(symbol).copied().unwrap_or(Decimal::ZERO)
     }
+}
+
+/// The coin to sense this cycle: the largest open position, else the first
+/// watchlist symbol. Sensing one coin per cycle keeps the default four-worker
+/// cap meaningful; a coin with no memos is uncovered, not neutral.
+fn fanout_specs(ledger: &Ledger, watchlist: &[String]) -> Vec<WorkerSpec> {
+    let coin = ledger
+        .positions
+        .values()
+        .max_by_key(|pos| pos.qty.abs() * pos.entry)
+        .map(|pos| pos.symbol.clone())
+        .or_else(|| watchlist.first().cloned());
+
+    let mut specs = Vec::new();
+    if let Some(coin) = coin {
+        for channel in channels::coin_channels() {
+            specs.push(channels::spec_for(channel, &coin));
+        }
+    }
+    specs.push(channels::spec_for(channels::Channel::SelfReview, ""));
+    specs
 }
 
 fn to_order(intent: &QueenIntent) -> OrderReq {
