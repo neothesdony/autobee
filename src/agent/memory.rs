@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::metrics::ClosedTrade;
 use crate::agent::types::EdgeClass;
+use crate::agent::workers::WorkerMemo;
 use crate::ledger::Ledger;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -470,6 +472,31 @@ impl Memory {
         rows.collect()
     }
 
+    /// Recent worker memos, newest first. `numbers` is live-only, so it is
+    /// empty here; the findings text is what carries across cycles.
+    pub fn recent_memos(&self, n: usize) -> rusqlite::Result<Vec<WorkerMemo>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT w.name, m.findings, m.confidence, w.outcome
+             FROM queen_worker_memos m
+             JOIN queen_workers w ON w.id = m.worker_id
+             ORDER BY m.id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
+            let outcome: String = row.get(3)?;
+            Ok(WorkerMemo {
+                name: row.get(0)?,
+                findings: row.get(1)?,
+                numbers: HashMap::new(),
+                confidence: row.get(2)?,
+                missing: outcome == "missing",
+                tokens: 0,
+                cost: Decimal::ZERO,
+            })
+        })?;
+        rows.collect()
+    }
+
     /// Stable, ordered rows used by replay/parity checks.
     /// One tool call: `uses` always, `hits` on success.
     pub fn bump_tool(&self, tool: &str, hit: bool) -> rusqlite::Result<()> {
@@ -629,8 +656,16 @@ impl Memory {
             out.push('\n');
         }
 
-        let (count, brier) = self.calibration_summary()?;
-        out.push_str(&format!(
+        let memos = self.recent_memos(4)?;
+        if !memos.is_empty() {
+            out.push_str("RECENT WORKER MEMOS:\n");
+            for memo in memos {
+                out.push_str(&format!("- {}: {}\n", memo.name, memo.findings));
+            }
+            out.push('\n');
+        }
+
+        let (count, brier) = self.calibration_summary()?;        out.push_str(&format!(
             "CALIBRATION: {count} samples, mean brier {brier:.3}\n"
         ));
 

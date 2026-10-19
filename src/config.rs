@@ -165,7 +165,7 @@ impl Config {
             agent_perception_confidence: parse_or("AGENT_PERCEPTION_CONFIDENCE", 0.8)?,
             agent_workers_max: parse_or("AGENT_WORKERS_MAX", 4)?,
             agent_workers_per_decision: parse_or("AGENT_WORKERS_PER_DECISION", 4)?,
-            agent_worker_tokens: parse_or("AGENT_WORKER_TOKENS", 2000)?,
+            agent_worker_tokens: parse_or("AGENT_WORKER_TOKENS", 6000)?,
             agent_worker_deadline_ms: parse_or("AGENT_WORKER_DEADLINE_MS", 20_000)?,
             agent_self_edit: parse_or("AGENT_SELF_EDIT", true)?,
             agent_evolve_trades: parse_or("AGENT_EVOLVE_TRADES", 50)?,
