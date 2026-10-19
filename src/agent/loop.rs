@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::evolution;
-use crate::agent::memory::{Memory, Thesis};
+use crate::agent::memory::{Memory, Playbook, Thesis};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, Perception, perceive};
 use crate::agent::spend::SpendTracker;
@@ -109,6 +109,7 @@ pub struct QueenLoop {
     pub peak_equity: std::sync::Mutex<Decimal>,
     pub funding: Arc<RwLock<HashMap<String, Decimal>>>,
     pub spend: Option<Arc<SpendTracker>>,
+    pub shadow: tokio::sync::Mutex<Option<evolution::ShadowWindow>>,
     pub started_at: i64,
     pub last_review_at: AtomicI64,
     pub market_updated_at: AtomicI64,
@@ -147,6 +148,7 @@ impl QueenLoop {
             peak_equity: std::sync::Mutex::new(Decimal::ZERO),
             funding: Arc::new(RwLock::new(HashMap::new())),
             spend: None,
+            shadow: tokio::sync::Mutex::new(None),
             started_at: now,
             last_review_at: AtomicI64::new(now),
             market_updated_at: AtomicI64::new(0),
@@ -301,6 +303,8 @@ impl QueenLoop {
                 &serde_json::to_value(&decision).unwrap_or_default(),
             );
         }
+
+        self.maybe_evolve(&marks, &decision).await;
 
         if decision.actions.is_empty() {
             let _ = self
@@ -550,6 +554,162 @@ impl QueenLoop {
         self.archive_equity().await;
         self.archive_metrics().await;
         decision
+    }
+
+    async fn propose_playbook(&self, marks: &HashMap<String, Decimal>) -> Option<String> {
+        let ledger = self.ledger.read().await;
+        let spawned = AtomicUsize::new(0);
+        let ctx = ToolCtx {
+            memory: &self.memory,
+            market: self.market.as_deref(),
+            executor: Some(&*self.exec),
+            ledger: &ledger,
+            marks,
+            worker: false,
+            workers: self.workers.as_deref(),
+            news: self.news.as_deref(),
+            archive: self.archive.as_deref(),
+            spawned: Some(&spawned),
+            max_workers: self.cfg.workers_per_decision,
+            universe_max: self.cfg.universe_max,
+            bus: Some(&self.bus),
+            judge: self.judge.as_deref(),
+        };
+        self.maker.propose_playbook(&ctx).await
+    }
+
+    async fn decide_under(
+        &self,
+        marks: &HashMap<String, Decimal>,
+        playbook: &str,
+    ) -> QueenDecision {
+        let ledger = self.ledger.read().await;
+        let spawned = AtomicUsize::new(0);
+        let ctx = ToolCtx {
+            memory: &self.memory,
+            market: self.market.as_deref(),
+            executor: Some(&*self.exec),
+            ledger: &ledger,
+            marks,
+            worker: false,
+            workers: self.workers.as_deref(),
+            news: self.news.as_deref(),
+            archive: self.archive.as_deref(),
+            spawned: Some(&spawned),
+            max_workers: self.cfg.workers_per_decision,
+            universe_max: self.cfg.universe_max,
+            bus: Some(&self.bus),
+            judge: self.judge.as_deref(),
+        };
+        self.maker.decide_under(&ctx, playbook).await
+    }
+
+    /// Propose → forward A/B shadow → promote → activate. Inline execution is
+    /// deliberate: a restart abandons the window, which is safer than promoting
+    /// on half a sample.
+    async fn maybe_evolve(&self, marks: &HashMap<String, Decimal>, live: &QueenDecision) {
+        let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
+        let idle = self.shadow.lock().await.is_none();
+
+        if idle
+            && evolution::cadence_due(closed, self.cfg.evolve_trades)
+            && self.last_evolved.load(Ordering::Relaxed) != closed
+        {
+            self.last_evolved.store(closed, Ordering::Relaxed);
+            let Some(body) = self.propose_playbook(marks).await else {
+                return;
+            };
+            if body.trim().is_empty() {
+                return;
+            }
+            let Ok(version) = evolution::propose_playbook_edit(
+                &self.memory,
+                &body,
+                "queen proposal at cadence",
+                &[],
+            ) else {
+                return;
+            };
+            *self.shadow.lock().await = Some(evolution::ShadowWindow::new(
+                version,
+                body,
+                self.cfg.shadow_trades,
+            ));
+            self.bus.publish(
+                "playbook_change",
+                serde_json::json!({ "status": "shadow_started", "version": version }),
+            );
+        }
+
+        let body = {
+            let window = self.shadow.lock().await;
+            window
+                .as_ref()
+                .filter(|w| !w.is_full())
+                .map(|w| w.body.clone())
+        };
+        let Some(body) = body else {
+            return;
+        };
+        let candidate = self.decide_under(marks, &body).await;
+
+        let mut guard = self.shadow.lock().await;
+        let Some(window) = guard.as_mut() else {
+            return;
+        };
+        window.record(live, &candidate, marks);
+        if !window.is_full() {
+            return;
+        }
+
+        let (live_result, candidate_result) = window.evaluate(self.cfg.start_cash);
+        let version = window.version;
+        let body = window.body.clone();
+        let current = self.memory.current_playbook().map_or(0, |p| p.version);
+        // A candidate that never traded cannot beat the live book.
+        let should_promote = candidate_result.trades > 0
+            && evolution::promote(
+                u32::try_from(version).unwrap_or(0),
+                u32::try_from(current).unwrap_or(0),
+                &evolution::build_promo_metrics(&live_result, &candidate_result),
+            ) == evolution::PromoteDecision::Promote;
+
+        if should_promote {
+            let _ = self.memory.save_playbook_version(&Playbook {
+                version,
+                body,
+                reason: "promoted by shadow A/B".into(),
+                created: 0,
+                active: true,
+            });
+        }
+        *guard = None;
+        drop(guard);
+
+        let status = if should_promote {
+            "promoted"
+        } else {
+            "discarded"
+        };
+        let _ = self.memory.append_journal(
+            "playbook_change",
+            None,
+            &format!(
+                "{status} v{version}: live pnl {} vs candidate {}",
+                live_result.pnl, candidate_result.pnl
+            ),
+            "",
+            None,
+        );
+        self.bus.publish(
+            "playbook_change",
+            serde_json::json!({
+                "status": status,
+                "version": version,
+                "live_pnl": live_result.pnl.to_string(),
+                "candidate_pnl": candidate_result.pnl.to_string(),
+            }),
+        );
     }
 
     async fn archive_metrics(&self) {
