@@ -123,6 +123,12 @@ impl QueenLoop {
         cfg: LoopConfig,
     ) -> Self {
         let now = chrono::Utc::now().timestamp();
+        let last_evolved = memory
+            .meta("evolution:last_closed")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
         let snapshot = Snapshot {
             agent_enabled: cfg.agent_enabled,
             started_at: now,
@@ -144,7 +150,7 @@ impl QueenLoop {
             snapshot: Arc::new(RwLock::new(snapshot)),
             cfg,
             maker,
-            last_evolved: AtomicU64::new(0),
+            last_evolved: AtomicU64::new(last_evolved),
             peak_equity: std::sync::Mutex::new(Decimal::ZERO),
             funding: Arc::new(RwLock::new(HashMap::new())),
             spend: None,
@@ -608,6 +614,9 @@ impl QueenLoop {
     /// deliberate: a restart abandons the window, which is safer than promoting
     /// on half a sample.
     async fn maybe_evolve(&self, marks: &HashMap<String, Decimal>, live: &QueenDecision) {
+        if !self.cfg.self_edit {
+            return;
+        }
         let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
         let idle = self.shadow.lock().await.is_none();
 
@@ -615,7 +624,6 @@ impl QueenLoop {
             && evolution::cadence_due(closed, self.cfg.evolve_trades)
             && self.last_evolved.load(Ordering::Relaxed) != closed
         {
-            self.last_evolved.store(closed, Ordering::Relaxed);
             let Some(body) = self.propose_playbook(marks).await else {
                 return;
             };
@@ -630,6 +638,10 @@ impl QueenLoop {
             ) else {
                 return;
             };
+            self.last_evolved.store(closed, Ordering::Relaxed);
+            let _ = self
+                .memory
+                .set_meta("evolution:last_closed", &closed.to_string());
             *self.shadow.lock().await = Some(evolution::ShadowWindow::new(
                 version,
                 body,

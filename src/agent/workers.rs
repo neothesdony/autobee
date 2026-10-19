@@ -204,7 +204,7 @@ impl WorkerService for BrainWorkerService {
                 .map_or(0, |s| s.tokens().saturating_sub(tokens_before));
             let cost = spend
                 .as_ref()
-                .map_or(Decimal::ZERO, |s| s.spent() - spent_before);
+                .map_or(Decimal::ZERO, |s| spend_delta(s.spent(), spent_before));
 
             WorkerMemo {
                 name: run_spec.name.clone(),
@@ -227,6 +227,14 @@ impl WorkerService for BrainWorkerService {
             },
         }
     }
+}
+
+/// Spend delta that survives the tracker's UTC-midnight roll.
+fn spend_delta(after: Decimal, before: Decimal) -> Decimal {
+    after
+        .checked_sub(before)
+        .unwrap_or(Decimal::ZERO)
+        .max(Decimal::ZERO)
 }
 
 /// Scalar numbers the worker's tools returned, for the memo's `numbers`.
@@ -304,5 +312,17 @@ mod tests {
         assert!((numbers["rsi14"] - 45.0).abs() < 1e-9);
         assert!(!numbers.contains_key("ok"));
         assert!(!numbers.contains_key("nested"));
+    }
+
+    #[test]
+    fn spend_delta_never_goes_negative() {
+        assert_eq!(
+            spend_delta(Decimal::from(5), Decimal::from(10)),
+            Decimal::ZERO
+        );
+        assert_eq!(
+            spend_delta(Decimal::new(15, 2), Decimal::new(5, 2)),
+            Decimal::new(10, 2)
+        );
     }
 }

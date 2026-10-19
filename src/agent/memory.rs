@@ -146,6 +146,23 @@ impl Memory {
     /// Save the paper account under a mode-scoped key. Live mode is
     /// deliberately not restored from this snapshot: it must reconcile with
     /// the venue first.
+    pub fn set_meta(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn meta(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare("SELECT value FROM meta WHERE key = ?1")?;
+        let mut rows = stmt.query_map(params![key], |row| row.get(0))?;
+        rows.next().transpose()
+    }
+
     pub fn save_ledger(
         &self,
         mode: &str,
