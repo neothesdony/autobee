@@ -100,7 +100,9 @@ pub async fn collect(
         return Vec::new();
     }
     let mut memos = Vec::with_capacity(specs.len());
-    for chunk in specs.chunks(max_workers) {
+    // `join_chunk` handles up to four futures, so chunk at four even when the
+    // configured concurrency is higher.
+    for chunk in specs.chunks(max_workers.min(4)) {
         memos.extend(join_chunk(service, chunk, ctx).await);
     }
     memos
