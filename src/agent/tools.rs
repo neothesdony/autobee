@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
 use crate::agent::memory::Memory;
+use crate::agent::perception::Judge;
 use crate::agent::workers::{WorkerService, WorkerSpec, record_memo};
 use crate::archive::Archive;
 use crate::events::EventBus;
@@ -260,6 +261,7 @@ pub struct ToolCtx<'a> {
     pub spawned: Option<&'a AtomicUsize>,
     pub max_workers: usize,
     pub bus: Option<&'a EventBus>,
+    pub judge: Option<&'a dyn Judge>,
 }
 
 impl ToolCtx<'_> {
@@ -279,6 +281,7 @@ impl ToolCtx<'_> {
             spawned: self.spawned,
             max_workers: self.max_workers,
             bus: self.bus,
+            judge: self.judge,
         }
     }
 }
@@ -445,11 +448,24 @@ async fn call_inner(
                     .map(|h| h.title.as_str())
                     .collect::<Vec<_>>()
                     .join(" ");
-                let sentiment = crate::market::rss_news::score_headlines(&text);
+                let (sentiment, source) = match ctx.judge {
+                    Some(judge) => match judge
+                        .noul(
+                            &text,
+                            "Is the overall sentiment of these crypto headlines bullish?",
+                        )
+                        .await
+                    {
+                        Ok(outcome) => (outcome.p, "jev"),
+                        Err(_) => (crate::market::rss_news::score_headlines(&text), "keyword"),
+                    },
+                    None => (crate::market::rss_news::score_headlines(&text), "keyword"),
+                };
                 json!({
                     "topic": "macro",
                     "items": &items,
                     "sentiment": sentiment,
+                    "source": source,
                 })
             } else {
                 let reading = news.reading(std::slice::from_ref(&topic)).await;

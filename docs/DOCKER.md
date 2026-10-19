@@ -64,7 +64,7 @@ Two independent choices.
 
 Set `AGENT_DEEP_API_KEY` for hosted providers. `AGENT_DEEP_TIMEOUT_MS` defaults
 to 45000 because the tool loop makes several reasoning calls per cycle. The daily cap (`AGENT_DAILY_USD_CAP`) trips only when
-`AGENT_USD_PER_MTOK` is set; `0` means price unknown and leaves it inert.
+`AGENT_USD_PER_MTOK_IN` / `AGENT_USD_PER_MTOK_OUT` are set; `0` means price unknown and leaves it inert.
 
 ## Live switch
 

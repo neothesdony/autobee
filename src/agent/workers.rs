@@ -9,6 +9,7 @@ use tokio::sync::Semaphore;
 
 use crate::agent::brain::{Budget, ChatMessage, ChatToolBrain, ChatTransport, Session};
 use crate::agent::memory::WorkerRecord;
+use crate::agent::perception::Judge;
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::{ToolCtx, ToolError, ToolErrorCode, ToolName, ToolOutput, call};
 use serde_json::Value;
@@ -167,6 +168,7 @@ pub struct BrainWorkerService {
     pub max_tokens: u32,
     pub deadline_ms: u64,
     pub spend: Option<Arc<SpendTracker>>,
+    pub judge: Option<Arc<dyn Judge>>,
 }
 
 #[async_trait]
@@ -183,6 +185,7 @@ impl WorkerService for BrainWorkerService {
         let chat = self.chat.clone();
         let model = self.model.clone();
         let spend = self.spend.clone();
+        let judge = self.judge.clone();
         let run_spec = spec.clone();
 
         match spawn_worker(&spec, &pool, async move {
@@ -209,11 +212,24 @@ impl WorkerService for BrainWorkerService {
                     &worker_ctx,
                 )
                 .await;
+
+            let confidence = match &judge {
+                Some(judge) => judge
+                    .noul(
+                        &decision.rationale,
+                        "Is this finding well-supported by the data the worker fetched, with concrete numbers?",
+                    )
+                    .await
+                    .map_or(0.5, |outcome| outcome.p),
+                None => 0.5,
+            };
+            let numbers = collect_numbers(&session);
+
             WorkerMemo {
                 name: run_spec.name.clone(),
                 findings: decision.rationale,
-                numbers: HashMap::new(),
-                confidence: 0.5,
+                numbers,
+                confidence,
                 missing: false,
             }
         })
@@ -230,6 +246,34 @@ impl WorkerService for BrainWorkerService {
     }
 }
 
+/// Scalar numbers the worker's tools returned, for the memo's `numbers`.
+/// Accepts numeric strings because the `indicators` tool emits `"123.4"`.
+fn collect_numbers(session: &Session) -> HashMap<String, f64> {
+    let mut numbers = HashMap::new();
+    for message in &session.messages {
+        if message.role != "tool" {
+            continue;
+        }
+        let Some(content) = &message.content else {
+            continue;
+        };
+        let Ok(Value::Object(map)) = serde_json::from_str::<Value>(content) else {
+            continue;
+        };
+        for (key, value) in map {
+            let parsed = match value {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => s.parse::<f64>().ok(),
+                _ => None,
+            };
+            if let Some(n) = parsed {
+                numbers.insert(key, n);
+            }
+        }
+    }
+    numbers
+}
+
 /// Persist the attempt and its memo; the dashboard reads the staff from here.
 pub fn record_memo(ctx: &ToolCtx<'_>, spec: &WorkerSpec, memo: &WorkerMemo) -> Option<i64> {
     let worker = ctx
@@ -244,6 +288,38 @@ pub fn record_memo(ctx: &ToolCtx<'_>, spec: &WorkerSpec, memo: &WorkerMemo) -> O
         })
         .ok()?;
     ctx.memory
-        .put_memo(worker, &memo.findings, "", memo.confidence)
+        .put_memo(worker, &memo.findings, &memo.findings, memo.confidence)
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_numbers_reads_scalar_tool_outputs() {
+        let session = Session {
+            messages: vec![
+                ChatMessage {
+                    role: "tool".into(),
+                    content: Some(
+                        r#"{"sma20":"123.4","rsi14":45,"ok":true,"nested":{"x":1}}"#.into(),
+                    ),
+                    ..Default::default()
+                },
+                ChatMessage {
+                    role: "user".into(),
+                    content: Some("ignore me".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let numbers = collect_numbers(&session);
+        assert!((numbers["sma20"] - 123.4).abs() < 1e-9);
+        assert!((numbers["rsi14"] - 45.0).abs() < 1e-9);
+        assert!(!numbers.contains_key("ok"));
+        assert!(!numbers.contains_key("nested"));
+    }
 }

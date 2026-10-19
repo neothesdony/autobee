@@ -12,11 +12,11 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::evolution;
 use crate::agent::memory::Memory;
 use crate::agent::metrics;
-use crate::agent::perception::{JudgeTransport, perceive};
+use crate::agent::perception::{Judge, Perception, perceive};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
-use crate::agent::types::{Action, QueenDecision, QueenIntent};
+use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent};
 use crate::agent::validate::{MarginView, VenueView, check_decision, physical_validate};
 use crate::agent::workers::WorkerService;
 use crate::archive::Archive;
@@ -47,6 +47,8 @@ pub struct LoopConfig {
     pub watchlist: Vec<String>,
     pub mode: String,
     pub start_cash: Decimal,
+    pub perception_gate: f64,
+    pub perception_confidence: f64,
 }
 
 impl Default for LoopConfig {
@@ -66,6 +68,8 @@ impl Default for LoopConfig {
             watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
             mode: "paper".into(),
             start_cash: Decimal::from(10_000),
+            perception_gate: 0.5,
+            perception_confidence: 0.8,
         }
     }
 }
@@ -77,7 +81,7 @@ pub struct QueenLoop {
     pub market: Option<Arc<dyn MarketApi>>,
     pub venue: Option<Arc<dyn VenueView>>,
     pub workers: Option<Arc<dyn WorkerService>>,
-    pub judge: Option<Arc<dyn JudgeTransport>>,
+    pub judge: Option<Arc<dyn Judge>>,
     pub news: Option<Arc<dyn NewsApi>>,
     pub archive: Option<Arc<Archive>>,
     pub exec: Arc<dyn Executor>,
@@ -160,7 +164,7 @@ impl QueenLoop {
     }
 
     #[must_use]
-    pub fn with_judge(mut self, judge: Arc<dyn JudgeTransport>) -> Self {
+    pub fn with_judge(mut self, judge: Arc<dyn Judge>) -> Self {
         self.judge = Some(judge);
         self
     }
@@ -185,13 +189,21 @@ impl QueenLoop {
 
         let marks = self.marks.read().await.clone();
 
-        if let Some(judge) = &self.judge {
-            let snapshot = self.perception_snapshot(&marks).await;
-            let perception = perceive(judge.as_ref(), &snapshot).await;
+        let perception = match &self.judge {
+            Some(judge) => {
+                let snapshot = self.perception_snapshot(&marks).await;
+                perceive(judge.as_ref(), &snapshot, self.cfg.perception_gate).await
+            }
+            None => Perception::default(),
+        };
+        if self.judge.is_some() {
             let _ = self.memory.append_journal(
                 "perception",
                 None,
-                &format!("score={:.2} flags={:?}", perception.score, perception.flags),
+                &format!(
+                    "opportunity={:.2} confidence={:.2} flags={:?}",
+                    perception.opportunity, perception.confidence, perception.flags
+                ),
                 "",
                 None,
             );
@@ -200,7 +212,7 @@ impl QueenLoop {
                     "perception",
                     &serde_json::json!({
                         "ts": chrono::Utc::now().to_rfc3339(),
-                        "score": perception.score,
+                        "opportunity": perception.opportunity,
                         "confidence": perception.confidence,
                         "flags": perception.flags,
                     }),
@@ -208,8 +220,27 @@ impl QueenLoop {
             }
         }
 
+        // Confidence-gated fast path: a confident "no edge" skips the deep
+        // loop. Open positions always reach the deep loop so risk review is
+        // never gated out.
+        let open_positions = !self.ledger.read().await.positions.is_empty();
+        if !open_positions
+            && perception.confidence >= self.cfg.perception_confidence
+            && perception.opportunity < self.cfg.perception_gate
+        {
+            let reason = "perception gate: no edge";
+            let _ = self.memory.append_journal("hold", None, reason, "", None);
+            self.bus
+                .publish("thought", serde_json::json!({ "rationale": reason }));
+            self.refresh_snapshot().await;
+            self.snapshot.write().await.last_thought = Some(reason.into());
+            self.archive_equity().await;
+            self.archive_metrics().await;
+            return QueenDecision::hold(reason);
+        }
+
         let spawned = AtomicUsize::new(0);
-        let decision = {
+        let mut decision = {
             let ledger = self.ledger.read().await;
             let ctx = ToolCtx {
                 memory: &self.memory,
@@ -224,9 +255,16 @@ impl QueenLoop {
                 spawned: Some(&spawned),
                 max_workers: self.cfg.workers_per_decision,
                 bus: Some(&self.bus),
+                judge: self.judge.as_deref(),
             };
             self.maker.decide(&ctx).await
         };
+
+        // Re-derive each edge from the thesis with Jev, so the deep model does
+        // not have to emit a valid enum string (its value is the fallback).
+        if let Some(judge) = &self.judge {
+            classify_edges(&mut decision, judge.as_ref()).await;
+        }
 
         if let Err(reasons) = check_decision(&decision) {
             let text = reasons.join("; ");
@@ -881,5 +919,103 @@ fn to_order(intent: &QueenIntent) -> OrderReq {
         stop_px: intent.stop_px,
         take_profit_px: intent.take_profit_px,
         reduce_only: matches!(intent.action, Action::Close | Action::Trim),
+    }
+}
+
+/// Every declared edge, in the `EdgeClass` wire spelling. Jev picks one.
+const EDGE_CLASS_LABELS: &[&str] = &[
+    "funding",
+    "basis",
+    "microstructure",
+    "trend",
+    "mean-reversion",
+    "news",
+    "other",
+];
+
+/// Re-derive each intent's `edge_class` from its thesis. A judge error or an
+/// unrecognised label leaves the deep model's value untouched.
+async fn classify_edges(decision: &mut QueenDecision, judge: &dyn Judge) {
+    for intent in &mut decision.actions {
+        let Ok(choice) = judge
+            .choice(
+                &intent.thesis,
+                "Which declared edge does this trade express?",
+                EDGE_CLASS_LABELS,
+            )
+            .await
+        else {
+            continue;
+        };
+        if let Some(class) = EdgeClass::parse(&choice.label) {
+            intent.edge_class = class;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::perception::{ChoiceOutcome, FakeJudge};
+    use crate::agent::types::Side;
+
+    fn decision_with(thesis: &str, edge: EdgeClass) -> QueenDecision {
+        QueenDecision {
+            actions: vec![QueenIntent {
+                action: Action::Open,
+                coin: Some("BTCUSDT".into()),
+                side: Some(Side::Long),
+                size_usd: Some(Decimal::from(100)),
+                leverage: Some(1.0),
+                stop_px: None,
+                take_profit_px: None,
+                edge_class: edge,
+                thesis: thesis.into(),
+                invalidation: String::new(),
+                confidence: 0.5,
+                evidence: Vec::new(),
+            }],
+            rationale: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn classify_edges_sets_edge_from_thesis() {
+        let judge = FakeJudge {
+            choice: Some(ChoiceOutcome {
+                label: "trend".into(),
+                confidence: 0.9,
+                probabilities: HashMap::new(),
+            }),
+            ..Default::default()
+        };
+        let mut decision = decision_with("price above SMA20 and rising", EdgeClass::Other);
+        classify_edges(&mut decision, &judge).await;
+        assert_eq!(decision.actions[0].edge_class, EdgeClass::Trend);
+    }
+
+    #[tokio::test]
+    async fn classify_edges_ignores_unknown_label() {
+        let judge = FakeJudge {
+            choice: Some(ChoiceOutcome {
+                label: "vibes".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut decision = decision_with("thesis", EdgeClass::News);
+        classify_edges(&mut decision, &judge).await;
+        assert_eq!(decision.actions[0].edge_class, EdgeClass::News);
+    }
+
+    #[tokio::test]
+    async fn classify_edges_keeps_deep_value_on_error() {
+        let judge = FakeJudge {
+            err: true,
+            ..Default::default()
+        };
+        let mut decision = decision_with("thesis", EdgeClass::Funding);
+        classify_edges(&mut decision, &judge).await;
+        assert_eq!(decision.actions[0].edge_class, EdgeClass::Funding);
     }
 }

@@ -2,19 +2,22 @@ use std::sync::Mutex;
 
 use rust_decimal::Decimal;
 
-/// Daily model spend, reset at UTC midnight. `usd_per_mtok == 0` means "price
-/// unknown", so the cap cannot trip — set it to your provider's rate.
+/// Daily model spend, reset at UTC midnight. Input and output tokens are billed
+/// at separate rates (`usd_per_mtok_in` / `usd_per_mtok_out`); a rate of `0`
+/// means "price unknown" for that side, so the cap cannot trip.
 pub struct SpendTracker {
     cap: Decimal,
-    usd_per_mtok: Decimal,
+    usd_per_mtok_in: Decimal,
+    usd_per_mtok_out: Decimal,
     state: Mutex<(String, Decimal, u64)>,
 }
 
 impl SpendTracker {
-    pub fn new(cap: Decimal, usd_per_mtok: Decimal) -> Self {
+    pub fn new(cap: Decimal, usd_per_mtok_in: Decimal, usd_per_mtok_out: Decimal) -> Self {
         Self {
             cap,
-            usd_per_mtok,
+            usd_per_mtok_in,
+            usd_per_mtok_out,
             state: Mutex::new((today(), Decimal::ZERO, 0)),
         }
     }
@@ -25,10 +28,13 @@ impl SpendTracker {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         roll(&mut state);
-        let tokens = input_tokens.saturating_add(output_tokens);
-        let cost = Decimal::from(tokens) * self.usd_per_mtok / Decimal::from(1_000_000);
+        let cost = (Decimal::from(input_tokens) * self.usd_per_mtok_in
+            + Decimal::from(output_tokens) * self.usd_per_mtok_out)
+            / Decimal::from(1_000_000);
         state.1 += cost;
-        state.2 = state.2.saturating_add(tokens);
+        state.2 = state
+            .2
+            .saturating_add(input_tokens.saturating_add(output_tokens));
         cost
     }
 
@@ -56,10 +62,6 @@ impl SpendTracker {
 
     pub fn cap(&self) -> Decimal {
         self.cap
-    }
-
-    pub fn usd_per_mtok(&self) -> Decimal {
-        self.usd_per_mtok
     }
 }
 

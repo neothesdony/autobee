@@ -29,6 +29,8 @@ pub struct Config {
     pub agent_stop_proximity_atr: f64,
     pub agent_review_min: u64,
     pub agent_context_tokens: usize,
+    pub agent_perception_gate: f64,
+    pub agent_perception_confidence: f64,
     pub agent_workers_max: usize,
     pub agent_workers_per_decision: usize,
     pub agent_worker_tokens: u32,
@@ -61,7 +63,8 @@ pub struct Config {
     pub agent_trace: bool,
     pub sim_fee_bps: Decimal,
     pub agent_watchlist: Vec<String>,
-    pub agent_usd_per_mtok: Decimal,
+    pub agent_usd_per_mtok_in: Decimal,
+    pub agent_usd_per_mtok_out: Decimal,
     pub deep_api_base: String,
     pub deep_api_key: Option<String>,
     pub news_rss_enabled: bool,
@@ -153,6 +156,8 @@ impl Config {
             agent_stop_proximity_atr: parse_or("AGENT_STOP_PROXIMITY_ATR", 0.3)?,
             agent_review_min: parse_or("AGENT_REVIEW_MIN", 60)?,
             agent_context_tokens: parse_or("AGENT_CONTEXT_TOKENS", 4000)?,
+            agent_perception_gate: parse_or("AGENT_PERCEPTION_GATE", 0.5)?,
+            agent_perception_confidence: parse_or("AGENT_PERCEPTION_CONFIDENCE", 0.8)?,
             agent_workers_max: parse_or("AGENT_WORKERS_MAX", 4)?,
             agent_workers_per_decision: parse_or("AGENT_WORKERS_PER_DECISION", 4)?,
             agent_worker_tokens: parse_or("AGENT_WORKER_TOKENS", 2000)?,
@@ -184,7 +189,8 @@ impl Config {
             archive_retention_days: parse_or("ARCHIVE_RETENTION_DAYS", 365)?,
             agent_trace: parse_or("AGENT_TRACE", false)?,
             sim_fee_bps: parse_or("SIM_FEE_BPS", Decimal::from(4))?,
-            agent_usd_per_mtok: parse_or("AGENT_USD_PER_MTOK", Decimal::ZERO)?,
+            agent_usd_per_mtok_in: parse_or("AGENT_USD_PER_MTOK_IN", Decimal::ZERO)?,
+            agent_usd_per_mtok_out: parse_or("AGENT_USD_PER_MTOK_OUT", Decimal::ZERO)?,
             agent_watchlist: get_or("AGENT_WATCHLIST", "BTCUSDT,ETHUSDT")
                 .split(',')
                 .map(str::trim)

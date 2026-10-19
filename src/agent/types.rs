@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::exchange::types::Side;
 
 /// Which declared edge a trade expresses (spec §2.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum EdgeClass {
     Funding,
@@ -13,6 +13,11 @@ pub enum EdgeClass {
     Trend,
     MeanReversion,
     News,
+    /// Catch-all for a missing or unknown edge. Jev re-classifies from the
+    /// thesis; if it cannot, the trade stays "unexplained" rather than being
+    /// rejected at the serde boundary.
+    #[default]
+    #[serde(other)]
     Other,
 }
 
@@ -87,7 +92,8 @@ pub struct QueenIntent {
     pub stop_px: Option<Decimal>,
     #[serde(default)]
     pub take_profit_px: Option<Decimal>,
-    /// Required: a trade with no declared edge holds instead.
+    /// Missing/unknown maps to `Other`; Jev re-classifies from the thesis.
+    #[serde(default)]
     pub edge_class: EdgeClass,
     #[serde(default)]
     pub thesis: String,
@@ -98,4 +104,29 @@ pub struct QueenIntent {
     pub confidence: f64,
     #[serde(default)]
     pub evidence: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_edge_class_defaults_to_other() {
+        let intent: QueenIntent = serde_json::from_str(r#"{"action":"hold"}"#).unwrap();
+        assert_eq!(intent.edge_class, EdgeClass::Other);
+    }
+
+    #[test]
+    fn unknown_edge_class_defaults_to_other() {
+        let intent: QueenIntent =
+            serde_json::from_str(r#"{"action":"hold","edge_class":"momentum"}"#).unwrap();
+        assert_eq!(intent.edge_class, EdgeClass::Other);
+    }
+
+    #[test]
+    fn known_edge_class_round_trips() {
+        let intent: QueenIntent =
+            serde_json::from_str(r#"{"action":"hold","edge_class":"mean-reversion"}"#).unwrap();
+        assert_eq!(intent.edge_class, EdgeClass::MeanReversion);
+    }
 }

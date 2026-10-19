@@ -30,7 +30,7 @@ against the code. Updated after the gap-fix pass.
 - **Paper account survives restarts.** Every successful fill snapshots the ledger to SQLite (`meta` key `ledger:paper`); boot restores cash, margin, positions, and stops when `AUTOBEES_START_CASH` matches. Live mode is not locally restored until venue reconciliation exists.
 - **Evolution**: the cadence marks a proposal due and the `playbook_write` tool stores a candidate; the promotion gate is code-owned and tested, but a full automatic propose→shadow→promote cycle still needs a model-authored body.
 - **Paper starting equity** comes from `AUTOBEES_START_CASH` (default 10000); it is not reconciled from a venue balance.
-- **Daily USD cap** is enforced only when `AGENT_USD_PER_MTOK` is set; `0` means price unknown and leaves the cap inert.
+- **Daily USD cap** is enforced only when `AGENT_USD_PER_MTOK_IN` / `AGENT_USD_PER_MTOK_OUT` are set; `0` means price unknown and leaves that side unpriced (cap inert).
 - **Funding booking and reconciliation** from beebots are not ported yet.
 - **Position-management heuristics** from beebots are not ported; the Queen owns entry/exit.
 - **`AGENT_SHADOW_TRADES`** is displayed and used by the gate, but a real shadow re-decision window is not loop-driven.

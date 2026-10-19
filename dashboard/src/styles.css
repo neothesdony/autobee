@@ -2,17 +2,17 @@
   /* beebots scales the whole UI with the viewport; 1920x1080 is the reference. */
   font-size: clamp(15px, min(calc(100vw / 110), calc(100vh / 62)), 34px);
   color-scheme: dark;
-  --page: #07060b;
-  --card: #121118;
-  --card-2: #191821;
-  --card-3: #201f2a;
-  --line: rgba(255, 255, 255, 0.075);
-  --line-strong: rgba(255, 255, 255, 0.14);
-  --text: #f4f2f8;
-  --text-2: #c9c5d4;
-  --muted: #8c8799;
-  --gold: #e8b64c;
-  --gold-2: #f4d58c;
+  --page: #120b04;
+  --card: #1f1407;
+  --card-2: #2a1c0a;
+  --card-3: #342411;
+  --line: rgba(255, 198, 100, 0.13);
+  --line-strong: rgba(255, 198, 100, 0.34);
+  --text: #fbeed2;
+  --text-2: #e6d3ad;
+  --muted: #b4935f;
+  --gold: #f4b53d;
+  --gold-2: #ffd78a;
   --violet: #9a8cf0;
   --teal: #59c6b2;
   --blue: #6fa8ff;
@@ -77,21 +77,21 @@ input {
   pointer-events: none;
   z-index: 0;
   background:
-    radial-gradient(900px 520px at 6% -8%, rgba(232, 182, 76, 0.1), transparent 62%),
-    radial-gradient(860px 560px at 96% 108%, rgba(154, 140, 240, 0.09), transparent 64%),
-    radial-gradient(620px 420px at 52% 48%, rgba(89, 198, 178, 0.035), transparent 68%);
+    radial-gradient(900px 520px at 6% -8%, rgba(244, 181, 61, 0.15), transparent 62%),
+    radial-gradient(860px 560px at 96% 108%, rgba(255, 190, 92, 0.11), transparent 64%),
+    radial-gradient(620px 420px at 52% 48%, rgba(89, 198, 178, 0.04), transparent 68%);
+  animation: breathe 9s ease-in-out infinite;
 }
 
 .ambient::after {
   content: "";
   position: absolute;
   inset: 0;
-  opacity: 0.035;
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.5) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.5) 1px, transparent 1px);
-  background-size: 44px 44px;
-  mask-image: radial-gradient(ellipse at 50% 40%, #000 20%, transparent 78%);
+  opacity: 0.42;
+  background-image: radial-gradient(circle at 0 0, rgba(255, 190, 92, 0.13) 1.5px, transparent 1.5px);
+  background-size: 42px 36px;
+  mask-image: radial-gradient(ellipse at 50% 40%, #000 22%, transparent 82%);
+  animation: drift 50s linear infinite;
 }
 
 .top,
@@ -175,6 +175,7 @@ input {
   width: 3.375rem;
   height: 3.375rem;
   flex: none;
+  position: relative;
   display: grid;
   place-items: center;
   border-radius: 0.9375rem;
@@ -191,6 +192,15 @@ input {
   color: var(--gold-2);
   font-size: 1.875rem;
   line-height: 1;
+}
+
+.crest::after {
+  content: "";
+  position: absolute;
+  inset: -0.375rem;
+  border-radius: 1.3125rem;
+  border: 1px dashed rgba(244, 181, 61, 0.32);
+  animation: spin 16s linear infinite;
 }
 
 .brand-copy {
@@ -252,7 +262,7 @@ input {
   padding: 0.625rem 0.875rem 0.6875rem;
   border: 1px solid var(--line);
   border-radius: 0.75rem;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 62%), var(--card);
+  background: linear-gradient(180deg, rgba(255, 205, 120, 0.05), transparent 62%), var(--card);
   display: flex;
   flex-direction: column;
   gap: 0.0625rem;
@@ -462,13 +472,13 @@ input {
   border-radius: 0.9375rem;
   padding: 1rem 1.125rem 1.5rem;
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 38%), var(--card);
+    linear-gradient(180deg, rgba(255, 205, 120, 0.05), transparent 38%), var(--card);
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
   gap: 0;
   overflow: hidden;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
   animation: rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
@@ -552,7 +562,7 @@ input {
   right: 14%;
   top: -1px;
   height: 0.0625rem;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 198, 100, 0.5), transparent);
 }
 
 .card.tone-gold {
@@ -815,6 +825,7 @@ input {
   grid-area: orb;
   width: 3.625rem;
   height: 3.625rem;
+  position: relative;
   border-radius: 1rem;
   display: grid;
   place-items: center;
@@ -831,6 +842,19 @@ input {
   color: var(--gold-2);
   font-size: 1.6875rem;
   line-height: 1;
+}
+
+.bee {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1rem;
+  height: 1rem;
+  margin: -0.5rem 0 0 -0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1;
+  pointer-events: none;
+  animation: orbit 5.5s linear infinite;
 }
 
 .queen-id {
@@ -884,11 +908,11 @@ input {
   font-weight: 800;
   letter-spacing: -0.045em;
   line-height: 1.05;
-  background: linear-gradient(180deg, #ffffff 15%, #ead9ab 95%);
+  background: linear-gradient(180deg, #ffffff 15%, #ffd78a 95%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  filter: drop-shadow(0 0 18px rgba(232, 182, 76, 0.08));
+  filter: drop-shadow(0 0 18px rgba(244, 181, 61, 0.16));
 }
 
 .equity-delta {
@@ -1708,6 +1732,37 @@ input {
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes drift {
+  to {
+    background-position: 420px 360px;
+  }
+}
+
+@keyframes orbit {
+  from {
+    transform: rotate(0deg) translateX(2.4rem) rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg) translateX(2.4rem) rotate(-360deg);
+  }
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.78;
   }
 }
 

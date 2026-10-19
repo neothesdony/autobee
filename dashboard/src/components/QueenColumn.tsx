@@ -26,6 +26,7 @@ function QueenCard({ snapshot }: { snapshot: Snapshot | null }) {
     <Card className="queen-card" tone="gold">
       <div className="queen-orb" aria-hidden>
         <span>♛</span>
+        <span className="bee">🐝</span>
       </div>
       <div className="queen-id">
         <span className="eyebrow text-gold">the sovereign</span>

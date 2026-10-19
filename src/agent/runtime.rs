@@ -124,7 +124,8 @@ pub fn init(
 
     let spend = Arc::new(SpendTracker::new(
         cfg.agent_daily_usd_cap,
-        cfg.agent_usd_per_mtok,
+        cfg.agent_usd_per_mtok_in,
+        cfg.agent_usd_per_mtok_out,
     ));
 
     let mut chat = HttpChat::new(
@@ -177,6 +178,42 @@ pub fn init(
         })
     };
 
+    // Built before the worker pool so a worker can score its own memo.
+    let judge: Option<Arc<dyn crate::agent::perception::Judge>> = match cfg.agent_provider.as_str()
+    {
+        "laya" => HttpJudge::new(
+            cfg.laya_base_url.clone(),
+            None,
+            cfg.laya_model.clone(),
+            cfg.laya_timeout_ms,
+        )
+        .ok()
+        .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>),
+        "typesafe" | "jev" | "jev-server" => cfg.typesafe_api_key.as_ref().and_then(|key| {
+            HttpJudge::new(
+                cfg.typesafe_api_base.clone(),
+                Some(key.clone()),
+                cfg.jev_model.clone(),
+                cfg.jev_timeout_ms,
+            )
+            .ok()
+            .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>)
+        }),
+        "other" => cfg.agent_provider_base_url.as_ref().and_then(|base| {
+            HttpJudge::new(
+                base.clone(),
+                cfg.agent_provider_api_key.clone(),
+                cfg.agent_provider_model
+                    .clone()
+                    .unwrap_or_else(|| "default".into()),
+                cfg.agent_provider_timeout_ms,
+            )
+            .ok()
+            .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>)
+        }),
+        _ => None,
+    };
+
     let workers = Arc::new(BrainWorkerService {
         pool: Arc::new(WorkerPool::new(cfg.agent_workers_max)),
         chat,
@@ -184,6 +221,7 @@ pub fn init(
         max_tokens: cfg.agent_worker_tokens,
         deadline_ms: cfg.agent_worker_deadline_ms,
         spend: Some(spend.clone()),
+        judge: judge.clone(),
     });
 
     let mut queen = QueenLoop::new(
@@ -205,6 +243,8 @@ pub fn init(
             watchlist: cfg.agent_watchlist.clone(),
             mode: cfg.mode.clone(),
             start_cash: cfg.start_cash,
+            perception_gate: cfg.agent_perception_gate,
+            perception_confidence: cfg.agent_perception_confidence,
         },
     )
     .with_workers(workers)
@@ -222,35 +262,6 @@ pub fn init(
         queen = queen.with_news(news);
     }
 
-    let judge: Option<Arc<dyn crate::agent::perception::JudgeTransport>> =
-        match cfg.agent_provider.as_str() {
-            "laya" => Some(Arc::new(HttpJudge::new(
-                cfg.laya_base_url.clone(),
-                None,
-                cfg.laya_model.clone(),
-                cfg.laya_timeout_ms,
-            ))
-                as Arc<dyn crate::agent::perception::JudgeTransport>),
-            "typesafe" | "jev" | "jev-server" => cfg.typesafe_api_key.as_ref().map(|key| {
-                Arc::new(HttpJudge::new(
-                    cfg.typesafe_api_base.clone(),
-                    Some(key.clone()),
-                    cfg.jev_model.clone(),
-                    cfg.jev_timeout_ms,
-                )) as Arc<dyn crate::agent::perception::JudgeTransport>
-            }),
-            "other" => cfg.agent_provider_base_url.as_ref().map(|base| {
-                Arc::new(HttpJudge::new(
-                    base.clone(),
-                    cfg.agent_provider_api_key.clone(),
-                    cfg.agent_provider_model
-                        .clone()
-                        .unwrap_or_else(|| "default".into()),
-                    cfg.agent_provider_timeout_ms,
-                )) as Arc<dyn crate::agent::perception::JudgeTransport>
-            }),
-            _ => None,
-        };
     if let Some(judge) = judge {
         queen = queen.with_judge(judge);
     }
