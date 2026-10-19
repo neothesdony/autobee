@@ -20,16 +20,54 @@ export interface RailSpec {
 
 interface StoredLayout {
   rails: number[];
-  cards: Array<number | null>;
+  heights: Record<string, number>;
   order: string[][];
+}
+
+interface LegacyLayout extends Partial<StoredLayout> {
+  cards?: unknown;
 }
 
 function defaultLayout(rails: RailSpec[]): StoredLayout {
   return {
     rails: rails.map(() => 1),
-    cards: rails.map(() => null),
+    heights: {},
     order: rails.map((rail) => rail.cards.slice())
   };
+}
+
+function clampCardHeight(value: number) {
+  return Math.min(MAX_CARD_REM, Math.max(MIN_CARD_REM, value));
+}
+
+function normalizeHeights(
+  raw: unknown,
+  order: string[][],
+  legacy: unknown
+): Record<string, number> {
+  const known = new Set(order.flat());
+  const heights: Record<string, number> = {};
+
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [id, value] of Object.entries(raw)) {
+      if (!known.has(id) || typeof value !== "number" || !Number.isFinite(value)) continue;
+      heights[id] = clampCardHeight(value);
+    }
+    return heights;
+  }
+
+  // Layouts saved before per-card heights stored one height per rail.
+  if (Array.isArray(legacy)) {
+    order.forEach((ids, railIndex) => {
+      const value = legacy[railIndex];
+      if (typeof value !== "number" || !Number.isFinite(value)) return;
+      ids.forEach((id) => {
+        heights[id] = clampCardHeight(value);
+      });
+    });
+  }
+
+  return heights;
 }
 
 function normalizeOrder(raw: unknown, rails: RailSpec[]): string[][] {
@@ -66,7 +104,7 @@ function loadLayout(rails: RailSpec[]): StoredLayout {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<StoredLayout>;
+    const parsed = JSON.parse(raw) as LegacyLayout;
     const count = rails.length;
     const widths =
       Array.isArray(parsed.rails) &&
@@ -74,17 +112,9 @@ function loadLayout(rails: RailSpec[]): StoredLayout {
       parsed.rails.every((n) => typeof n === "number" && Number.isFinite(n) && n > 0)
         ? parsed.rails
         : fallback.rails;
-    const cards =
-      Array.isArray(parsed.cards) &&
-      parsed.cards.length === count &&
-      parsed.cards.every(
-        (n) => n === null || (typeof n === "number" && Number.isFinite(n) && n > 0)
-      )
-        ? parsed.cards.map((n) =>
-            n === null ? null : Math.min(MAX_CARD_REM, Math.max(MIN_CARD_REM, n))
-          )
-        : fallback.cards;
-    return { rails: widths, cards, order: normalizeOrder(parsed.order, rails) };
+    const order = normalizeOrder(parsed.order, rails);
+    const heights = normalizeHeights(parsed.heights, order, parsed.cards);
+    return { rails: widths, heights, order };
   } catch {
     return fallback;
   }
@@ -95,14 +125,14 @@ function rootPx() {
 }
 
 /**
- * Rail widths are stored as relative weights; card heights are rem values.
- * Widths use measured pixels when a drag starts, so the five rails keep their
- * current proportions and always fill the board. Card order is stored per rail.
+ * Rail widths are stored as relative weights; card heights are rem values keyed
+ * by card id. Widths use measured pixels when a drag starts, so the five rails
+ * keep their current proportions and always fill the board. Card order is stored
+ * per rail.
  */
 export function useRailLayout(rails: RailSpec[]) {
   const [layout, setLayout] = useState<StoredLayout>(() => loadLayout(rails));
   const [resizingRail, setResizingRail] = useState<number | null>(null);
-  const [resizingCard, setResizingCard] = useState<number | null>(null);
   const [movingCard, setMovingCard] = useState<string | null>(null);
   const railRefs = useRef<Array<HTMLDivElement | null>>([]);
   const refCallbacks = useRef<Array<(el: HTMLDivElement | null) => void>>([]);
@@ -201,76 +231,69 @@ export function useRailLayout(rails: RailSpec[]) {
     }
   };
 
-  const startCardResize = useCallback(
-    (index: number, event: ReactPointerEvent<HTMLElement>) => {
-      const target = event.target as HTMLElement;
-      if (!target.closest(".card-grip")) return;
-      const card = target.closest(".card") as HTMLElement | null;
-      if (!card) return;
+  const startCardResize = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement;
+    if (!target.closest(".card-grip")) return;
+    const slot = target.closest(".card-slot") as HTMLElement | null;
+    const card = target.closest(".card") as HTMLElement | null;
+    const cardId = slot?.dataset.cardId;
+    if (!card || !cardId) return;
 
-      event.preventDefault();
-      event.stopPropagation();
-      const root = rootPx();
-      const startY = event.clientY;
-      const startHeight = card.getBoundingClientRect().height / root;
-      setResizingCard(index);
-      document.body.classList.add("resizing-y");
+    event.preventDefault();
+    event.stopPropagation();
+    const root = rootPx();
+    const startY = event.clientY;
+    const startHeight = card.getBoundingClientRect().height / root;
+    document.body.classList.add("resizing-y");
 
-      const onMove = (move: PointerEvent) => {
-        const nextHeight = Math.min(
-          MAX_CARD_REM,
-          Math.max(MIN_CARD_REM, startHeight + (move.clientY - startY) / root)
-        );
-        setLayout((prev) => {
-          const cards = prev.cards.slice();
-          cards[index] = Math.round(nextHeight * 100) / 100;
-          return { ...prev, cards };
-        });
-      };
+    const onMove = (move: PointerEvent) => {
+      const nextHeight = clampCardHeight(startHeight + (move.clientY - startY) / root);
+      setLayout((prev) => ({
+        ...prev,
+        heights: { ...prev.heights, [cardId]: Math.round(nextHeight * 100) / 100 }
+      }));
+    };
 
-      const finish = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", finish);
-        window.removeEventListener("pointercancel", finish);
-        document.body.classList.remove("resizing-y");
-        setResizingCard(null);
-      };
+    const finish = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      document.body.classList.remove("resizing-y");
+    };
 
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", finish, { once: true });
-      window.addEventListener("pointercancel", finish, { once: true });
-    },
-    []
-  );
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish, { once: true });
+    window.addEventListener("pointercancel", finish, { once: true });
+  }, []);
 
-  const handleCardResizeKeyDown = (index: number, event: ReactKeyboardEvent<HTMLElement>) => {
+  const handleCardResizeKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     const target = event.target as HTMLElement;
     if (!target.closest(".card-grip")) return;
     if (!["ArrowUp", "ArrowDown", "Home"].includes(event.key)) return;
     event.preventDefault();
 
+    const slot = target.closest(".card-slot") as HTMLElement | null;
+    const card = target.closest(".card") as HTMLElement | null;
+    const cardId = slot?.dataset.cardId;
+    if (!cardId) return;
+
     if (event.key === "Home") {
       setLayout((prev) => {
-        const cards = prev.cards.slice();
-        cards[index] = null;
-        return { ...prev, cards };
+        const heights = { ...prev.heights };
+        delete heights[cardId];
+        return { ...prev, heights };
       });
       return;
     }
 
-    const card = target.closest(".card") as HTMLElement | null;
     const root = rootPx();
     const current =
-      layout.cards[index] ?? (card ? card.getBoundingClientRect().height / root : 16);
-    const nextHeight = Math.min(
-      MAX_CARD_REM,
-      Math.max(MIN_CARD_REM, current + (event.key === "ArrowDown" ? 1 : -1))
-    );
-    setLayout((prev) => {
-      const cards = prev.cards.slice();
-      cards[index] = Math.round(nextHeight * 100) / 100;
-      return { ...prev, cards };
-    });
+      layout.heights[cardId] ?? (card ? card.getBoundingClientRect().height / root : 16);
+    const nextHeight = clampCardHeight(current + (event.key === "ArrowDown" ? 1 : -1));
+    setLayout((prev) => ({
+      ...prev,
+      heights: { ...prev.heights, [cardId]: Math.round(nextHeight * 100) / 100 }
+    }));
   };
 
   const startCardMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
@@ -386,14 +409,12 @@ export function useRailLayout(rails: RailSpec[]) {
   const defaults = rails.map((rail) => rail.cards);
   const reset = useCallback(() => setLayout(defaultLayout(rails)), [rails]);
 
-  const railStyle = (index: number): CSSProperties => {
-    const style: Record<string, string | number> = {
-      "--rail-weight": layout.rails[index]
-    };
-    if (layout.cards[index] !== null) {
-      style["--card-h"] = `${layout.cards[index]}rem`;
-    }
-    return style as CSSProperties;
+  const railStyle = (index: number): CSSProperties =>
+    ({ "--rail-weight": layout.rails[index] }) as CSSProperties;
+
+  const cardStyle = (cardId: string): CSSProperties | undefined => {
+    const height = layout.heights[cardId];
+    return height === undefined ? undefined : ({ "--card-h": `${height}rem` } as CSSProperties);
   };
 
   const orderCustom = layout.order.some((list, railIndex) => {
@@ -403,20 +424,20 @@ export function useRailLayout(rails: RailSpec[]) {
 
   const isCustom =
     layout.rails.some((weight) => weight !== 1) ||
-    layout.cards.some((height) => height !== null) ||
+    Object.keys(layout.heights).length > 0 ||
     orderCustom;
 
   return {
-    cards: layout.cards,
+    cardStyle,
     handleCardMoveKeyDown,
     handleCardResizeKeyDown,
     handleRailKeyDown,
+    heights: layout.heights,
     isCustom,
     movingCard,
     order: layout.order,
     railRef,
     railStyle,
-    resizingCard,
     resizingRail,
     reset,
     startCardMove,

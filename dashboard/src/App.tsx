@@ -58,9 +58,8 @@ export default function App() {
               data-rail-index={index}
               ref={layout.railRef(index)}
               style={layout.railStyle(index)}
-              data-sized={layout.cards[index] !== null ? "true" : undefined}
-              onPointerDown={(event) => layout.startCardResize(index, event)}
-              onKeyDown={(event) => layout.handleCardResizeKeyDown(index, event)}
+              onPointerDown={(event) => layout.startCardResize(event)}
+              onKeyDown={(event) => layout.handleCardResizeKeyDown(event)}
             >
               <div className={`col ${rail.className}`}>
                 {rail.head}
@@ -71,6 +70,8 @@ export default function App() {
                     <div
                       className={`card-slot ${layout.movingCard === cardId ? "dragging" : ""}`}
                       data-card-id={cardId}
+                      data-sized={layout.heights[cardId] !== undefined ? "true" : undefined}
+                      style={layout.cardStyle(cardId)}
                       key={cardId}
                     >
                       <button

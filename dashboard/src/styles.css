@@ -1217,13 +1217,13 @@ input {
 }
 
 @media (min-width: 1501px) {
-  .rail[data-sized="true"] .card {
+  .card-slot[data-sized="true"] .card {
     height: var(--card-h);
     min-height: var(--card-h);
     flex: 0 0 var(--card-h);
   }
 
-  .rail[data-sized="true"] .thought-text {
+  .card-slot[data-sized="true"] .thought-text {
     max-height: none;
     overflow: visible;
     padding-right: 0;
