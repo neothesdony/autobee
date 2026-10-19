@@ -27,6 +27,22 @@ pub fn stop_breached(pos: &Position, mark: Decimal) -> bool {
     }
 }
 
+/// True when the mark has reached the position's take profit. This is opt-in
+/// (`Guard::with_take_profit`); the runtime leaves take profit to the Queen.
+pub fn take_profit_reached(pos: &Position, mark: Decimal) -> bool {
+    let Some(take_profit) = pos.take_profit_px else {
+        return false;
+    };
+    if pos.qty.is_zero() {
+        return false;
+    }
+    if pos.qty.is_sign_positive() {
+        mark >= take_profit
+    } else {
+        mark <= take_profit
+    }
+}
+
 /// The exit side is the opposite of the position's side: `apply_fill` adds on
 /// a same-side fill, so a `Long` close must be sent as a `Short`.
 pub fn exit_side(side: Side) -> Side {
@@ -36,13 +52,14 @@ pub fn exit_side(side: Side) -> Side {
     }
 }
 
-/// A full-position reduce-only close. Sized from `entry`, so it equals the
-/// venue's `position_size` and the reduce-only check can never reject it.
-pub fn close_order(pos: &Position) -> OrderReq {
+/// A full-position reduce-only close at the current mark. Sizing from the
+/// mark makes the simulated fill quantity exactly the position size, so a
+/// paper stop can never flip the book into the opposite side.
+pub fn close_order(pos: &Position, mark: Decimal) -> OrderReq {
     OrderReq {
         symbol: pos.symbol.clone(),
         side: exit_side(pos.side),
-        notional: pos.qty.abs() * pos.entry,
+        notional: pos.qty.abs() * mark,
         leverage: pos.leverage,
         stop_px: None,
         take_profit_px: None,
@@ -52,14 +69,27 @@ pub fn close_order(pos: &Position) -> OrderReq {
 
 pub struct Guard {
     exec: Arc<dyn Executor>,
+    take_profit: bool,
 }
 
 impl Guard {
     pub fn new(exec: Arc<dyn Executor>) -> Self {
-        Self { exec }
+        Self {
+            exec,
+            take_profit: false,
+        }
     }
 
-    /// Close every position whose stop is breached at the current mark.
+    /// Enforce take profit locally. Opt-in only: the runtime leaves take
+    /// profit to the Queen's decision, so the guard stays stop-only there.
+    #[must_use]
+    pub fn with_take_profit(mut self, enabled: bool) -> Self {
+        self.take_profit = enabled;
+        self
+    }
+
+    /// Close every position whose stop is breached at the current mark, and
+    /// (when enabled) every position that reached its take profit.
     /// Returns the fills; the caller applies them to the ledger.
     pub async fn run(&self, ledger: &Ledger, marks: &HashMap<String, Decimal>) -> Vec<Fill> {
         let mut fills = Vec::new();
@@ -67,10 +97,12 @@ impl Guard {
             let Some(mark) = marks.get(&pos.symbol).copied() else {
                 continue;
             };
-            if !stop_breached(pos, mark) {
+            let exited = stop_breached(pos, mark)
+                || (self.take_profit && take_profit_reached(pos, mark));
+            if !exited {
                 continue;
             }
-            if let Ok(fill) = self.exec.place(close_order(pos)).await {
+            if let Ok(fill) = self.exec.place(close_order(pos, mark)).await {
                 fills.push(fill);
             }
         }

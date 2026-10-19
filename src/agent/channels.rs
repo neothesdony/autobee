@@ -4,7 +4,7 @@
 //! defines the shifts.
 
 use crate::agent::tools::{ToolCtx, ToolName};
-use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
+use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec, announce_spawn, record_memo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
@@ -103,7 +103,14 @@ pub async fn collect(
     // `join_chunk` handles up to four futures, so chunk at four even when the
     // configured concurrency is higher.
     for chunk in specs.chunks(max_workers.min(4)) {
-        memos.extend(join_chunk(service, chunk, ctx).await);
+        for spec in chunk {
+            announce_spawn(ctx, spec);
+        }
+        let chunk_memos = join_chunk(service, chunk, ctx).await;
+        for (spec, memo) in chunk.iter().zip(&chunk_memos) {
+            record_memo(ctx, spec, memo);
+        }
+        memos.extend(chunk_memos);
     }
     memos
 }

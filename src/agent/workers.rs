@@ -297,22 +297,58 @@ fn collect_numbers(session: &Session) -> HashMap<String, f64> {
     numbers
 }
 
-/// Persist the attempt and its memo; the dashboard reads the staff from here.
+/// Announce a worker before it runs, so the dashboard's staff card is live
+/// for both Queen-commissioned and channel fan-out workers.
+pub fn announce_spawn(ctx: &ToolCtx<'_>, spec: &WorkerSpec) {
+    if let Some(bus) = ctx.bus {
+        bus.publish(
+            "worker_spawned",
+            serde_json::json!({
+                "name": spec.name,
+                "question": crate::redact::redact(&spec.question),
+            }),
+        );
+    }
+}
+
+/// Persist and broadcast the attempt and its memo. Every worker path goes
+/// through here; the dashboard reads the staff from the DB and these events.
 pub fn record_memo(ctx: &ToolCtx<'_>, spec: &WorkerSpec, memo: &WorkerMemo) -> Option<i64> {
+    let question = crate::redact::redact(&spec.question);
+    let findings = crate::redact::redact(&memo.findings);
+    if let Some(bus) = ctx.bus {
+        bus.publish(
+            "worker_memo",
+            serde_json::json!({
+                "name": memo.name,
+                "findings": findings,
+                "confidence": memo.confidence,
+                "missing": memo.missing,
+            }),
+        );
+    }
     let worker = ctx
         .memory
         .record_worker(&WorkerRecord {
             name: spec.name.clone(),
-            question: spec.question.clone(),
+            question,
             tokens: i64::try_from(memo.tokens).unwrap_or(i64::MAX),
             cost: memo.cost.to_string(),
             outcome: if memo.missing { "missing" } else { "ok" }.into(),
             memo_id: None,
         })
         .ok()?;
-    ctx.memory
-        .put_memo(worker, &memo.findings, &memo.findings, memo.confidence)
-        .ok()
+    let memo_id = ctx
+        .memory
+        .put_memo(worker, &findings, &findings, memo.confidence)
+        .ok()?;
+    if let Some(archive) = ctx.archive {
+        archive.write_json(
+            &format!("workers/memo-{memo_id}.json"),
+            &serde_json::to_value(memo).unwrap_or_default(),
+        );
+    }
+    Some(memo_id)
 }
 
 #[cfg(test)]

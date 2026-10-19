@@ -162,6 +162,14 @@ Return a final JSON decision:
 "edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
 "thesis":"one sentence","invalidation":"one sentence","confidence":0.6,"evidence":[]}],"rationale":"..."}
 Use tools to read data. If you cannot state an edge, return {"actions":[],"rationale":"why not"}.
+To keep the position and adjust its protection, return ONE hold action with
+`coin`, plus `stop_px` and/or `take_profit_px`, and no `size_usd`. A hold action
+never opens a position. To change nothing, use empty actions.
+Take profit is your decision: when the mark reaches your target, return a
+close (or trim) for that coin. The guard enforces stop_px only; it does not
+close at take_profit_px.
+The JSON must be valid: close every action object with `}` before closing the
+actions array. No prose and no trailing commas.
 Never invent a declared edge. Size from account equity.
 You can commission read-only worker bees with spawn_worker. A worker runs one
 narrow question against its own tools and returns a memo with the numbers it

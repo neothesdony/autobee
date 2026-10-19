@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::agent::memory::Memory;
 use crate::agent::perception::Judge;
-use crate::agent::workers::{WorkerService, WorkerSpec, record_memo};
+use crate::agent::workers::{WorkerService, WorkerSpec, announce_spawn, record_memo};
 use crate::archive::Archive;
 use crate::events::EventBus;
 use crate::exchange::types::{Executor, MarketApi, OrderReq, Side};
@@ -593,34 +593,9 @@ async fn call_inner(
                     .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
                 deadline_ms: args.get("deadlineMs").and_then(Value::as_u64).unwrap_or(0),
             };
-            if let Some(bus) = ctx.bus {
-                bus.publish(
-                    "worker_spawned",
-                    serde_json::json!({
-                        "name": spec.name,
-                        "question": spec.question,
-                    }),
-                );
-            }
+            announce_spawn(ctx, &spec);
             let memo = service.spawn(spec.clone(), ctx).await;
-            if let Some(bus) = ctx.bus {
-                bus.publish(
-                    "worker_memo",
-                    serde_json::json!({
-                        "name": memo.name,
-                        "findings": memo.findings,
-                        "confidence": memo.confidence,
-                        "missing": memo.missing,
-                    }),
-                );
-            }
             let memo_id = record_memo(ctx, &spec, &memo);
-            if let (Some(archive), Some(id)) = (ctx.archive, memo_id) {
-                archive.write_json(
-                    &format!("workers/memo-{id}.json"),
-                    &serde_json::to_value(&memo).unwrap_or_default(),
-                );
-            }
             Ok(ToolOutput(json!({ "memo": memo, "memo_id": memo_id })))
         }
         ToolName::Order => {

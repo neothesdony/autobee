@@ -249,7 +249,7 @@ impl QueenLoop {
             let _ = self.memory.append_journal(
                 "guard",
                 Some(&fill.symbol),
-                "stop breached; closed",
+                "protection breached; closed",
                 "",
                 None,
             );
@@ -477,6 +477,42 @@ impl QueenLoop {
                 &view,
             ) {
                 Ok(clamped) => {
+                    // A hold never orders. On an open position it updates the
+                    // protective levels the paper guard enforces.
+                    if clamped.action == Action::Hold {
+                        if clamped.stop_px.is_some() || clamped.take_profit_px.is_some() {
+                            let symbol = clamped.coin.clone().unwrap_or_default();
+                            let updated = self
+                                .ledger
+                                .write()
+                                .await
+                                .set_protection(&symbol, clamped.stop_px, clamped.take_profit_px);
+                            if updated {
+                                if self.cfg.mode == "paper" {
+                                    let ledger = self.ledger.read().await.clone();
+                                    if let Err(err) = self.memory.save_ledger(
+                                        "paper",
+                                        self.cfg.start_cash,
+                                        &ledger,
+                                    ) {
+                                        tracing::warn!("paper ledger snapshot not saved: {err}");
+                                    }
+                                }
+                                let _ = self.memory.append_journal(
+                                    "protect",
+                                    Some(&symbol),
+                                    &format!(
+                                        "stop={:?} take_profit={:?}",
+                                        clamped.stop_px, clamped.take_profit_px
+                                    ),
+                                    "",
+                                    decision_id,
+                                );
+                            }
+                        }
+                        continue;
+                    }
+
                     let req = to_order(&clamped);
                     match self.exec.place(req).await {
                         Ok(fill) => {
@@ -485,7 +521,20 @@ impl QueenLoop {
                                 .await
                                 .insert(fill.symbol.clone(), fill.price);
                             let cash_before = self.ledger.read().await.cash;
-                            let applied = self.ledger.write().await.apply_fill(&fill);
+                            let applied = {
+                                let mut ledger = self.ledger.write().await;
+                                let applied = ledger.apply_fill(&fill);
+                                if applied.is_ok()
+                                    && matches!(clamped.action, Action::Open | Action::Add)
+                                {
+                                    ledger.set_protection(
+                                        &fill.symbol,
+                                        clamped.stop_px,
+                                        clamped.take_profit_px,
+                                    );
+                                }
+                                applied
+                            };
                             let cash_after = self.ledger.read().await.cash;
                             if applied.is_ok() && self.cfg.mode == "paper" {
                                 let ledger = self.ledger.read().await.clone();

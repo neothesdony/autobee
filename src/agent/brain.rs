@@ -222,6 +222,11 @@ If there is no edge, return actions: [] and state why.";
 const FINAL_NUDGE: &str =
     "You have reached the step budget. Return ONLY the final JSON decision now. Do not call tools.";
 
+const REPAIR_NUDGE: &str =
+    "Your previous reply was not valid JSON. Return ONLY one valid JSON object matching the \
+     decision schema, with no prose or markdown. Close every action object with `}` before \
+     closing the actions array, and do not add trailing commas.";
+
 /// The Queen's multi-step tool loop over an OpenAI-compatible endpoint.
 pub struct ChatToolBrain<T: ChatTransport> {
     transport: T,
@@ -367,20 +372,70 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                 tool_calls: Vec::new(),
                 tool_call_id: None,
             });
-            return parse_decision(&content);
+            if let Some(decision) = parse_decision(&content) {
+                return decision;
+            }
+            return self.repair_decision(session).await;
         }
         QueenDecision::hold("step limit")
     }
+
+    /// One extra no-tools turn when the model emitted invalid JSON. The bad
+    /// assistant turn is already in `session.messages`, so the correction can
+    /// point straight at it.
+    async fn repair_decision(&self, session: &Session) -> QueenDecision {
+        let mut wire = Vec::with_capacity(session.messages.len() + 2);
+        wire.push(ChatMessage {
+            role: "system".into(),
+            content: Some(session.system.clone()),
+            ..Default::default()
+        });
+        wire.extend(session.messages.iter().cloned());
+        wire.push(ChatMessage {
+            role: "user".into(),
+            content: Some(REPAIR_NUDGE.into()),
+            ..Default::default()
+        });
+        let response = match self.transport.complete(&session.model, &wire, &[]).await {
+            Ok(response) => response,
+            Err(err) => return QueenDecision::hold(format!("transport failure: {err}")),
+        };
+        if let Some(spend) = &self.spend {
+            spend.charge(response.usage.input_tokens, response.usage.output_tokens);
+            if spend.remaining() <= Decimal::ZERO {
+                return QueenDecision::hold("daily cap");
+            }
+        }
+        response
+            .content
+            .as_deref()
+            .and_then(parse_decision)
+            .unwrap_or_else(|| QueenDecision::hold("parse failure"))
+    }
 }
 
-fn parse_decision(content: &str) -> QueenDecision {
+fn parse_decision(content: &str) -> Option<QueenDecision> {
     let candidate = extract_json(content).unwrap_or_else(|| content.trim());
-    match crate::agent::validate::schema_validate(
-        serde_json::from_str::<serde_json::Value>(candidate).unwrap_or(serde_json::Value::Null),
-    ) {
-        Ok(decision) => decision,
-        Err(_) => QueenDecision::hold("parse failure"),
-    }
+    parse_candidate(candidate)
+        .or_else(|| repair_decision_json(candidate).and_then(|fixed| parse_candidate(&fixed)))
+}
+
+fn parse_candidate(candidate: &str) -> Option<QueenDecision> {
+    let value = serde_json::from_str::<Value>(candidate).ok()?;
+    crate::agent::validate::schema_validate(value).ok()
+}
+
+/// Models occasionally close `actions` before closing the last action object.
+/// Repair the two observed shapes immediately before `"rationale"`:
+/// `...]]` (missing `}`) and `...]]}]` (extra `]`).
+fn repair_decision_json(candidate: &str) -> Option<String> {
+    let idx = candidate.rfind(",\"rationale\"")?;
+    let (head, tail) = candidate.split_at(idx);
+    let trimmed = head.trim_end();
+    let prefix = trimmed
+        .strip_suffix("]]}]")
+        .or_else(|| trimmed.strip_suffix("]]"))?;
+    Some(format!("{prefix}]}}]{tail}"))
 }
 
 /// Models often narrate before the JSON. Prefer the last fenced `json` block,

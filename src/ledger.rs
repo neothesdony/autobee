@@ -63,6 +63,27 @@ impl Ledger {
         self.equity(marks) - self.margin_used
     }
 
+    /// Update a position's protective levels. `None` leaves the existing level
+    /// untouched, so a trailing-stop update does not clear the take profit.
+    /// Returns false when the symbol has no open position.
+    pub fn set_protection(
+        &mut self,
+        symbol: &str,
+        stop_px: Option<Decimal>,
+        take_profit_px: Option<Decimal>,
+    ) -> bool {
+        let Some(pos) = self.positions.get_mut(symbol) else {
+            return false;
+        };
+        if stop_px.is_some() {
+            pos.stop_px = stop_px;
+        }
+        if take_profit_px.is_some() {
+            pos.take_profit_px = take_profit_px;
+        }
+        true
+    }
+
     /// Apply a signed fill: open/add/reduce/flip fall out of signed quantity.
     #[allow(clippy::unnecessary_wraps)]
     pub fn apply_fill(&mut self, fill: &Fill) -> Result<(), LedgerError> {
