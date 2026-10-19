@@ -426,15 +426,17 @@ fn parse_candidate(candidate: &str) -> Option<QueenDecision> {
 }
 
 /// Models occasionally close `actions` before closing the last action object.
-/// Repair the two observed shapes immediately before `"rationale"`:
-/// `...]]` (missing `}`) and `...]]}]` (extra `]`).
+/// Repair the three observed shapes immediately before `"rationale"`:
+/// `...]]` (missing `}`), `...]]}]` (extra `]`), and `...]}` (missing the
+/// `actions` array close `]`).
 fn repair_decision_json(candidate: &str) -> Option<String> {
     let idx = candidate.rfind(",\"rationale\"")?;
     let (head, tail) = candidate.split_at(idx);
     let trimmed = head.trim_end();
     let prefix = trimmed
         .strip_suffix("]]}]")
-        .or_else(|| trimmed.strip_suffix("]]"))?;
+        .or_else(|| trimmed.strip_suffix("]]"))
+        .or_else(|| trimmed.strip_suffix("]}"))?;
     Some(format!("{prefix}]}}]{tail}"))
 }
 
