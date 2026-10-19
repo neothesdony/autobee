@@ -75,6 +75,7 @@ pub struct WorkerRow {
     pub cost: String,
     pub outcome: String,
     pub created: i64,
+    pub memo_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -347,7 +348,12 @@ impl Memory {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![worker_id, text, findings, confidence, now()],
         )?;
-        Ok(conn.last_insert_rowid())
+        let memo_id = conn.last_insert_rowid();
+        conn.execute(
+            "UPDATE queen_workers SET memo_id = ?1 WHERE id = ?2",
+            params![memo_id, worker_id],
+        )?;
+        Ok(memo_id)
     }
 
     pub fn append_calibration(&self, said: f64, realised: f64, brier: f64) -> rusqlite::Result<()> {
@@ -428,7 +434,7 @@ impl Memory {
     pub fn recent_workers(&self, n: usize) -> rusqlite::Result<Vec<WorkerRow>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT name, question, tokens, cost, outcome, created
+            "SELECT name, question, tokens, cost, outcome, created, memo_id
              FROM queen_workers ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
@@ -439,6 +445,7 @@ impl Memory {
                 cost: row.get(3)?,
                 outcome: row.get(4)?,
                 created: row.get(5)?,
+                memo_id: row.get(6)?,
             })
         })?;
         rows.collect()

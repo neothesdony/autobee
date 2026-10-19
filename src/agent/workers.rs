@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rust_decimal::Decimal;
 use serde::Serialize;
 use tokio::sync::Semaphore;
 
@@ -30,6 +31,8 @@ pub struct WorkerMemo {
     pub numbers: HashMap<String, f64>,
     pub confidence: f64,
     pub missing: bool,
+    pub tokens: u64,
+    pub cost: Decimal,
 }
 
 impl WorkerMemo {
@@ -101,6 +104,7 @@ where
             numbers: HashMap::new(),
             confidence: 0.0,
             missing: true,
+            ..Default::default()
         },
     })
 }
@@ -189,8 +193,11 @@ impl WorkerService for BrainWorkerService {
         let run_spec = spec.clone();
 
         match spawn_worker(&spec, &pool, async move {
+            let (spent_before, tokens_before) = spend
+                .as_ref()
+                .map_or((Decimal::ZERO, 0), |s| (s.spent(), s.tokens()));
             let mut brain = ChatToolBrain::new(SharedChat(chat), run_spec.tools.clone());
-            if let Some(spend) = spend {
+            if let Some(spend) = spend.clone() {
                 brain = brain.with_spend(spend);
             }
             let mut session = Session {
@@ -224,6 +231,12 @@ impl WorkerService for BrainWorkerService {
                 None => 0.5,
             };
             let numbers = collect_numbers(&session);
+            let tokens = spend
+                .as_ref()
+                .map_or(0, |s| s.tokens().saturating_sub(tokens_before));
+            let cost = spend
+                .as_ref()
+                .map_or(Decimal::ZERO, |s| s.spent() - spent_before);
 
             WorkerMemo {
                 name: run_spec.name.clone(),
@@ -231,6 +244,8 @@ impl WorkerService for BrainWorkerService {
                 numbers,
                 confidence,
                 missing: false,
+                tokens,
+                cost,
             }
         })
         .await
@@ -281,8 +296,8 @@ pub fn record_memo(ctx: &ToolCtx<'_>, spec: &WorkerSpec, memo: &WorkerMemo) -> O
         .record_worker(&WorkerRecord {
             name: spec.name.clone(),
             question: spec.question.clone(),
-            tokens: i64::from(spec.budget_tokens),
-            cost: "0".into(),
+            tokens: i64::try_from(memo.tokens).unwrap_or(i64::MAX),
+            cost: memo.cost.to_string(),
             outcome: if memo.missing { "missing" } else { "ok" }.into(),
             memo_id: None,
         })
