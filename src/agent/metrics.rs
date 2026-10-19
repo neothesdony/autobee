@@ -17,13 +17,6 @@ pub struct EdgeStats {
     pub expectancy: Decimal,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct Readiness {
-    pub closed_trades: usize,
-    pub calibration: f64,
-    pub shadow: String,
-}
-
 /// Mean squared error of stated probabilities against binary outcomes.
 pub fn brier(said: f64, outcomes: &[f64]) -> f64 {
     if outcomes.is_empty() {
@@ -45,12 +38,4 @@ pub fn edge_attribution(trades: &[ClosedTrade]) -> HashMap<EdgeClass, EdgeStats>
         }
     }
     out
-}
-
-pub fn readiness(closed_trades: usize, calibration: f64, shadow: impl Into<String>) -> Readiness {
-    Readiness {
-        closed_trades,
-        calibration,
-        shadow: shadow.into(),
-    }
 }

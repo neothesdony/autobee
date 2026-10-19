@@ -58,6 +58,7 @@ pub struct ToolStat {
     pub tool: String,
     pub uses: i64,
     pub hits: i64,
+    pub usefulness: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -402,7 +403,7 @@ impl Memory {
     pub fn tool_stats(&self, n: usize) -> rusqlite::Result<Vec<ToolStat>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT tool, uses, hits FROM queen_tool_stats
+            "SELECT tool, uses, hits, usefulness FROM queen_tool_stats
              ORDER BY uses DESC, tool ASC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
@@ -410,6 +411,7 @@ impl Memory {
                 tool: row.get(0)?,
                 uses: row.get(1)?,
                 hits: row.get(2)?,
+                usefulness: row.get(3)?,
             })
         })?;
         rows.collect()
@@ -460,7 +462,8 @@ impl Memory {
              VALUES (?1, 'all', 1, ?2, 0)
              ON CONFLICT(tool, regime) DO UPDATE SET
                 uses = uses + 1,
-                hits = hits + ?2",
+                hits = hits + ?2,
+                usefulness = (hits + ?2) * 1.0 / (uses + 1)",
             params![tool, i64::from(hit)],
         )?;
         Ok(())
