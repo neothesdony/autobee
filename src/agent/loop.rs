@@ -125,6 +125,8 @@ pub struct QueenLoop {
     pub started_at: i64,
     pub last_review_at: AtomicI64,
     pub market_updated_at: AtomicI64,
+    /// Monotonic decision-cycle counter; drives the fan-out coin rotation.
+    pub cycle_count: AtomicU64,
 }
 
 impl QueenLoop {
@@ -171,6 +173,7 @@ impl QueenLoop {
             started_at: now,
             last_review_at: AtomicI64::new(now),
             market_updated_at: AtomicI64::new(0),
+            cycle_count: AtomicU64::new(0),
         }
     }
 
@@ -345,7 +348,10 @@ impl QueenLoop {
                 bus: Some(&self.bus),
                 judge: self.judge.as_deref(),
             };
-            let specs = fanout_specs(&ledger_snapshot, &self.cfg.watchlist);
+            let round = self
+                .cycle_count
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let specs = fanout_specs(&ledger_snapshot, &self.cfg.watchlist, round as usize);
             channels::collect(workers.as_ref(), &specs, self.cfg.workers_per_decision, &ctx).await
         } else {
             Vec::new()
@@ -1324,15 +1330,24 @@ impl VenueView for LedgerVenue<'_> {
 }
 
 /// The coin to sense this cycle: the largest open position, else the first
-/// watchlist symbol. Sensing one coin per cycle keeps the default four-worker
-/// cap meaningful; a coin with no memos is uncovered, not neutral.
-fn fanout_specs(ledger: &Ledger, watchlist: &[String]) -> Vec<WorkerSpec> {
-    let coin = ledger
-        .positions
-        .values()
-        .max_by_key(|pos| pos.qty.abs() * pos.entry)
-        .map(|pos| pos.symbol.clone())
-        .or_else(|| watchlist.first().cloned());
+/// Rotate the sensed coin across the watchlist (plus any held coin) so the
+/// Queen's evidence is not pinned to the first symbol forever. Sensing one
+/// coin per cycle keeps the default four-worker cap meaningful; a coin with no
+/// memos is uncovered, not neutral. The stop-breach guard still protects every
+/// held position each tick, independent of this rotation.
+fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<WorkerSpec> {
+    let mut rotation: Vec<String> = watchlist.to_vec();
+    for pos in ledger.positions.values() {
+        if !rotation.contains(&pos.symbol) {
+            rotation.push(pos.symbol.clone());
+        }
+    }
+
+    let coin = if rotation.is_empty() {
+        None
+    } else {
+        Some(rotation[round % rotation.len()].clone())
+    };
 
     let mut specs = Vec::new();
     if let Some(coin) = coin {
@@ -1451,5 +1466,59 @@ mod tests {
         let mut decision = decision_with("thesis", EdgeClass::Funding);
         classify_edges(&mut decision, &judge).await;
         assert_eq!(decision.actions[0].edge_class, EdgeClass::Funding);
+    }
+
+    fn sensed_coin(specs: &[WorkerSpec]) -> String {
+        let spec = &specs[0];
+        let coin = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT"]
+            .iter()
+            .find(|c| spec.question.contains(**c))
+            .expect("spec question names a known coin");
+        (*coin).to_string()
+    }
+
+    #[test]
+    fn fanout_rotates_across_the_watchlist() {
+        let ledger = Ledger::default();
+        let watchlist = vec![
+            "BTCUSDT".to_string(),
+            "ETHUSDT".to_string(),
+            "XRPUSDT".to_string(),
+        ];
+
+        let specs = fanout_specs(&ledger, &watchlist, 0);
+        assert_eq!(sensed_coin(&specs), "BTCUSDT");
+
+        let specs = fanout_specs(&ledger, &watchlist, 1);
+        assert_eq!(sensed_coin(&specs), "ETHUSDT");
+
+        let specs = fanout_specs(&ledger, &watchlist, 2);
+        assert_eq!(sensed_coin(&specs), "XRPUSDT");
+
+        // Wraps around rather than pinning to the first symbol.
+        let specs = fanout_specs(&ledger, &watchlist, 3);
+        assert_eq!(sensed_coin(&specs), "BTCUSDT");
+    }
+
+    #[test]
+    fn fanout_includes_a_held_coin_not_in_the_watchlist() {
+        let mut ledger = Ledger::default();
+        ledger.positions.insert(
+            "SOLUSDT".into(),
+            crate::ledger::Position {
+                symbol: "SOLUSDT".into(),
+                side: crate::agent::types::Side::Long,
+                qty: Decimal::ONE,
+                entry: Decimal::from(100),
+                leverage: 1.0,
+                stop_px: None,
+                take_profit_px: None,
+            },
+        );
+        let watchlist = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
+
+        // The held coin is appended to the rotation, so it is sensed in turn.
+        let specs = fanout_specs(&ledger, &watchlist, 2);
+        assert_eq!(sensed_coin(&specs), "SOLUSDT");
     }
 }

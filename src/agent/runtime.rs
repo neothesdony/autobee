@@ -162,6 +162,9 @@ Return a final JSON decision:
 "edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
 "thesis":"one sentence","invalidation":"one sentence","confidence":0.6,"evidence":[]}],"rationale":"..."}
 Use tools to read data. If you cannot state an edge, return {"actions":[],"rationale":"why not"}.
+Scan the universe for edges beyond your current holdings; you may hold several
+positions across different coins. Do not concentrate all equity in one name
+when other coins offer a separate, stated edge.
 To keep the position and adjust its protection, return ONE hold action with
 `coin`, plus `stop_px` and/or `take_profit_px`, and no `size_usd`. A hold action
 never opens a position. To change nothing, use empty actions.
