@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::evolution;
-use crate::agent::memory::Memory;
+use crate::agent::memory::{Memory, Thesis};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, Perception, perceive};
 use crate::agent::spend::SpendTracker;
@@ -401,6 +401,24 @@ impl QueenLoop {
                                         }
                                     }
                                     let _ = self.memory.close_thesis(coin);
+                                }
+                            }
+                            if matches!(clamped.action, Action::Open | Action::Add) {
+                                if let Some(coin) = clamped.coin.as_deref() {
+                                    let side = match clamped.side.unwrap_or(Side::Long) {
+                                        Side::Long => "long",
+                                        Side::Short => "short",
+                                    };
+                                    let _ = self.memory.upsert_thesis(&Thesis {
+                                        id: 0,
+                                        coin: coin.to_string(),
+                                        side: side.to_string(),
+                                        thesis: clamped.thesis.clone(),
+                                        invalidation: clamped.invalidation.clone(),
+                                        edge_class: clamped.edge_class.as_str().to_string(),
+                                        created: 0,
+                                        closed: false,
+                                    });
                                 }
                             }
                             if let Some(archive) = &self.archive {
