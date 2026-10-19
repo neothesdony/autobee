@@ -2,6 +2,7 @@
 //! path initialises none of it.
 
 pub mod brain;
+pub mod channels;
 pub mod evolution;
 pub mod guard;
 pub mod r#loop;
