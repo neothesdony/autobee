@@ -6,14 +6,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rust_decimal::Decimal;
 use serde::Serialize;
+use serde_json::Value;
 use tokio::sync::Semaphore;
 
 use crate::agent::brain::{Budget, ChatMessage, ChatToolBrain, ChatTransport, Session};
 use crate::agent::memory::WorkerRecord;
 use crate::agent::perception::Judge;
 use crate::agent::spend::SpendTracker;
-use crate::agent::tools::{ToolCtx, ToolError, ToolErrorCode, ToolName, ToolOutput, call};
-use serde_json::Value;
+use crate::agent::tools::{ToolCtx, ToolName};
 
 #[derive(Debug, Clone)]
 pub struct WorkerSpec {
@@ -62,10 +62,6 @@ impl WorkerPool {
             semaphore: Arc::new(Semaphore::new(max.max(1))),
         }
     }
-
-    pub fn available(&self) -> usize {
-        self.semaphore.available_permits()
-    }
 }
 
 /// Run one ephemeral worker under the pool and a deadline. A timeout is a
@@ -107,34 +103,6 @@ where
             ..Default::default()
         },
     })
-}
-
-/// A worker's only way to touch a tool. Writes are refused and logged.
-pub async fn read_only_call(
-    name: &str,
-    args: Value,
-    ctx: &ToolCtx<'_>,
-) -> Result<ToolOutput, ToolError> {
-    match ToolName::parse(name) {
-        Some(tool) if tool.is_write() => {
-            let _ = ctx.memory.append_journal(
-                "worker_denied",
-                None,
-                &format!("worker attempted {name}"),
-                "",
-                None,
-            );
-            Err(ToolError::new(
-                ToolErrorCode::ReadOnly,
-                format!("worker may not call {name}"),
-            ))
-        }
-        Some(tool) => call(tool, args, &ctx.as_worker()).await,
-        None => Err(ToolError::new(
-            ToolErrorCode::UnknownTool,
-            format!("unknown tool: {name}"),
-        )),
-    }
 }
 
 /// The Queen's worker commissioning hook. `spawn_worker` is callable from the

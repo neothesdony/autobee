@@ -66,17 +66,3 @@ pub struct Snapshot {
     pub fee_bps: Decimal,
     pub db_bytes: u64,
 }
-
-impl Snapshot {
-    pub fn from_ledger(ledger: &crate::ledger::Ledger, marks: HashMap<String, Decimal>) -> Self {
-        Self {
-            agent_enabled: true,
-            equity: ledger.equity(&marks),
-            free_margin: ledger.free_margin(&marks),
-            margin_used: ledger.margin_used,
-            positions: ledger.positions.values().cloned().collect(),
-            marks,
-            ..Self::default()
-        }
-    }
-}

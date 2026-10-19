@@ -25,10 +25,6 @@ impl Archive {
         }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     fn market_dir(&self) -> PathBuf {
         self.root.join(format!("market-{}", self.mode))
     }

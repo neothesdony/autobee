@@ -127,12 +127,4 @@ impl Ledger {
             .sum();
         Ok(())
     }
-
-    /// Worst-case loss if every stop is hit, as a positive number.
-    pub fn risk_at_stops(&self) -> Decimal {
-        self.positions
-            .values()
-            .filter_map(|p| p.stop_px.map(|stop| (p.entry - stop).abs() * p.qty.abs()))
-            .sum()
-    }
 }

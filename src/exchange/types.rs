@@ -104,8 +104,3 @@ pub trait Executor: Send + Sync {
         "executor"
     }
 }
-
-/// Marker for a full venue adapter.
-pub trait ExchangeApi: MarketApi + Executor {}
-
-impl<T: MarketApi + Executor> ExchangeApi for T {}
