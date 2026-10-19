@@ -626,6 +626,11 @@ impl Memory {
         Ok(())
     }
 
+    pub fn closed_count(&self) -> rusqlite::Result<i64> {
+        let conn = self.guard();
+        conn.query_row("SELECT COUNT(*) FROM queen_trades", [], |row| row.get(0))
+    }
+
     pub fn closed_trades(&self, limit: usize) -> rusqlite::Result<Vec<ClosedTrade>> {
         let conn = self.guard();
         let mut stmt =

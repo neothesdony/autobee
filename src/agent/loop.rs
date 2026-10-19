@@ -93,7 +93,6 @@ pub struct QueenLoop {
     pub snapshot: Arc<RwLock<Snapshot>>,
     pub cfg: LoopConfig,
     pub maker: Box<dyn DecisionMaker>,
-    pub closed_trades: AtomicU64,
     pub last_evolved: AtomicU64,
     pub peak_equity: std::sync::Mutex<Decimal>,
     pub funding: Arc<RwLock<HashMap<String, Decimal>>>,
@@ -132,7 +131,6 @@ impl QueenLoop {
             snapshot: Arc::new(RwLock::new(snapshot)),
             cfg,
             maker,
-            closed_trades: AtomicU64::new(0),
             last_evolved: AtomicU64::new(0),
             peak_equity: std::sync::Mutex::new(Decimal::ZERO),
             funding: Arc::new(RwLock::new(HashMap::new())),
@@ -357,7 +355,6 @@ impl QueenLoop {
                                 open_count += 1;
                             }
                             if clamped.action == Action::Close {
-                                self.closed_trades.fetch_add(1, Ordering::Relaxed);
                                 let pnl = cash_after - cash_before;
                                 let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
                                 let brier = metrics::brier(clamped.confidence, &[realised]);
@@ -516,7 +513,7 @@ impl QueenLoop {
         }
 
         if self.cfg.self_edit {
-            let closed = self.closed_trades.load(Ordering::Relaxed);
+            let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
             if evolution::cadence_due(closed, self.cfg.evolve_trades)
                 && self.last_evolved.load(Ordering::Relaxed) != closed
             {
@@ -657,8 +654,7 @@ impl QueenLoop {
 
         let now = chrono::Utc::now().timestamp();
         snap.uptime_secs = u64::try_from((now - snap.started_at).max(0)).unwrap_or(0);
-        snap.closed_trades =
-            usize::try_from(self.closed_trades.load(Ordering::Relaxed)).unwrap_or(0);
+        snap.closed_trades = usize::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
         snap.calibration = self
             .memory
             .calibration_summary()
