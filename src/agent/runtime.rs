@@ -314,7 +314,9 @@ pub fn init(
         judge: judge.clone(),
     });
 
-    let guard = crate::agent::guard::Guard::new(exec.clone());
+    let guard = cfg
+        .agent_enabled
+        .then(|| crate::agent::guard::Guard::new(exec.clone()));
     let mut queen = QueenLoop::new(
         memory,
         exec,
@@ -342,8 +344,11 @@ pub fn init(
         },
     )
     .with_workers(workers)
-    .with_guard(guard)
     .with_spend(spend.clone());
+
+    if let Some(guard) = guard {
+        queen = queen.with_guard(guard);
+    }
 
     if let Some(market) = market {
         queen = queen.with_market(market);

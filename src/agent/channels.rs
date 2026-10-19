@@ -87,18 +87,31 @@ pub fn coin_channels() -> Vec<Channel> {
     ]
 }
 
-/// Run the shifts concurrently, capped at `max_workers`. Zero specs is an empty
-/// result; a `missing` memo is returned like any other. `tokio::join!` keeps the
-/// borrowed `service`/`ctx` alive without a `'static` spawn.
+/// Run the shifts with bounded concurrency. Every spec is run (in chunks of at
+/// most `max_workers`); a `missing` memo is returned like any other. `max_workers
+/// == 0` disables sensing for the cycle.
 pub async fn collect(
     service: &dyn WorkerService,
     specs: &[WorkerSpec],
     max_workers: usize,
     ctx: &ToolCtx<'_>,
 ) -> Vec<WorkerMemo> {
-    let n = specs.len().min(max_workers).min(4);
-    match n {
-        0 => Vec::new(),
+    if max_workers == 0 || specs.is_empty() {
+        return Vec::new();
+    }
+    let mut memos = Vec::with_capacity(specs.len());
+    for chunk in specs.chunks(max_workers) {
+        memos.extend(join_chunk(service, chunk, ctx).await);
+    }
+    memos
+}
+
+async fn join_chunk(
+    service: &dyn WorkerService,
+    specs: &[WorkerSpec],
+    ctx: &ToolCtx<'_>,
+) -> Vec<WorkerMemo> {
+    match specs.len() {
         1 => vec![service.spawn(specs[0].clone(), ctx).await],
         2 => {
             let (first, second) = tokio::join!(

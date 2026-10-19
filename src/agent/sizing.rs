@@ -3,7 +3,7 @@
 
 use crate::agent::workers::WorkerMemo;
 use crate::exchange::types::Side;
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 
 /// The numeric keys a channel may report. Each is read as a sign, not a vote.
 const SIGNAL_KEYS: [&str; 4] = ["trend", "funding_sign", "oi_delta_sign", "news_sentiment"];
@@ -79,4 +79,10 @@ pub fn size_multiplier(score: i32) -> Decimal {
     } else {
         Decimal::ZERO
     }
+}
+
+/// The clamped notional: scaled, then rounded down to cents so a clamp never
+/// over-allocates.
+pub fn clamped_size(size: Decimal, score: i32) -> Decimal {
+    (size * size_multiplier(score)).round_dp_with_strategy(2, RoundingStrategy::ToZero)
 }

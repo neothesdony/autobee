@@ -462,7 +462,7 @@ impl QueenLoop {
                             continue;
                         }
                         if let Some(size) = intent.size_usd {
-                            intent.size_usd = Some((size * multiplier).round_dp(2));
+                            intent.size_usd = Some(sizing::clamped_size(size, report.score));
                         }
                     }
                 }

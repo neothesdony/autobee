@@ -17,6 +17,9 @@ pub fn stop_breached(pos: &Position, mark: Decimal) -> bool {
     let Some(stop) = pos.stop_px else {
         return false;
     };
+    if pos.qty.is_zero() {
+        return false;
+    }
     if pos.qty.is_sign_positive() {
         mark <= stop
     } else {
