@@ -10,6 +10,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::evolution;
+use crate::agent::guard::Guard;
 use crate::agent::memory::{Memory, Playbook, Thesis};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, Perception, perceive};
@@ -97,6 +98,7 @@ pub struct QueenLoop {
     pub market: Option<Arc<dyn MarketApi>>,
     pub venue: Option<Arc<dyn VenueView>>,
     pub workers: Option<Arc<dyn WorkerService>>,
+    pub guard: Option<Guard>,
     pub judge: Option<Arc<dyn Judge>>,
     pub news: Option<Arc<dyn NewsApi>>,
     pub archive: Option<Arc<Archive>>,
@@ -142,6 +144,7 @@ impl QueenLoop {
             market: None,
             venue: None,
             workers: None,
+            guard: None,
             judge: None,
             news: None,
             archive: None,
@@ -186,6 +189,12 @@ impl QueenLoop {
     }
 
     #[must_use]
+    pub fn with_guard(mut self, guard: Guard) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+
+    #[must_use]
     pub fn with_judge(mut self, judge: Arc<dyn Judge>) -> Self {
         self.judge = Some(judge);
         self
@@ -201,6 +210,50 @@ impl QueenLoop {
     pub fn with_archive(mut self, archive: Arc<Archive>) -> Self {
         self.archive = Some(archive);
         self
+    }
+
+    /// Run the exit guard: flatten any position whose stop is breached, apply
+    /// the fills to the ledger, and persist the paper snapshot. Returns the
+    /// number of closes placed. Runs before the cycle and never consults the
+    /// model.
+    pub async fn guard_tick(&self) -> usize {
+        let Some(guard) = &self.guard else {
+            return 0;
+        };
+        let marks = self.marks.read().await.clone();
+        let ledger = self.ledger.read().await.clone();
+        let fills = guard.run(&ledger, &marks).await;
+        let mut closed = 0;
+        for fill in fills {
+            self.marks
+                .write()
+                .await
+                .insert(fill.symbol.clone(), fill.price);
+            let applied = self.ledger.write().await.apply_fill(&fill);
+            if applied.is_ok() && self.cfg.mode == "paper" {
+                let ledger = self.ledger.read().await.clone();
+                if let Err(err) = self.memory.save_ledger("paper", self.cfg.start_cash, &ledger) {
+                    tracing::warn!("paper ledger snapshot not saved: {err}");
+                }
+            }
+            let _ = self.memory.append_journal(
+                "guard",
+                Some(&fill.symbol),
+                "stop breached; closed",
+                "",
+                None,
+            );
+            self.bus.publish(
+                "guard_close",
+                serde_json::json!({
+                    "symbol": fill.symbol,
+                    "price": fill.price.to_string(),
+                    "qty": fill.qty.to_string(),
+                }),
+            );
+            closed += 1;
+        }
+        closed
     }
 
     /// One think cycle: decide → validate → persist → execute.
@@ -1064,6 +1117,10 @@ impl QueenLoop {
                             last_news_key = Some(key);
                         }
                     }
+
+                    // Exit authority runs before the model: a breached stop
+                    // closes even when no cycle is due.
+                    self.guard_tick().await;
 
                     if due {
                         last_review = Instant::now();
