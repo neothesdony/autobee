@@ -276,6 +276,8 @@ pub struct ToolCtx<'a> {
     pub archive: Option<&'a Archive>,
     pub spawned: Option<&'a AtomicUsize>,
     pub max_workers: usize,
+    /// Cap on instruments returned by `universe`; `0` = no cap.
+    pub universe_max: usize,
     pub bus: Option<&'a EventBus>,
     pub judge: Option<&'a dyn Judge>,
 }
@@ -296,6 +298,7 @@ impl ToolCtx<'_> {
             archive: self.archive,
             spawned: self.spawned,
             max_workers: self.max_workers,
+            universe_max: self.universe_max,
             bus: self.bus,
             judge: self.judge,
         }
@@ -394,10 +397,13 @@ async fn call_inner(
             let market = ctx
                 .market
                 .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no market feed"))?;
-            let instruments = market
+            let mut instruments = market
                 .instruments()
                 .await
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            if ctx.universe_max > 0 {
+                instruments.truncate(ctx.universe_max);
+            }
             if let Some(archive) = ctx.archive {
                 archive.append_market("instruments", &json!({"instruments": &instruments}));
             }

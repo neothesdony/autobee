@@ -45,6 +45,7 @@ pub struct LoopConfig {
     pub self_edit: bool,
     pub workers_per_decision: usize,
     pub watchlist: Vec<String>,
+    pub universe_max: usize,
     pub mode: String,
     pub start_cash: Decimal,
     pub perception_gate: f64,
@@ -66,6 +67,7 @@ impl Default for LoopConfig {
             self_edit: true,
             workers_per_decision: 4,
             watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
+            universe_max: 0,
             mode: "paper".into(),
             start_cash: Decimal::from(10_000),
             perception_gate: 0.5,
@@ -254,6 +256,7 @@ impl QueenLoop {
                 archive: self.archive.as_deref(),
                 spawned: Some(&spawned),
                 max_workers: self.cfg.workers_per_decision,
+                universe_max: self.cfg.universe_max,
                 bus: Some(&self.bus),
                 judge: self.judge.as_deref(),
             };

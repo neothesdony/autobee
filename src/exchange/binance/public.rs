@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::exchange::binance::parse::{
     Bracket, parse_brackets, parse_exchange_info, parse_funding, parse_klines, parse_open_interest,
-    parse_ticker,
+    parse_quote_volumes, parse_ticker,
 };
 use crate::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketApi, Ticker};
 
@@ -50,6 +50,11 @@ impl BinanceMarket {
         parse_exchange_info(&value).map_err(ExchangeError::Other)
     }
 
+    pub async fn fetch_quote_volumes(&self) -> Result<HashMap<String, Decimal>, ExchangeError> {
+        let value = self.get("/fapi/v1/ticker/24hr", &[]).await?;
+        parse_quote_volumes(&value).map_err(ExchangeError::Other)
+    }
+
     pub async fn fetch_brackets(&self) -> Result<HashMap<String, Vec<Bracket>>, ExchangeError> {
         let value = self.get("/fapi/v1/leverageBracket", &[]).await?;
         parse_brackets(&value).map_err(ExchangeError::Other)
@@ -80,6 +85,10 @@ impl MarketApi for BinanceMarket {
 
     async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
         self.fetch_instruments().await
+    }
+
+    async fn quote_volumes(&self) -> Result<HashMap<String, Decimal>, ExchangeError> {
+        self.fetch_quote_volumes().await
     }
 
     async fn funding(&self, symbol: &str) -> Result<Funding, ExchangeError> {

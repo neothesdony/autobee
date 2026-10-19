@@ -71,6 +71,28 @@ async fn main() -> anyhow::Result<()> {
             &serde_json::json!({"instruments": &instruments}),
         );
     }
+    let watchlist = if cfg.agent_watchlist_auto && cfg.agent_watchlist_max > 0 {
+        match market.fetch_quote_volumes().await {
+            Ok(volumes) => {
+                let picked =
+                    runtime::top_by_volume(&instruments, &volumes, cfg.agent_watchlist_max);
+                if picked.is_empty() {
+                    tracing::warn!("watchlist auto-fill found no volumes; using AGENT_WATCHLIST");
+                    cfg.watchlist()
+                } else {
+                    tracing::info!(?picked, "watchlist auto-filled from 24h volume");
+                    picked
+                }
+            }
+            Err(err) => {
+                tracing::warn!("quote volumes unavailable ({err}); using AGENT_WATCHLIST");
+                cfg.watchlist()
+            }
+        }
+    } else {
+        cfg.watchlist()
+    };
+
     let venue = Arc::new(BinanceVenue::new(instruments, brackets));
     let venue_dyn: Arc<dyn VenueView> = venue;
 
@@ -81,6 +103,7 @@ async fn main() -> anyhow::Result<()> {
         Some(market_dyn),
         Some(venue_dyn),
         archive.clone(),
+        watchlist.clone(),
     )
     .ok_or_else(|| anyhow!("agent not initialised"))?;
 
@@ -97,7 +120,7 @@ async fn main() -> anyhow::Result<()> {
         snap.model.clone_from(&cfg.agent_deep_model);
         snap.perception_provider.clone_from(&cfg.agent_provider);
         snap.review_min = cfg.agent_review_min;
-        snap.watchlist.clone_from(&cfg.agent_watchlist);
+        snap.watchlist = watchlist;
         snap.max_positions = cfg.agent_max_positions;
         snap.trigger.clone_from(&cfg.agent_trigger_candle);
         snap.fee_bps = cfg.sim_fee_bps;

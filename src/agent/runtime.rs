@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -15,7 +16,7 @@ use crate::agent::validate::VenueView;
 use crate::agent::workers::{BrainWorkerService, SharedChat, WorkerPool};
 use crate::archive::Archive;
 use crate::config::Config;
-use crate::exchange::types::{Executor, MarketApi};
+use crate::exchange::types::{Executor, Instrument, MarketApi};
 use crate::market::rss_news::{NewsApi, RssNews};
 
 pub struct AgentRuntime {
@@ -112,6 +113,33 @@ found. Use one when a question needs a separate data sweep (news on a coin,
 funding across the watchlist, OI trend). Pass `tools` and a single narrow
 question. Read the memo before deciding; do not spawn workers you don't need."#;
 
+/// Top `n` tradeable symbols by 24h quote volume (descending, symbol tie-break).
+/// Symbols without a volume are skipped.
+#[allow(clippy::implicit_hasher)]
+pub fn top_by_volume(
+    instruments: &[Instrument],
+    volumes: &HashMap<String, Decimal>,
+    n: usize,
+) -> Vec<String> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut ranked: Vec<(&Instrument, Decimal)> = instruments
+        .iter()
+        .filter_map(|instrument| {
+            volumes
+                .get(&instrument.symbol)
+                .map(|volume| (instrument, *volume))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.symbol.cmp(&b.0.symbol)));
+    ranked
+        .into_iter()
+        .take(n)
+        .map(|(instrument, _)| instrument.symbol.clone())
+        .collect()
+}
+
 /// Construct the Queen only when enabled. The disabled path initialises none
 /// of this and boots with the reference line.
 #[allow(clippy::needless_pass_by_value)]
@@ -122,6 +150,7 @@ pub fn init(
     market: Option<Arc<dyn MarketApi>>,
     venue: Option<Arc<dyn VenueView>>,
     archive: Option<Arc<Archive>>,
+    watchlist: Vec<String>,
 ) -> Option<AgentRuntime> {
     if !cfg.agent_enabled {
         return None;
@@ -245,7 +274,8 @@ pub fn init(
             shadow_trades: cfg.agent_shadow_trades,
             self_edit: cfg.agent_self_edit,
             workers_per_decision: cfg.agent_workers_per_decision,
-            watchlist: cfg.agent_watchlist.clone(),
+            watchlist,
+            universe_max: cfg.agent_universe_max,
             mode: cfg.mode.clone(),
             start_cash: cfg.start_cash,
             perception_gate: cfg.agent_perception_gate,
@@ -284,11 +314,76 @@ pub fn init(
 
 #[cfg(test)]
 mod tests {
-    use super::SYSTEM;
+    use super::{SYSTEM, top_by_volume};
+    use crate::exchange::types::Instrument;
+    use rust_decimal::Decimal;
+    use std::collections::HashMap;
+
+    fn instrument(symbol: &str) -> Instrument {
+        Instrument {
+            symbol: symbol.into(),
+            min_notional: Decimal::from(5),
+            lot_size: Decimal::new(1, 3),
+            tick_size: Decimal::new(1, 2),
+        }
+    }
 
     #[test]
     fn system_prompt_mentions_workers() {
         assert!(SYSTEM.contains("spawn_worker"));
         assert!(SYSTEM.contains("read-only"));
+    }
+
+    #[test]
+    fn top_by_volume_orders_descending() {
+        let instruments = vec![instrument("BTCUSDT"), instrument("ETHUSDT")];
+        let volumes = HashMap::from([
+            ("BTCUSDT".to_string(), Decimal::from(100)),
+            ("ETHUSDT".to_string(), Decimal::from(300)),
+        ]);
+
+        assert_eq!(
+            top_by_volume(&instruments, &volumes, 2),
+            vec!["ETHUSDT".to_string(), "BTCUSDT".to_string()]
+        );
+    }
+
+    #[test]
+    fn top_by_volume_respects_limit_and_skips_unknowns() {
+        let instruments = vec![
+            instrument("BTCUSDT"),
+            instrument("ETHUSDT"),
+            instrument("SOLUSDT"),
+        ];
+        let volumes = HashMap::from([
+            ("BTCUSDT".to_string(), Decimal::from(100)),
+            ("ETHUSDT".to_string(), Decimal::from(300)),
+            ("SOLUSDT".to_string(), Decimal::from(200)),
+        ]);
+
+        assert_eq!(
+            top_by_volume(&instruments, &volumes, 2),
+            vec!["ETHUSDT".to_string(), "SOLUSDT".to_string()]
+        );
+
+        let partial = HashMap::from([("BTCUSDT".to_string(), Decimal::from(100))]);
+        assert_eq!(
+            top_by_volume(&instruments, &partial, 5),
+            vec!["BTCUSDT".to_string()]
+        );
+    }
+
+    #[test]
+    fn top_by_volume_ties_break_by_symbol() {
+        let instruments = vec![instrument("BTCUSDT"), instrument("ETHUSDT")];
+        let volumes = HashMap::from([
+            ("BTCUSDT".to_string(), Decimal::from(100)),
+            ("ETHUSDT".to_string(), Decimal::from(100)),
+        ]);
+
+        assert_eq!(
+            top_by_volume(&instruments, &volumes, 2),
+            vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()]
+        );
     }
 }

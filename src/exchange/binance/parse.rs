@@ -106,6 +106,24 @@ pub fn parse_ticker(value: &Value) -> Result<Ticker, String> {
     })
 }
 
+/// `/fapi/v1/ticker/24hr` → per-symbol 24h quote volume.
+pub fn parse_quote_volumes(value: &Value) -> Result<HashMap<String, Decimal>, String> {
+    let rows = value.as_array().ok_or("quote volumes: not an array")?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let Some(symbol) = row["symbol"].as_str() else {
+            continue;
+        };
+        if let Some(volume) = row["quoteVolume"]
+            .as_str()
+            .and_then(|raw| raw.parse::<Decimal>().ok())
+        {
+            out.insert(symbol.to_string(), volume);
+        }
+    }
+    Ok(out)
+}
+
 /// `/fapi/v1/leverageBracket` → per-symbol tiers.
 pub fn parse_brackets(value: &Value) -> Result<HashMap<String, Vec<Bracket>>, String> {
     let rows = value.as_array().ok_or("brackets: not an array")?;
@@ -141,4 +159,25 @@ pub struct Bracket {
     pub floor: Decimal,
     pub cap: Decimal,
     pub max_leverage: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_quote_volumes;
+    use rust_decimal::Decimal;
+    use serde_json::json;
+
+    #[test]
+    fn quote_volumes_parse_string_decimals() {
+        let value = json!([
+            {"symbol": "BTCUSDT", "quoteVolume": "123.45"},
+            {"symbol": "ETHUSDT", "quoteVolume": "67.8"},
+            {"symbol": "BROKEN", "quoteVolume": "nope"},
+            {"symbol": "NOSYMBOL"}
+        ]);
+
+        let out = parse_quote_volumes(&value).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out["BTCUSDT"], Decimal::new(12345, 2));
+    }
 }

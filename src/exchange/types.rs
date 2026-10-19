@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -83,6 +85,11 @@ pub trait MarketApi: Send + Sync {
         limit: usize,
     ) -> Result<Vec<Candle>, ExchangeError>;
     async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError>;
+    /// 24h quote volume per symbol, used to rank the universe. Providers that
+    /// cannot supply it return an empty map.
+    async fn quote_volumes(&self) -> Result<HashMap<String, Decimal>, ExchangeError> {
+        Ok(HashMap::new())
+    }
     async fn funding(&self, symbol: &str) -> Result<Funding, ExchangeError>;
     async fn open_interest(&self, symbol: &str) -> Result<Decimal, ExchangeError>;
     async fn ticker(&self, symbol: &str) -> Result<Ticker, ExchangeError>;

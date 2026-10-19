@@ -63,6 +63,9 @@ pub struct Config {
     pub agent_trace: bool,
     pub sim_fee_bps: Decimal,
     pub agent_watchlist: Vec<String>,
+    pub agent_watchlist_auto: bool,
+    pub agent_watchlist_max: usize,
+    pub agent_universe_max: usize,
     pub agent_usd_per_mtok_in: Decimal,
     pub agent_usd_per_mtok_out: Decimal,
     pub deep_api_base: String,
@@ -197,6 +200,9 @@ impl Config {
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
                 .collect(),
+            agent_watchlist_auto: parse_or("AGENT_WATCHLIST_AUTO", false)?,
+            agent_watchlist_max: parse_or("AGENT_WATCHLIST_MAX", 0)?,
+            agent_universe_max: parse_or("AGENT_UNIVERSE_MAX", 0)?,
             deep_api_base,
             deep_api_key: get("AGENT_DEEP_API_KEY"),
             news_rss_enabled: parse_or("NEWS_RSS_ENABLED", true)?,
@@ -214,6 +220,21 @@ impl Config {
     }
 }
 
+impl Config {
+    /// The configured watchlist, capped by `AGENT_WATCHLIST_MAX` (0 = no cap).
+    pub fn watchlist(&self) -> Vec<String> {
+        capped_watchlist(self.agent_watchlist.clone(), self.agent_watchlist_max)
+    }
+}
+
+/// Keep the first `max` symbols; `0` means keep the whole list.
+fn capped_watchlist(mut list: Vec<String>, max: usize) -> Vec<String> {
+    if max > 0 {
+        list.truncate(max);
+    }
+    list
+}
+
 /// Base URL presets for OpenAI-compatible chat providers.
 fn deep_preset(provider: &str) -> &'static str {
     match provider {
@@ -222,5 +243,30 @@ fn deep_preset(provider: &str) -> &'static str {
         "opencode" | "opencode-go" => "https://opencode.ai/zen/go/v1",
         // ollama, local, other, none
         _ => "http://localhost:11434/v1",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capped_watchlist;
+
+    fn list(items: &[&str]) -> Vec<String> {
+        items.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn watchlist_cap_keeps_the_first_symbols() {
+        assert_eq!(
+            capped_watchlist(list(&["BTCUSDT", "ETHUSDT", "SOLUSDT"]), 2),
+            list(&["BTCUSDT", "ETHUSDT"])
+        );
+    }
+
+    #[test]
+    fn watchlist_cap_zero_keeps_everything() {
+        assert_eq!(
+            capped_watchlist(list(&["BTCUSDT", "ETHUSDT"]), 0),
+            list(&["BTCUSDT", "ETHUSDT"])
+        );
     }
 }
