@@ -130,6 +130,12 @@ pub fn cadence_due(closed: u64, every: usize) -> bool {
     every > 0 && closed > 0 && closed % u64::try_from(every).unwrap_or(u64::MAX) == 0
 }
 
+/// Supersedure: only a degraded calibration score opens the proposal path.
+/// The Queen never rewrites its playbook on cadence alone.
+pub fn supersede_due(brier: f64, threshold: f64) -> bool {
+    brier >= threshold
+}
+
 /// A forward A/B window: each decision is recorded for the live and candidate
 /// playbooks, then both are replayed on the same marks.
 #[derive(Debug, Clone, Default)]

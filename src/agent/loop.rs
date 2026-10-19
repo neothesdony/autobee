@@ -65,6 +65,7 @@ pub struct LoopConfig {
     pub evolve_trades: usize,
     pub shadow_trades: usize,
     pub self_edit: bool,
+    pub supersede_brier: f64,
     pub workers_per_decision: usize,
     pub watchlist: Vec<String>,
     pub universe_max: usize,
@@ -87,7 +88,8 @@ impl Default for LoopConfig {
             stop_proximity_atr: 0.3,
             evolve_trades: 50,
             shadow_trades: 25,
-            self_edit: true,
+            self_edit: false,
+            supersede_brier: 0.35,
             workers_per_decision: 4,
             watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
             universe_max: 0,
@@ -655,9 +657,11 @@ impl QueenLoop {
             }
         }
 
-        if self.cfg.self_edit {
+        {
             let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
+            let (_, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
             if evolution::cadence_due(closed, self.cfg.evolve_trades)
+                && evolution::supersede_due(brier, self.cfg.supersede_brier)
                 && self.last_evolved.load(Ordering::Relaxed) != closed
             {
                 self.last_evolved.store(closed, Ordering::Relaxed);
@@ -735,14 +739,13 @@ impl QueenLoop {
     /// deliberate: a restart abandons the window, which is safer than promoting
     /// on half a sample.
     async fn maybe_evolve(&self, marks: &HashMap<String, Decimal>, live: &QueenDecision) {
-        if !self.cfg.self_edit {
-            return;
-        }
         let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
         let idle = self.shadow.lock().await.is_none();
+        let (_, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
 
         if idle
             && evolution::cadence_due(closed, self.cfg.evolve_trades)
+            && evolution::supersede_due(brier, self.cfg.supersede_brier)
             && self.last_evolved.load(Ordering::Relaxed) != closed
         {
             let Some(body) = self.propose_playbook(marks).await else {

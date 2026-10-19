@@ -331,6 +331,7 @@ pub fn init(
             evolve_trades: cfg.agent_evolve_trades,
             shadow_trades: cfg.agent_shadow_trades,
             self_edit: cfg.agent_self_edit,
+            supersede_brier: cfg.agent_supersede_brier,
             workers_per_decision: cfg.agent_workers_per_decision,
             watchlist,
             universe_max: cfg.agent_universe_max,
