@@ -1,0 +1,82 @@
+//! Quorum sizing: combine the channel memos into one evidence report. The
+//! arithmetic is deterministic; the worker only supplies the numbers.
+
+use crate::agent::workers::WorkerMemo;
+use crate::exchange::types::Side;
+use rust_decimal::Decimal;
+
+/// The numeric keys a channel may report. Each is read as a sign, not a vote.
+const SIGNAL_KEYS: [&str; 4] = ["trend", "funding_sign", "oi_delta_sign", "news_sentiment"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceReport {
+    pub coin: String,
+    /// Sum of the directional signals: +1 bullish, -1 bearish, 0 flat.
+    pub score: i32,
+    /// True when two channels point in opposite directions.
+    pub conflicting: bool,
+    /// True when at least one channel reported a signal. An uncovered coin is
+    /// not the same as a neutral one and must not be vetoed.
+    pub covered: bool,
+}
+
+/// Combine every channel signal for `coin`. A `missing` memo or an absent key
+/// contributes nothing (neutral, not bearish).
+pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
+    let mut signals = Vec::new();
+    let mut covered = false;
+
+    for memo in memos {
+        for key in SIGNAL_KEYS {
+            if let Some(value) = memo.numbers.get(key) {
+                covered = true;
+                signals.push(sign(*value));
+            }
+        }
+    }
+
+    let score = signals.iter().sum();
+    let conflicting = signals.iter().any(|s| *s > 0) && signals.iter().any(|s| *s < 0);
+
+    EvidenceReport {
+        coin: coin.to_string(),
+        score,
+        conflicting,
+        covered,
+    }
+}
+
+/// A side is in conflict when the evidence disagrees with it, or the channels
+/// disagree with each other.
+pub fn conflicts_with(report: &EvidenceReport, side: Side) -> bool {
+    if report.conflicting {
+        return true;
+    }
+    let direction = match side {
+        Side::Long => 1,
+        Side::Short => -1,
+    };
+    report.score.signum() != 0 && report.score.signum() != direction
+}
+
+fn sign(value: f64) -> i32 {
+    if value > 0.0 {
+        1
+    } else if value < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Scale a proposed notional by the breadth of agreement. Below two agreeing
+/// signals there is no new risk; `score >= 3` keeps the Queen's size.
+pub fn size_multiplier(score: i32) -> Decimal {
+    if score >= 3 {
+        Decimal::ONE
+    } else if score == 2 {
+        Decimal::new(5, 1)
+    } else {
+        Decimal::ZERO
+    }
+}

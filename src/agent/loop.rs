@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::channels;
 use crate::agent::evolution;
+use crate::agent::sizing;
 use crate::agent::guard::Guard;
 use crate::agent::memory::{Memory, Playbook, Thesis};
 use crate::agent::metrics;
@@ -428,7 +429,43 @@ impl QueenLoop {
             positions: sizes,
         };
 
-        for intent in &decision.actions {
+        for planned in &decision.actions {
+            let mut intent = planned.clone();
+            // Quorum sizing: new risk follows channel agreement. Closes and
+            // trims are never clamped, and a coin with no memos is uncovered,
+            // not neutral.
+            if matches!(intent.action, Action::Open | Action::Add) {
+                if let Some(coin) = intent.coin.clone() {
+                    let report = sizing::evidence_report(&coin, &memos);
+                    if report.covered {
+                        if sizing::conflicts_with(&report, intent.side.unwrap_or(Side::Long)) {
+                            let _ = self.memory.append_journal(
+                                "hold",
+                                Some(&coin),
+                                "evidence veto: channels conflict",
+                                "",
+                                decision_id,
+                            );
+                            continue;
+                        }
+                        let multiplier = sizing::size_multiplier(report.score);
+                        if multiplier.is_zero() {
+                            let _ = self.memory.append_journal(
+                                "hold",
+                                Some(&coin),
+                                "evidence veto: no channel agreement",
+                                "",
+                                decision_id,
+                            );
+                            continue;
+                        }
+                        if let Some(size) = intent.size_usd {
+                            intent.size_usd = Some((size * multiplier).round_dp(2));
+                        }
+                    }
+                }
+            }
+
             let view = FixedMargin(remaining);
             match physical_validate(
                 intent.clone(),
