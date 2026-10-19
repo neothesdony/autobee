@@ -1,26 +1,26 @@
+import type { CardDef } from "../cards";
 import { ago, num } from "../format";
 import type { FeedEvent, Snapshot } from "../useFeed";
 import { Card, CardHead, Chip, Empty } from "./ui";
 
-export function MindColumn({
-  snapshot,
-  events
-}: {
-  snapshot: Snapshot | null;
-  events: FeedEvent[];
-}) {
+export const mindCards: CardDef[] = [
+  {
+    id: "mind.thought",
+    title: "Last thought",
+    render: ({ snapshot, events }) => <ThoughtCard snapshot={snapshot} events={events} />
+  },
+  { id: "mind.thesis", title: "Live thesis", render: ({ snapshot }) => <ThesisCard snapshot={snapshot} /> },
+  { id: "mind.decisions", title: "Decision ledger", render: ({ snapshot }) => <DecisionCard snapshot={snapshot} /> },
+  { id: "mind.playbook", title: "Playbook", render: ({ snapshot }) => <PlaybookCard snapshot={snapshot} /> },
+  { id: "mind.calibration", title: "Calibration", render: ({ snapshot }) => <CalibrationCard snapshot={snapshot} /> }
+];
+
+export function MindHead() {
   return (
-    <div className="col mind">
-      <div className="col-head">
-        <span className="col-mark mind" aria-hidden />
-        <span className="eyebrow">the mind</span>
-        <span className="col-note">reasoning &amp; edge</span>
-      </div>
-      <ThoughtCard snapshot={snapshot} events={events} />
-      <ThesisCard snapshot={snapshot} />
-      <DecisionCard snapshot={snapshot} />
-      <PlaybookCard snapshot={snapshot} />
-      <CalibrationCard snapshot={snapshot} />
+    <div className="col-head">
+      <span className="col-mark mind" aria-hidden />
+      <span className="eyebrow">the mind</span>
+      <span className="col-note">reasoning &amp; edge</span>
     </div>
   );
 }

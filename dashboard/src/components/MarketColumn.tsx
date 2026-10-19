@@ -1,25 +1,25 @@
+import type { CardDef } from "../cards";
 import { ago, duration, num, price } from "../format";
 import type { Snapshot } from "../useFeed";
 import { Card, CardHead, Chip, Empty, Rows } from "./ui";
 
-export function MarketColumn({
-  snapshot,
-  connected
-}: {
-  snapshot: Snapshot | null;
-  connected: boolean;
-}) {
+export const marketCards: CardDef[] = [
+  { id: "market.marks", title: "Market marks", render: ({ snapshot }) => <MarketCard snapshot={snapshot} /> },
+  { id: "market.funding", title: "Funding", render: ({ snapshot }) => <FundingCard snapshot={snapshot} /> },
+  { id: "market.news", title: "News desk", render: ({ snapshot }) => <NewsCard snapshot={snapshot} /> },
+  {
+    id: "market.health",
+    title: "Market data",
+    render: ({ snapshot, connected }) => <MarketHealthCard snapshot={snapshot} connected={connected} />
+  }
+];
+
+export function MarketHead() {
   return (
-    <div className="col market">
-      <div className="col-head">
-        <span className="col-mark market" aria-hidden />
-        <span className="eyebrow">market</span>
-        <span className="col-note">prices, funding, news</span>
-      </div>
-      <MarketCard snapshot={snapshot} />
-      <FundingCard snapshot={snapshot} />
-      <NewsCard snapshot={snapshot} />
-      <MarketHealthCard snapshot={snapshot} connected={connected} />
+    <div className="col-head">
+      <span className="col-mark market" aria-hidden />
+      <span className="eyebrow">market</span>
+      <span className="col-note">prices, funding, news</span>
     </div>
   );
 }

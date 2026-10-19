@@ -1,26 +1,26 @@
+import type { CardDef } from "../cards";
 import { ago, bytes, compact, duration, modeLabel, num, plainPct, signedUsd, usd } from "../format";
 import type { Snapshot } from "../useFeed";
 import { Card, CardHead, Chip, Empty, Meter, Rows } from "./ui";
 
-export function OpsColumn({
-  snapshot,
-  connected
-}: {
-  snapshot: Snapshot | null;
-  connected: boolean;
-}) {
+export const opsCards: CardDef[] = [
+  { id: "ops.spend", title: "Model spend", render: ({ snapshot }) => <SpendCard snapshot={snapshot} /> },
+  { id: "ops.readiness", title: "Readiness", render: ({ snapshot }) => <ReadinessCard snapshot={snapshot} /> },
+  { id: "ops.trades", title: "Closed trades", render: ({ snapshot }) => <RecentTradesCard snapshot={snapshot} /> },
+  {
+    id: "ops.system",
+    title: "System",
+    render: ({ snapshot, connected }) => <SystemHealthCard snapshot={snapshot} connected={connected} />
+  },
+  { id: "ops.config", title: "Configuration", render: ({ snapshot }) => <ConfigCard snapshot={snapshot} /> }
+];
+
+export function OpsHead() {
   return (
-    <div className="col ops">
-      <div className="col-head">
-        <span className="col-mark ops" aria-hidden />
-        <span className="eyebrow">ops</span>
-        <span className="col-note">money &amp; machinery</span>
-      </div>
-      <SpendCard snapshot={snapshot} />
-      <ReadinessCard snapshot={snapshot} />
-      <RecentTradesCard snapshot={snapshot} />
-      <SystemHealthCard snapshot={snapshot} connected={connected} />
-      <ConfigCard snapshot={snapshot} />
+    <div className="col-head">
+      <span className="col-mark ops" aria-hidden />
+      <span className="eyebrow">ops</span>
+      <span className="col-note">money &amp; machinery</span>
     </div>
   );
 }

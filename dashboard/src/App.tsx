@@ -1,52 +1,98 @@
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 
-import { EvidenceColumn } from "./components/EvidenceColumn";
+import type { CardDef } from "./cards";
+import { EvidenceHead, evidenceCards } from "./components/EvidenceColumn";
 import { Header } from "./components/Header";
-import { MarketColumn } from "./components/MarketColumn";
-import { MindColumn } from "./components/MindColumn";
-import { OpsColumn } from "./components/OpsColumn";
-import { QueenColumn } from "./components/QueenColumn";
+import { MarketHead, marketCards } from "./components/MarketColumn";
+import { MindHead, mindCards } from "./components/MindColumn";
+import { OpsHead, opsCards } from "./components/OpsColumn";
+import { QueenHead, queenCards } from "./components/QueenColumn";
 import { ago } from "./format";
 import { useFeed } from "./useFeed";
 import { useRailLayout } from "./useRailLayout";
 
-const RAIL_NAMES = ["Queen", "Mind", "Evidence", "Market", "Ops"];
+interface Rail {
+  id: string;
+  name: string;
+  className: string;
+  head: ReactNode;
+  cards: CardDef[];
+}
+
+const RAILS: Rail[] = [
+  { id: "queen", name: "Queen", className: "book", head: <QueenHead />, cards: queenCards },
+  { id: "mind", name: "Mind", className: "mind", head: <MindHead />, cards: mindCards },
+  {
+    id: "evidence",
+    name: "Evidence",
+    className: "evidence",
+    head: <EvidenceHead />,
+    cards: evidenceCards
+  },
+  { id: "market", name: "Market", className: "market", head: <MarketHead />, cards: marketCards },
+  { id: "ops", name: "Ops", className: "ops", head: <OpsHead />, cards: opsCards }
+];
+
+const CARD_INDEX = new Map<string, CardDef>(
+  RAILS.flatMap((rail) => rail.cards.map((card): [string, CardDef] => [card.id, card]))
+);
+
+const RAIL_SPECS = RAILS.map((rail) => ({
+  id: rail.id,
+  cards: rail.cards.map((card) => card.id)
+}));
 
 export default function App() {
   const { snapshot, events, connected } = useFeed();
-  const layout = useRailLayout(RAIL_NAMES.length);
-
-  const columns = [
-    <QueenColumn snapshot={snapshot} />,
-    <MindColumn snapshot={snapshot} events={events} />,
-    <EvidenceColumn snapshot={snapshot} events={events} />,
-    <MarketColumn snapshot={snapshot} connected={connected} />,
-    <OpsColumn snapshot={snapshot} connected={connected} />
-  ];
+  const layout = useRailLayout(RAIL_SPECS);
 
   return (
     <div className="app">
       <div className="ambient" aria-hidden />
       <Header snapshot={snapshot} connected={connected} />
       <main className="board">
-        {columns.map((column, index) => (
-          <Fragment key={RAIL_NAMES[index]}>
+        {RAILS.map((rail, index) => (
+          <Fragment key={rail.id}>
             <div
               className="rail"
+              data-rail-index={index}
               ref={layout.railRef(index)}
               style={layout.railStyle(index)}
               data-sized={layout.cards[index] !== null ? "true" : undefined}
-              onPointerDown={(event) => layout.startCardDrag(index, event)}
-              onKeyDown={(event) => layout.handleCardKeyDown(index, event)}
+              onPointerDown={(event) => layout.startCardResize(index, event)}
+              onKeyDown={(event) => layout.handleCardResizeKeyDown(index, event)}
             >
-              {column}
+              <div className={`col ${rail.className}`}>
+                {rail.head}
+                {(layout.order[index] ?? []).map((cardId) => {
+                  const card = CARD_INDEX.get(cardId);
+                  if (!card) return null;
+                  return (
+                    <div
+                      className={`card-slot ${layout.movingCard === cardId ? "dragging" : ""}`}
+                      data-card-id={cardId}
+                      key={cardId}
+                    >
+                      <button
+                        type="button"
+                        className="card-drag"
+                        aria-label={`Move ${card.title}. Up and down reorder; left and right change rail.`}
+                        title="Drag to move. Arrow keys reorder; left/right changes rail."
+                        onPointerDown={layout.startCardMove}
+                        onKeyDown={layout.handleCardMoveKeyDown}
+                      />
+                      {card.render({ snapshot, events, connected })}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-            {index < columns.length - 1 ? (
+            {index < RAILS.length - 1 ? (
               <div
-                className={`rail-handle ${layout.draggingRail === index ? "active" : ""}`}
+                className={`rail-handle ${layout.resizingRail === index ? "active" : ""}`}
                 role="separator"
                 aria-orientation="vertical"
-                aria-label={`Resize ${RAIL_NAMES[index]} and ${RAIL_NAMES[index + 1]} rails`}
+                aria-label={`Resize ${RAILS[index].name} and ${RAILS[index + 1].name} rails`}
                 title="Drag to resize. Arrow keys nudge."
                 tabIndex={0}
                 onPointerDown={(event) => layout.startRailDrag(index, event)}

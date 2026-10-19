@@ -13,26 +13,62 @@ const MIN_RAIL_REM = 12;
 const MIN_CARD_REM = 7;
 const MAX_CARD_REM = 60;
 
+export interface RailSpec {
+  id: string;
+  cards: string[];
+}
+
 interface StoredLayout {
   rails: number[];
   cards: Array<number | null>;
+  order: string[][];
 }
 
-function defaultLayout(count: number): StoredLayout {
+function defaultLayout(rails: RailSpec[]): StoredLayout {
   return {
-    rails: Array.from({ length: count }, () => 1),
-    cards: Array.from({ length: count }, () => null)
+    rails: rails.map(() => 1),
+    cards: rails.map(() => null),
+    order: rails.map((rail) => rail.cards.slice())
   };
 }
 
-function loadLayout(count: number): StoredLayout {
-  const fallback = defaultLayout(count);
+function normalizeOrder(raw: unknown, rails: RailSpec[]): string[][] {
+  const defaults = rails.map((rail) => rail.cards);
+  const known = new Set(defaults.flat());
+  const seen = new Set<string>();
+  const order = defaults.map(() => [] as string[]);
+
+  if (Array.isArray(raw) && raw.length === rails.length) {
+    raw.forEach((list, railIndex) => {
+      if (!Array.isArray(list)) return;
+      for (const id of list) {
+        if (typeof id !== "string" || !known.has(id) || seen.has(id)) continue;
+        seen.add(id);
+        order[railIndex].push(id);
+      }
+    });
+  }
+
+  defaults.forEach((ids, railIndex) => {
+    ids.forEach((id) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      order[railIndex].push(id);
+    });
+  });
+
+  return order;
+}
+
+function loadLayout(rails: RailSpec[]): StoredLayout {
+  const fallback = defaultLayout(rails);
   if (typeof window === "undefined") return fallback;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<StoredLayout>;
-    const rails =
+    const count = rails.length;
+    const widths =
       Array.isArray(parsed.rails) &&
       parsed.rails.length === count &&
       parsed.rails.every((n) => typeof n === "number" && Number.isFinite(n) && n > 0)
@@ -48,7 +84,7 @@ function loadLayout(count: number): StoredLayout {
             n === null ? null : Math.min(MAX_CARD_REM, Math.max(MIN_CARD_REM, n))
           )
         : fallback.cards;
-    return { rails, cards };
+    return { rails: widths, cards, order: normalizeOrder(parsed.order, rails) };
   } catch {
     return fallback;
   }
@@ -61,14 +97,19 @@ function rootPx() {
 /**
  * Rail widths are stored as relative weights; card heights are rem values.
  * Widths use measured pixels when a drag starts, so the five rails keep their
- * current proportions and always fill the board.
+ * current proportions and always fill the board. Card order is stored per rail.
  */
-export function useRailLayout(count: number) {
-  const [layout, setLayout] = useState<StoredLayout>(() => loadLayout(count));
-  const [draggingRail, setDraggingRail] = useState<number | null>(null);
-  const [draggingCard, setDraggingCard] = useState<number | null>(null);
+export function useRailLayout(rails: RailSpec[]) {
+  const [layout, setLayout] = useState<StoredLayout>(() => loadLayout(rails));
+  const [resizingRail, setResizingRail] = useState<number | null>(null);
+  const [resizingCard, setResizingCard] = useState<number | null>(null);
+  const [movingCard, setMovingCard] = useState<string | null>(null);
   const railRefs = useRef<Array<HTMLDivElement | null>>([]);
   const refCallbacks = useRef<Array<(el: HTMLDivElement | null) => void>>([]);
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+
+  const count = rails.length;
 
   if (refCallbacks.current.length !== count) {
     refCallbacks.current = Array.from({ length: count }, (_, index) => (el) => {
@@ -103,7 +144,7 @@ export function useRailLayout(count: number) {
       event.preventDefault();
       const startX = event.clientX;
       const startWidths = widths;
-      setDraggingRail(index);
+      setResizingRail(index);
       document.body.classList.add("resizing-x");
 
       const onMove = (move: PointerEvent) => {
@@ -122,7 +163,7 @@ export function useRailLayout(count: number) {
         window.removeEventListener("pointerup", finish);
         window.removeEventListener("pointercancel", finish);
         document.body.classList.remove("resizing-x");
-        setDraggingRail(null);
+        setResizingRail(null);
       };
 
       window.addEventListener("pointermove", onMove);
@@ -160,7 +201,7 @@ export function useRailLayout(count: number) {
     }
   };
 
-  const startCardDrag = useCallback(
+  const startCardResize = useCallback(
     (index: number, event: ReactPointerEvent<HTMLElement>) => {
       const target = event.target as HTMLElement;
       if (!target.closest(".card-grip")) return;
@@ -172,7 +213,7 @@ export function useRailLayout(count: number) {
       const root = rootPx();
       const startY = event.clientY;
       const startHeight = card.getBoundingClientRect().height / root;
-      setDraggingCard(index);
+      setResizingCard(index);
       document.body.classList.add("resizing-y");
 
       const onMove = (move: PointerEvent) => {
@@ -192,7 +233,7 @@ export function useRailLayout(count: number) {
         window.removeEventListener("pointerup", finish);
         window.removeEventListener("pointercancel", finish);
         document.body.classList.remove("resizing-y");
-        setDraggingCard(null);
+        setResizingCard(null);
       };
 
       window.addEventListener("pointermove", onMove);
@@ -202,7 +243,7 @@ export function useRailLayout(count: number) {
     []
   );
 
-  const handleCardKeyDown = (index: number, event: ReactKeyboardEvent<HTMLElement>) => {
+  const handleCardResizeKeyDown = (index: number, event: ReactKeyboardEvent<HTMLElement>) => {
     const target = event.target as HTMLElement;
     if (!target.closest(".card-grip")) return;
     if (!["ArrowUp", "ArrowDown", "Home"].includes(event.key)) return;
@@ -232,7 +273,118 @@ export function useRailLayout(count: number) {
     });
   };
 
-  const reset = useCallback(() => setLayout(defaultLayout(count)), [count]);
+  const startCardMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    const handle = (event.target as HTMLElement).closest(".card-drag") as HTMLElement | null;
+    const slot = handle?.closest(".card-slot") as HTMLElement | null;
+    const cardId = slot?.dataset.cardId;
+    if (!handle || !slot || !cardId) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    handle.focus({ preventScroll: true });
+
+    const startOrder = layoutRef.current.order.map((list) => list.slice());
+    setMovingCard(cardId);
+    document.body.classList.add("moving-card");
+
+    const locate = (x: number, y: number): { rail: number; index: number } | null => {
+      const element = document.elementFromPoint(x, y);
+      const rail = element?.closest(".rail") as HTMLElement | null;
+      if (!rail || rail.dataset.railIndex === undefined) return null;
+      const railIndex = Number(rail.dataset.railIndex);
+      const slots = Array.from(rail.querySelectorAll<HTMLElement>(".card-slot")).filter(
+        (node) => node.dataset.cardId !== cardId
+      );
+      let index = slots.length;
+      for (let i = 0; i < slots.length; i += 1) {
+        const rect = slots[i].getBoundingClientRect();
+        if (y < rect.top + rect.height / 2) {
+          index = i;
+          break;
+        }
+      }
+      return { rail: railIndex, index };
+    };
+
+    const onMove = (move: PointerEvent) => {
+      const spot = locate(move.clientX, move.clientY);
+      if (!spot) return;
+      setLayout((prev) => {
+        const fromRail = prev.order.findIndex((list) => list.includes(cardId));
+        if (fromRail < 0) return prev;
+        const fromIndex = prev.order[fromRail].indexOf(cardId);
+        if (fromRail === spot.rail && fromIndex === spot.index) return prev;
+        const order = prev.order.map((list) => list.slice());
+        order[fromRail].splice(fromIndex, 1);
+        order[spot.rail].splice(Math.min(spot.index, order[spot.rail].length), 0, cardId);
+        return { ...prev, order };
+      });
+    };
+
+    const onKey = (key: KeyboardEvent) => {
+      if (key.key !== "Escape") return;
+      setLayout((prev) => ({ ...prev, order: startOrder }));
+      finish();
+    };
+
+    const finish = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("keydown", onKey);
+      document.body.classList.remove("moving-card");
+      setMovingCard(null);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish, { once: true });
+    window.addEventListener("pointercancel", finish, { once: true });
+    window.addEventListener("keydown", onKey);
+  }, []);
+
+  const handleCardMoveKeyDown = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
+    const handle = (event.target as HTMLElement).closest(".card-drag");
+    const slot = handle?.closest(".card-slot") as HTMLElement | null;
+    const cardId = slot?.dataset.cardId;
+    if (!cardId) return;
+    if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+
+    setLayout((prev) => {
+      const fromRail = prev.order.findIndex((list) => list.includes(cardId));
+      if (fromRail < 0) return prev;
+      const fromIndex = prev.order[fromRail].indexOf(cardId);
+      const order = prev.order.map((list) => list.slice());
+
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        const to = Math.min(
+          order[fromRail].length - 1,
+          Math.max(0, fromIndex + (event.key === "ArrowDown" ? 1 : -1))
+        );
+        if (to === fromIndex) return prev;
+        order[fromRail].splice(fromIndex, 1);
+        order[fromRail].splice(to, 0, cardId);
+      } else {
+        const toRail = fromRail + (event.key === "ArrowRight" ? 1 : -1);
+        if (toRail < 0 || toRail >= order.length) return prev;
+        order[fromRail].splice(fromIndex, 1);
+        order[toRail].splice(Math.min(fromIndex, order[toRail].length), 0, cardId);
+      }
+
+      return { ...prev, order };
+    });
+
+    // A cross-rail move remounts the card, so put keyboard focus back on it.
+    window.requestAnimationFrame(() => {
+      const next = document.querySelector<HTMLElement>(
+        `.card-slot[data-card-id="${CSS.escape(cardId)}"] .card-drag`
+      );
+      next?.focus({ preventScroll: true });
+    });
+  }, []);
+
+  const defaults = rails.map((rail) => rail.cards);
+  const reset = useCallback(() => setLayout(defaultLayout(rails)), [rails]);
 
   const railStyle = (index: number): CSSProperties => {
     const style: Record<string, string | number> = {
@@ -244,21 +396,31 @@ export function useRailLayout(count: number) {
     return style as CSSProperties;
   };
 
+  const orderCustom = layout.order.some((list, railIndex) => {
+    const def = defaults[railIndex] ?? [];
+    return list.length !== def.length || list.some((id, i) => id !== def[i]);
+  });
+
   const isCustom =
     layout.rails.some((weight) => weight !== 1) ||
-    layout.cards.some((height) => height !== null);
+    layout.cards.some((height) => height !== null) ||
+    orderCustom;
 
   return {
     cards: layout.cards,
-    draggingCard,
-    draggingRail,
-    handleCardKeyDown,
+    handleCardMoveKeyDown,
+    handleCardResizeKeyDown,
     handleRailKeyDown,
     isCustom,
+    movingCard,
+    order: layout.order,
     railRef,
     railStyle,
+    resizingCard,
+    resizingRail,
     reset,
-    startCardDrag,
+    startCardMove,
+    startCardResize,
     startRailDrag
   };
 }

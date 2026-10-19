@@ -1,27 +1,31 @@
 import { useMemo } from "react";
 
+import type { CardDef } from "../cards";
 import { ago, compact, num } from "../format";
 import type { FeedEvent, JournalEntry, Snapshot } from "../useFeed";
 import { Card, CardHead, Chip, Empty } from "./ui";
 
-export function EvidenceColumn({
-  snapshot,
-  events
-}: {
-  snapshot: Snapshot | null;
-  events: FeedEvent[];
-}) {
+export const evidenceCards: CardDef[] = [
+  {
+    id: "evidence.activity",
+    title: "Activity",
+    render: ({ snapshot, events }) => <ActivityCard snapshot={snapshot} events={events} />
+  },
+  { id: "evidence.tools", title: "Tool usage", render: ({ snapshot }) => <ToolUsageCard snapshot={snapshot} /> },
+  {
+    id: "evidence.workers",
+    title: "Workers",
+    render: ({ snapshot, events }) => <WorkersCard snapshot={snapshot} events={events} />
+  },
+  { id: "evidence.rejects", title: "Code vetoes", render: ({ snapshot }) => <RejectsCard snapshot={snapshot} /> }
+];
+
+export function EvidenceHead() {
   return (
-    <div className="col evidence">
-      <div className="col-head">
-        <span className="col-mark evidence" aria-hidden />
-        <span className="eyebrow">evidence</span>
-        <span className="col-note">what the Queen touched</span>
-      </div>
-      <ActivityCard snapshot={snapshot} events={events} />
-      <ToolUsageCard snapshot={snapshot} />
-      <WorkersCard snapshot={snapshot} events={events} />
-      <RejectsCard snapshot={snapshot} />
+    <div className="col-head">
+      <span className="col-mark evidence" aria-hidden />
+      <span className="eyebrow">evidence</span>
+      <span className="col-note">what the Queen touched</span>
     </div>
   );
 }

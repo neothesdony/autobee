@@ -85,7 +85,17 @@ height for every card in that rail; the card body scrolls when its content is
 taller. Focus a grip and use Up/Down to resize, or Home to restore automatic
 height.
 
-Widths and card heights are saved in `localStorage` under
+## Moving cards
+
+Each card has a grip at its top centre. Drag it up or down to reorder the card
+within its rail, or drop it on another rail to move it there. Rail headings stay
+fixed. Press Escape during a drag to put the card back.
+
+Focus a card's top grip and use Up/Down to reorder within the rail, or
+Left/Right to move it to the adjacent rail. New cards are appended to their
+default rail if a saved layout predates them.
+
+Widths, card heights, and card order are saved in `localStorage` under
 `autobees.rail-layout.v1`. A `reset layout` footer control restores the even
-five-rail layout. Below 1500px the responsive grid ignores saved rail widths and
-card heights.
+five-rail layout and the default card order. Below 1500px the responsive grid
+ignores saved rail widths and card heights.

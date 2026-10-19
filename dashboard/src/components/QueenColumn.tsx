@@ -1,21 +1,23 @@
+import type { CardDef } from "../cards";
 import { ago, countdown, duration, modeLabel, modeTone, num, pct, plainPct, price, signedUsd, usd } from "../format";
 import type { Snapshot } from "../useFeed";
 import { EquityChart } from "./EquityChart";
 import { Card, CardHead, Chip, Empty, Meter, Rows } from "./ui";
 
-export function QueenColumn({ snapshot }: { snapshot: Snapshot | null }) {
+export const queenCards: CardDef[] = [
+  { id: "queen.identity", title: "The Queen", render: ({ snapshot }) => <QueenCard snapshot={snapshot} /> },
+  { id: "queen.equity", title: "Equity", render: ({ snapshot }) => <EquityCard snapshot={snapshot} /> },
+  { id: "queen.positions", title: "Open positions", render: ({ snapshot }) => <PositionCard snapshot={snapshot} /> },
+  { id: "queen.risk", title: "Risk", render: ({ snapshot }) => <RiskCard snapshot={snapshot} /> },
+  { id: "queen.wake", title: "The clock", render: ({ snapshot }) => <WakeCard snapshot={snapshot} /> }
+];
+
+export function QueenHead() {
   return (
-    <div className="col book">
-      <div className="col-head">
-        <span className="col-mark book" aria-hidden />
-        <span className="eyebrow">the queen</span>
-        <span className="col-note">book &amp; risk</span>
-      </div>
-      <QueenCard snapshot={snapshot} />
-      <EquityCard snapshot={snapshot} />
-      <PositionCard snapshot={snapshot} />
-      <RiskCard snapshot={snapshot} />
-      <WakeCard snapshot={snapshot} />
+    <div className="col-head">
+      <span className="col-mark book" aria-hidden />
+      <span className="eyebrow">the queen</span>
+      <span className="col-note">book &amp; risk</span>
     </div>
   );
 }
