@@ -3,6 +3,7 @@
 
 pub mod brain;
 pub mod evolution;
+pub mod guard;
 pub mod r#loop;
 pub mod memory;
 pub mod metrics;
