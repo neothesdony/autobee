@@ -105,7 +105,12 @@ Return a final JSON decision:
 "edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
 "thesis":"one sentence","invalidation":"one sentence","confidence":0.6,"evidence":[]}],"rationale":"..."}
 Use tools to read data. If you cannot state an edge, return {"actions":[],"rationale":"why not"}.
-Never invent a declared edge. Size from account equity."#;
+Never invent a declared edge. Size from account equity.
+You can commission read-only worker bees with spawn_worker. A worker runs one
+narrow question against its own tools and returns a memo with the numbers it
+found. Use one when a question needs a separate data sweep (news on a coin,
+funding across the watchlist, OI trend). Pass `tools` and a single narrow
+question. Read the memo before deciding; do not spawn workers you don't need."#;
 
 /// Construct the Queen only when enabled. The disabled path initialises none
 /// of this and boots with the reference line.
@@ -275,4 +280,15 @@ pub fn init(
     Some(AgentRuntime {
         queen: Arc::new(queen),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SYSTEM;
+
+    #[test]
+    fn system_prompt_mentions_workers() {
+        assert!(SYSTEM.contains("spawn_worker"));
+        assert!(SYSTEM.contains("read-only"));
+    }
 }

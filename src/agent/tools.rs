@@ -202,6 +202,22 @@ impl ToolName {
     }
 }
 
+/// The read-only research set a worker gets when the Queen omits `tools`.
+pub fn worker_default_tools() -> Vec<ToolName> {
+    vec![
+        ToolName::Market,
+        ToolName::Indicators,
+        ToolName::Funding,
+        ToolName::OpenInterest,
+        ToolName::News,
+        ToolName::Universe,
+        ToolName::Positions,
+        ToolName::Equity,
+        ToolName::History,
+        ToolName::Calibration,
+    ]
+}
+
 /// OpenAI-compatible function definitions for the selected tools.
 pub fn definitions(tools: &[ToolName]) -> Vec<Value> {
     tools
@@ -526,27 +542,45 @@ async fn call_inner(
                 .workers
                 .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no worker service"))?;
             if let Some(counter) = ctx.spawned {
-                if counter.fetch_add(1, Ordering::Relaxed) >= ctx.max_workers {
+                // `try_update` on newer compilers; `fetch_update` is the 1.85 name.
+                #[allow(deprecated)]
+                let admitted = counter
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                        (n < ctx.max_workers).then_some(n + 1)
+                    })
+                    .is_ok();
+                if !admitted {
                     return Err(ToolError::new(
                         ToolErrorCode::WorkerCap,
                         "worker_cap: per-decision worker budget exhausted",
                     ));
                 }
             }
+            let requested: Vec<ToolName> = args
+                .get("tools")
+                .and_then(Value::as_array)
+                .map(|tools| {
+                    tools
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter_map(ToolName::parse)
+                        .filter(|tool| !tool.is_write())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut tools: Vec<ToolName> = Vec::new();
+            for tool in requested {
+                if !tools.contains(&tool) {
+                    tools.push(tool);
+                }
+            }
+            if tools.is_empty() {
+                tools = worker_default_tools();
+            }
             let spec = WorkerSpec {
                 name: str_arg(&args, "name")?,
                 question: str_arg(&args, "question")?,
-                tools: args
-                    .get("tools")
-                    .and_then(Value::as_array)
-                    .map(|tools| {
-                        tools
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .filter_map(ToolName::parse)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                tools,
                 budget_tokens: args
                     .get("budgetTokens")
                     .and_then(Value::as_u64)
