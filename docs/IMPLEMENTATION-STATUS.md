@@ -189,9 +189,71 @@ therefore requires evidence". A coin with no evidence at all is now
 refused, with its own journal line (`"evidence veto: no channel reported
 a signal"`), and the refusal does not depend on the side.
 
+### Still zero trades: the reading and the vote
+
+With those two holes closed the engine ran again and still made **zero
+trades** — ten decisions, `equity 500`, no thesis ever written. The
+refusals changed to two new strings, `evidence veto: no channel agreement`
+and `evidence veto: evidence opposes the side`, and both are *correct*
+verdicts. The trades are still refused for two further reasons, and they
+are independent of each other.
+
+**The reading.** The price-structure channel reports one key, `trend`,
+meaning *direction*: "1 (up), 0 (flat), or -1 (down), judged from EMA20
+slope, close vs EMA20, and recent higher or lower lows". The Queen reads
+it as *setup*. For a mean-reversion trade those are opposites: an
+oversold coin making lower lows is a downtrend (the channel says −1) but
+a bullish entry (the Queen wants long). The evidence: of nineteen
+price-structure memos, ten reported a downtrend, and three of those ten
+were on coins with RSI14 < 35 — worker 51 (DASH, RSI 26.07), worker 60
+(BCH, RSI 24.64), worker 67 (BCH, RSI 28.69) — exactly the three
+oversold coins the Queen acted on. The channel has the `Indicators` tool,
+which returns `rsi14`; the worker could see the oversold reading and the
+prompt never asked for it.
+
+The channel now reports a `setup` reading as well (1 washed out, −1
+extended), and the quorum scores the one that matches the trade.
+
+**How the reading is chosen.** A dedicated binary question over the
+trade's thesis — *does this trade win if price reverts toward a level it
+has moved away from?* — returns a calibrated probability, and the code
+thresholds it at 0.5. The seven-way edge taxonomy was rejected after
+measurement: the judge **overwrites** the Queen's declared class
+unconditionally, the Queen declared `trend` for all three refused trades
+even though their theses say "oversold … capitulation … short-squeeze",
+and a binary Choice was flat where the Noul was calibrated (confidences
+0.01–0.22 against Nouls of 0.9989, 0.9939, 0.8032 and 0.0077). The
+Noul also gives an honest number for the genuinely ambiguous case
+(0.3849) instead of a false certainty.
+
+**The vote.** The score summed four signal keys, but the keys are not
+four independent facts. `funding_sign` and `oi_delta_sign` come from ONE
+positioning worker, so that channel could vote twice on one read; and a
+mean-reversion setup's three agreeing channels — washed out, crowded
+shorts, no bad news — are usually the *same underlying fact* seen three
+times. `oi_delta_sign` was 0 in 30 of 41 reported values (the worker said
+"no prior OI sample available"), so a coin's realistic maximum key score
+was three, and the price-structure channel alone could veto a coin by
+contributing −1 to a two-signal bull case. The score is now **one vote
+per channel**: the channel's vote is the sign of the sum of its keys, so
+a channel that disagrees with itself cancels out instead of counting for
+both sides.
+
+**The honest expectation.** Both fixes are needed. With only the reading
+fixed, every refused trade is still refused: replaying the live cases
+with the real memos, d8 DASH goes −1 → 0 and d9 BCH 0 → +1, both still
+below the two-vote threshold. With both, d9 BCH reaches +3 and is allowed
+at full size, while d8 DASH (+0) and d10 BCH (+1, and the judge puts its
+reversion probability at 0.3849, below the threshold) are still refused.
+
+The refusal journal line now names the reading that was scored — `"evidence
+veto: no channel agreement (setup reading)"` — because the judge is
+probabilistic and can change between runs, and a refusal that does not say
+which rule applied cannot be audited afterwards.
+
 ## Test evidence
 
-`cargo test` → 232/232 (+1 ignored live-RSS test, run with `--ignored`).
+`cargo test` → 250/250 (+1 ignored live-RSS test, run with `--ignored`).
 `cargo clippy --all-targets -- -D warnings` clean.
 `cd dashboard && pnpm build` → `tsc --noEmit` + vite clean.
 `docker compose build` → engine, web, backup. Full stack verified on
