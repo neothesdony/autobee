@@ -492,10 +492,40 @@ async fn call_inner(
                 })
             } else {
                 let reading = news.reading(std::slice::from_ref(&topic)).await;
+                // The flow channel votes per coin, and the deterministic
+                // reading is one macro number copied to every coin. The
+                // judge reads the news FOR THIS COIN. A judge failure falls
+                // back to the deterministic reading, which says so.
+                let (reading, source) = match ctx.judge {
+                    Some(judge) => {
+                        let candidates =
+                            crate::market::rss_news::candidate_headlines(&items, &topic);
+                        match crate::agent::perception::judge_news(judge, &topic, &candidates).await
+                        {
+                            Some(judgement) => {
+                                let mut reading = reading;
+                                reading.insert(
+                                    topic.clone(),
+                                    crate::market::rss_news::NewsReading {
+                                        mentions: Vec::new(),
+                                        sentiment: Some(judgement.about),
+                                        coin: Some(topic.clone()),
+                                        source: Some("jev".into()),
+                                    },
+                                );
+                                (reading, "jev")
+                            }
+                            None => (reading, "keyword"),
+                        }
+                    }
+                    None => (reading, "keyword"),
+                };
                 json!({
                     "topic": &topic,
                     "items": &items,
                     "reading": &reading,
+                    "coin": &topic,
+                    "source": source,
                 })
             };
             if let Some(archive) = ctx.archive {

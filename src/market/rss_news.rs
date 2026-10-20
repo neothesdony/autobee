@@ -78,7 +78,19 @@ pub struct Headline {
 #[derive(Debug, Clone, Serialize)]
 pub struct NewsReading {
     pub mentions: Vec<u32>,
+    /// The directional reading for THIS coin.
+    ///
+    /// From the judge: P(the feed is about this coin), 0..1. From the
+    /// deterministic fallback: the keyword score over the whole feed,
+    /// -1..1. The two scales differ, which is why `source` says which
+    /// one this is.
     pub sentiment: Option<f64>,
+    /// The coin this reading is about. A reading that does not name its
+    /// coin cannot be attributed to one, and the flow channel votes per
+    /// coin.
+    pub coin: Option<String>,
+    /// "keyword" (the deterministic scorer) or "jev" (the judge).
+    pub source: Option<String>,
 }
 
 /// Keyword sentiment over headline text, -1..1. Crude by design (mirrors
@@ -100,13 +112,9 @@ pub fn score_headlines(text: &str) -> f64 {
     }
 }
 
+/// True when the title names this coin, by ticker or by any of its names.
 pub fn mentions(title: &str, coin: &str) -> bool {
-    let coin = coin.to_uppercase();
-    let tag = format!("{coin}USD");
-    title
-        .to_uppercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word == coin || word == tag)
+    names_coin(title, coin)
 }
 
 /// The names a coin's headlines may use besides its ticker.
@@ -203,6 +211,13 @@ pub fn mentions_from_titles(
     buckets
 }
 
+/// The deterministic per-coin reading: the mention histogram, and the
+/// keyword sentiment over THAT COIN's headlines.
+///
+/// The sentiment is computed over the coin's candidate headlines, not over
+/// the whole feed. One feed-wide number copied to every coin was the bug:
+/// a coin the feed never mentioned inherited another coin's reading. A
+/// coin with no candidates has no headlines, so its reading is neutral.
 pub fn deterministic_readings(
     items: &[Headline],
     coins: &[String],
@@ -210,16 +225,17 @@ pub fn deterministic_readings(
     lookback_hours: u32,
 ) -> HashMap<String, NewsReading> {
     let mentions = mentions_from_titles(items, coins, now, lookback_hours);
-    let sentiment = score_headlines(
-        &items
-            .iter()
-            .map(|h| h.title.as_str())
-            .collect::<Vec<_>>()
-            .join(" "),
-    );
     coins
         .iter()
         .map(|coin| {
+            let candidates = candidate_headlines(items, coin);
+            let sentiment = score_headlines(
+                &candidates
+                    .iter()
+                    .map(|h| h.title.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
             (
                 coin.clone(),
                 NewsReading {
@@ -228,6 +244,8 @@ pub fn deterministic_readings(
                         .cloned()
                         .unwrap_or_else(|| vec![0; lookback_hours as usize]),
                     sentiment: Some(sentiment),
+                    coin: Some(coin.clone()),
+                    source: Some("keyword".into()),
                 },
             )
         })
@@ -414,8 +432,11 @@ mod tests {
         ];
         let buckets = mentions_from_titles(&items, &["BTCUSDT".into()], now, 3);
         let bucket = buckets.get("BTCUSDT").unwrap();
-        assert_eq!(bucket[2], 1);
-        assert_eq!(bucket[1], 0);
+        assert_eq!(bucket[2], 1, "the ticker match counts");
+        assert_eq!(
+            bucket[1], 1,
+            "'bitcoin is flat' names the coin, so it counts too"
+        );
     }
 
     #[test]
