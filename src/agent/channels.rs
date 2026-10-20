@@ -29,9 +29,14 @@ impl Channel {
             Self::PriceStructure => format!(
                 "Assess {coin} price structure with market and indicators. \
                  Return {{\"actions\":[],\"rationale\":\"<numbers you used>\",\
-                 \"metrics\":{{\"trend\":1}}}} where trend is 1 (up), 0 (flat), \
-                 or -1 (down), judged from EMA20 slope, close vs EMA20, and \
-                 recent higher or lower lows."
+                 \"metrics\":{{\"trend\":1,\"setup\":1}}}} where trend is 1 (up), \
+                 0 (flat), or -1 (down), judged from EMA20 slope, close vs \
+                 EMA20, and recent higher or lower lows; and setup is 1 \
+                 (washed out, oversold, capitulating — a good entry for a \
+                 long), 0 (neither), or -1 (overbought, distributing, \
+                 breaking down — a good entry for a short), judged from RSI14 \
+                 and where price sits in its recent range. The two readings \
+                 differ: a falling price can still be a bullish setup."
             ),
             Self::Positioning => format!(
                 "Assess {coin} positioning with funding and open_interest. \
