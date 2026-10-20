@@ -566,22 +566,45 @@ impl QueenLoop {
             // New risk therefore requires evidence, and an unsensed coin is
             // held rather than sized up.
             //
+            // A coin that WAS sensed but whose every channel failed is also
+            // held: there is no evidence to size it on, and the Queen's full
+            // number is the largest size there is.
+            //
             // With no worker service at all there is no sensing to speak of,
             // so the quorum does not apply.
             if matches!(intent.action, Action::Open | Action::Add) {
                 if let Some(coin) = intent.coin.clone() {
-                    let report = sizing::evidence_report(&coin, &memos);
-                    if self.workers.is_some() && !report.sensed {
-                        let _ = self.memory.append_journal(
-                            "hold",
-                            Some(&coin),
-                            "evidence veto: coin not sensed this cycle",
-                            "",
-                            decision_id,
-                        );
-                        continue;
-                    }
-                    if report.covered {
+                    // With no worker service at all there is no sensing to
+                    // speak of, so the quorum does not apply and the
+                    // Queen's own number stands.
+                    if self.workers.is_some() {
+                        let report = sizing::evidence_report(&coin, &memos);
+                        if !report.sensed {
+                            let _ = self.memory.append_journal(
+                                "hold",
+                                Some(&coin),
+                                "evidence veto: coin not sensed this cycle",
+                                "",
+                                decision_id,
+                            );
+                            continue;
+                        }
+                        if !report.covered {
+                            // The coin was sensed and every channel for it
+                            // failed, so there is no evidence to size the
+                            // trade on. New risk requires evidence: without
+                            // this the trade went out at the Queen's FULL
+                            // size, which is more than a coin with one weak
+                            // signal earns.
+                            let _ = self.memory.append_journal(
+                                "hold",
+                                Some(&coin),
+                                "evidence veto: no channel reported a signal",
+                                "",
+                                decision_id,
+                            );
+                            continue;
+                        }
                         match sizing::verdict(&report, intent.side.unwrap_or(Side::Long)) {
                             sizing::Verdict::Allow => {}
                             sizing::Verdict::OpposesSide => {

@@ -170,9 +170,28 @@ The gate is no longer the thing refusing trades. Whether a trade fires now
 depends on the Queen finding a coin whose evidence nets to two or more
 agreeing signals.
 
+### Two holes the first fix left open
+
+**The market client had no timeout.** `BinanceMarket` built a plain
+`reqwest::Client::new()`, with no connect and no read timeout. A hung
+exchange request inside a worker blocked until the worker's own deadline
+killed it, which is exactly how the missing workers of the first run
+happened. The client now has a 5 s connect and a 10 s read timeout, and
+the RSS fetch — which runs its feeds one after another — is bounded to 15 s
+in total, so N slow feeds cannot take N times as long.
+
+**An uncovered coin was traded at the Queen's FULL size.** A coin whose
+workers all failed is *sensed* but *uncovered*: the gate's
+`if report.covered` block was skipped entirely, so the trade went out at
+the Queen's number unsized — a bigger position than a coin with one weak
+signal, which was refused outright. The gate's own comment said "New risk
+therefore requires evidence". A coin with no evidence at all is now
+refused, with its own journal line (`"evidence veto: no channel reported
+a signal"`), and the refusal does not depend on the side.
+
 ## Test evidence
 
-`cargo test` → 229/229 (+1 ignored live-RSS test, run with `--ignored`).
+`cargo test` → 232/232 (+1 ignored live-RSS test, run with `--ignored`).
 `cargo clippy --all-targets -- -D warnings` clean.
 `cd dashboard && pnpm build` → `tsc --noEmit` + vite clean.
 `docker compose build` → engine, web, backup. Full stack verified on

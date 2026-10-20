@@ -95,14 +95,18 @@ pub enum Verdict {
 /// rule rather than a risk rule.
 ///
 /// So the score decides the direction and its magnitude decides the size:
+///   - no evidence at all refuses the trade;
 ///   - the net score opposing the side refuses the trade;
 ///   - fewer than two agreeing signals refuses the trade;
 ///   - otherwise the trade stands, sized by the score.
 pub fn verdict(report: &EvidenceReport, side: Side) -> Verdict {
     if !report.covered {
-        // No evidence is not evidence against. The caller decides what an
-        // unsensed or uncovered coin means; the quorum has no opinion.
-        return Verdict::Allow;
+        // No evidence is not evidence against, but it is not evidence for
+        // either. The coin was sensed and every channel failed, so there is
+        // nothing to size the trade on. The caller decides what an UNSENSED
+        // coin means; this branch is for a coin that WAS sensed and produced
+        // no signal.
+        return Verdict::TooWeak;
     }
     let direction = match side {
         Side::Long => 1,
