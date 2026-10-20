@@ -71,9 +71,84 @@ The venue contract grew two members: `position_qty` and `position_mark`. A
 position's *quantity* and its *price* are now separate facts, which is what
 the trim and close rules actually needed.
 
+## The first live run: three decisions, zero trades
+
+The engine ran live in paper mode on 2026-10-20. It produced five decisions
+and **zero trades**. Every opening was refused by the code, not by the
+market: three with `"evidence veto: channels conflict"` (BATUSDT twice,
+ZECUSDT once) and two with `"evidence veto: no channel agreement"`
+(XMRUSDT once). The Queen had reasoned correctly in every case.
+
+The first decision, in full:
+
+> *"No open positions; BAT shows the clearest microstructure edge—deeply
+> negative funding forcing shorts to pay longs amid rising price and high
+> open interest. Risk capped with a tight stop given overbought RSI."*
+
+`open BATUSDT long $100 @ 3x, stop 0.190, target 0.215`.
+
+### Three defects, two of them real
+
+**1. The funding channel scored the opposite of what it meant (real).** The
+positioning worker reports the sign of the *funding rate*: `funding_sign = -1`
+for a negative rate. Negative funding means shorts pay longs, which is
+bullish for a long. But `evidence_report` scored every signal key as a raw
+directional vote, so the one signal that justified the trade counted
+against it. The code now inverts the funding sign in `sizing.rs` — the worker
+keeps reporting the raw rate, and the code owns the inversion, because an
+LLM asked to do it will sometimes get it wrong.
+
+**2. The conflict veto was side-independent (real).** `conflicts_with` returned
+`true` whenever any two channels pointed opposite ways, *before* it looked at
+the side at all. A coin the channels disagreed on could not be traded long
+*or* short: a paralysis rule rather than a risk rule. The quorum now returns
+a **verdict** — `Allow`, `TooWeak`, or `OpposesSide` — and the net score
+decides the direction while its magnitude decides the size. The
+`conflicting` flag is still reported, but only as information: the score
+already carries the disagreement.
+
+**3. The worker deadline (the plan's stated cause was wrong).** The first
+diagnosis blamed `AGENT_WORKER_DEADLINE_MS` (20 s) being shorter than
+`AGENT_DEEP_TIMEOUT_MS` (45 s), which would kill a worker while its model
+was still answering. The measurement does not support it: across 514 trace
+files and 119 completed worker runs, the run span was p50 4 s, p95 14 s,
+max 17 s — **no** worker run came near 20 s. The deep timeout bounds the
+*Queen's* model call (`runtime.rs:246`), not a worker's.
+
+What actually killed the workers was an unbounded tool call:
+`BinanceMarket` builds a `reqwest::Client` with no timeout
+(`exchange/binance/public.rs:22`), so a hung market request inside a worker
+blocked past the worker's own deadline. The XMRUSDT price-structure worker
+received its market result and then went silent with no final response.
+
+The deadline is still raised to 60 s, because the plan's own rule — a bound
+must outlive the thing it bounds — is right, and because the hardcoded 20 s
+fallback in `spawn_worker` was a fourth copy of the same number that
+`AGENT_WORKER_DEADLINE_MS=0` could still reach. All four now read one
+constant, `config::WORKER_DEADLINE_MS`, so the config default, the compose
+default, the template value, and the pool fallback cannot drift apart.
+
+**Bounding the market client's HTTP calls is still outstanding.** It is
+outside the scope of this change, and it is the remaining reason a worker can
+die with a hole in the evidence.
+
+### The new behaviour
+
+A conflicted quorum whose net score supports the side now trades, at the size
+the score earns. The live BATUSDT case — `trend: +1`, `funding_sign: -1`
+(raw), `oi_delta_sign: 0`, `news_sentiment: 0` — went from a conflict veto to
+a score of +2, and opens at half the Queen's number. The same evidence
+against the trade's side is refused, and the refusal is journalled as
+`"evidence veto: evidence opposes the side"`.
+
+The ZECUSDT decision is the honest counter-example: only one of its three
+channels survived, and a single agreeing signal is still too thin for new
+risk, so it remains a refusal — correctly. Its blocker was the missing
+worker, not the veto.
+
 ## Test evidence
 
-`cargo test` → 213/213 (+1 ignored live-RSS test, run with `--ignored`).
+`cargo test` → 228/228 (+1 ignored live-RSS test, run with `--ignored`).
 `cargo clippy --all-targets -- -D warnings` clean.
 `cd dashboard && pnpm build` → `tsc --noEmit` + vite clean.
 `docker compose build` → engine, web, backup. Full stack verified on
