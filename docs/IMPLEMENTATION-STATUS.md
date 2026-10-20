@@ -146,9 +146,33 @@ channels survived, and a single agreeing signal is still too thin for new
 risk, so it remains a refusal — correctly. Its blocker was the missing
 worker, not the veto.
 
+### The first cycle after the fix (2026-10-20, 12:45 UTC)
+
+The rebuilt engine ran a full cycle. The Queen scanned nineteen coins and
+returned **no actions**, with the rationale:
+
+> *"No stated edge: scanned BTC, ETH, XRP, BNB, LINK, XMR, ZEC, ETC, LTC,
+> ADA, ATOM, BCH, DASH, XLM, TRX, XTZ, VET, IOTA and BATUSDT; available
+> price-structure, funding and news channels conflict or lack agreement, and
+> no OI delta/fresh basis supports a clean setup."*
+
+This is a **Queen-level hold, not a code veto**: the journal carries the
+Queen's own rationale, and no `"evidence veto: ..."` line was written. All
+four sensing workers returned `ok` — no missing memos.
+
+The live signals were `trend +1`, `funding_sign +1` (raw, so it inverts to
+−1), `oi_delta_sign 0`, `news_sentiment 0` — a score of 0 with the channels
+in disagreement. The verdict for both sides is `TooWeak`, which is the
+honest reading of a quorum that cancels itself out. Under the old code this
+same evidence hit the side-independent conflict veto.
+
+The gate is no longer the thing refusing trades. Whether a trade fires now
+depends on the Queen finding a coin whose evidence nets to two or more
+agreeing signals.
+
 ## Test evidence
 
-`cargo test` → 228/228 (+1 ignored live-RSS test, run with `--ignored`).
+`cargo test` → 229/229 (+1 ignored live-RSS test, run with `--ignored`).
 `cargo clippy --all-targets -- -D warnings` clean.
 `cd dashboard && pnpm build` → `tsc --noEmit` + vite clean.
 `docker compose build` → engine, web, backup. Full stack verified on
