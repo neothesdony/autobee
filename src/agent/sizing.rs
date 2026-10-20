@@ -6,7 +6,14 @@ use crate::exchange::types::Side;
 use rust_decimal::{Decimal, RoundingStrategy};
 
 /// The numeric keys a channel may report. Each is read as a sign, not a vote.
+///
+/// `funding_sign` is the one key whose raw sign is not a directional vote:
+/// the worker reports the sign of the funding *rate*, and the code inverts
+/// it. Negative funding means shorts pay longs, which favours longs.
 const SIGNAL_KEYS: [&str; 4] = ["trend", "funding_sign", "oi_delta_sign", "news_sentiment"];
+
+/// The key whose reported sign must be inverted before it joins the score.
+const INVERTED_KEY: &str = "funding_sign";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceReport {
@@ -43,7 +50,12 @@ pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
         for key in SIGNAL_KEYS {
             if let Some(value) = memo.numbers.get(key) {
                 covered = true;
-                signals.push(sign(*value));
+                let s = if key == INVERTED_KEY {
+                    longs_favourable_funding_sign(*value)
+                } else {
+                    sign(*value)
+                };
+                signals.push(s);
             }
         }
     }
@@ -71,6 +83,17 @@ pub fn conflicts_with(report: &EvidenceReport, side: Side) -> bool {
         Side::Short => -1,
     };
     report.score.signum() != 0 && report.score.signum() != direction
+}
+
+/// The directional sign of a reported funding rate, from the longs' point of
+/// view.
+///
+/// Negative funding means shorts pay longs to hold, which favours longs.
+/// Positive funding means longs pay shorts, which favours shorts. Zero is
+/// neither. The worker reports the raw sign of the rate; the code owns the
+/// inversion, because an LLM asked to do it will sometimes get it wrong.
+pub fn longs_favourable_funding_sign(raw: f64) -> i32 {
+    -sign(raw)
 }
 
 fn sign(value: f64) -> i32 {
