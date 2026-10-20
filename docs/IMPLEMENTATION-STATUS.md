@@ -282,6 +282,14 @@ per-coin path now asks the judge, and the reading names its coin and its
 source. The deterministic fallback is per-coin too, so a coin the feed
 never mentions reads neutral instead of inheriting another's reading.
 
+The judge's reading is a **direction**, not a relevance. The flow channel
+votes per coin and the quorum signs the number, so a probability that the
+feed merely *mentions* the coin would make every mentioned coin vote
+bullish — bearish news and bullish news would score the same. The judge
+ranks the candidates, the code keeps the ones that clear the relevance
+threshold, and a second question reads the direction of those. A judge
+that cannot tell the direction abstains rather than voting at random.
+
 **The mention matcher.** `mentions()` matched tickers only. A name table
 now maps "Bitcoin" to BTC, "Ethereum" to ETH and so on, so BTCUSDT claims
 59 of the 206 live headlines rather than the handful that spelled the
@@ -311,7 +319,7 @@ metric that retires never-paying classes.
 
 ## Test evidence
 
-`cargo test` → 269/269 (+1 ignored live-RSS test, run with `--ignored`).
+`cargo test` → 271/271 (+1 ignored live-RSS test, run with `--ignored`).
 `cargo clippy --all-targets -- -D warnings` clean.
 `cd dashboard && pnpm build` → `tsc --noEmit` + vite clean.
 `docker compose build` → engine, web, backup. Full stack verified on
