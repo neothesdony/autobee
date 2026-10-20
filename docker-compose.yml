@@ -88,7 +88,7 @@ services:
       AGENT_WORKERS_MAX: ${AGENT_WORKERS_MAX:-4}
       AGENT_WORKERS_PER_DECISION: ${AGENT_WORKERS_PER_DECISION:-4}
       AGENT_WORKER_TOKENS: ${AGENT_WORKER_TOKENS:-6000}
-      AGENT_WORKER_DEADLINE_MS: ${AGENT_WORKER_DEADLINE_MS:-20000}
+      AGENT_WORKER_DEADLINE_MS: ${AGENT_WORKER_DEADLINE_MS:-60000}
       # The evolution path opens once there is enough evidence, rather than
       # waiting for a multiple of AGENT_EVOLVE_TRADES a selective Queen may
       # never reach.

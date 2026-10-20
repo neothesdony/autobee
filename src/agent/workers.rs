@@ -88,7 +88,7 @@ where
         .map_err(|_| WorkerError::WorkerCap)?;
 
     let deadline = Duration::from_millis(if spec.deadline_ms == 0 {
-        20_000
+        crate::config::WORKER_DEADLINE_MS
     } else {
         spec.deadline_ms
     });

@@ -14,6 +14,14 @@ pub enum ConfigError {
     Invalid { key: &'static str, value: String },
 }
 
+/// The default worker deadline, in milliseconds.
+///
+/// A worker's deadline must outlive the deep model's own timeout, so that a
+/// worker is never cut off while its model is still legitimately answering.
+/// The worker pool and the config default read this one number, so the
+/// fallback in `spawn_worker` cannot drift from the configured value.
+pub const WORKER_DEADLINE_MS: u64 = 60_000;
+
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Config {
@@ -171,7 +179,7 @@ impl Config {
             agent_workers_max: parse_or("AGENT_WORKERS_MAX", 4)?,
             agent_workers_per_decision: parse_or("AGENT_WORKERS_PER_DECISION", 4)?,
             agent_worker_tokens: parse_or("AGENT_WORKER_TOKENS", 6000)?,
-            agent_worker_deadline_ms: parse_or("AGENT_WORKER_DEADLINE_MS", 20_000)?,
+            agent_worker_deadline_ms: parse_or("AGENT_WORKER_DEADLINE_MS", WORKER_DEADLINE_MS)?,
             agent_self_edit: parse_or("AGENT_SELF_EDIT", false)?,
             agent_evolve_trades: parse_or("AGENT_EVOLVE_TRADES", 50)?,
             agent_evolve_min_trades: parse_or("AGENT_EVOLVE_MIN_TRADES", 10)?,
