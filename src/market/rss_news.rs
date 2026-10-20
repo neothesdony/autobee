@@ -78,12 +78,16 @@ pub struct Headline {
 #[derive(Debug, Clone, Serialize)]
 pub struct NewsReading {
     pub mentions: Vec<u32>,
-    /// The directional reading for THIS coin.
+    /// The directional reading for THIS coin, -1..1.
     ///
-    /// From the judge: P(the feed is about this coin), 0..1. From the
-    /// deterministic fallback: the keyword score over the whole feed,
-    /// -1..1. The two scales differ, which is why `source` says which
-    /// one this is.
+    /// +1 is bullish, 0 is neutral or undecided, -1 is bearish. The
+    /// quorum signs this number, so it must be a DIRECTION: a probability
+    /// that the feed merely mentions the coin would make every mentioned
+    /// coin vote bullish.
+    ///
+    /// From the judge it is the direction the selected headlines point.
+    /// From the deterministic fallback it is the keyword score over this
+    /// coin's own headlines. Both are on the same -1..1 scale.
     pub sentiment: Option<f64>,
     /// The coin this reading is about. A reading that does not name its
     /// coin cannot be attributed to one, and the flow channel votes per
