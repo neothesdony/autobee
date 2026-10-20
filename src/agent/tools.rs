@@ -508,7 +508,7 @@ async fn call_inner(
                                     topic.clone(),
                                     crate::market::rss_news::NewsReading {
                                         mentions: Vec::new(),
-                                        sentiment: Some(judgement.about),
+                                        sentiment: Some(judgement.sentiment),
                                         coin: Some(topic.clone()),
                                         source: Some("jev".into()),
                                     },

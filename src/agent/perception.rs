@@ -71,10 +71,14 @@ pub async fn reversion_probability(judge: &dyn Judge, thesis: &str) -> Option<f6
 pub struct NewsJudgement {
     /// The candidate headlines the judge ranked as being about the coin.
     pub relevant: Vec<String>,
-    /// P(any of the candidates is about this coin), 0..1. The existence
-    /// check: a feed that says nothing about this coin reads low here even
-    /// when some candidate ranks first.
-    pub about: f64,
+    /// The DIRECTION of the news for this coin, -1..1.
+    ///
+    /// This is a direction, not a relevance: the quorum signs it, so a
+    /// positive score is a bullish vote and a negative one a bearish
+    /// vote. A probability that the feed merely MENTIONS the coin would
+    /// make every mentioned coin vote bullish, and bearish news would
+    /// score the same as bullish news.
+    pub sentiment: f64,
 }
 
 /// A candidate whose ranking probability clears this is about the coin.
@@ -87,13 +91,36 @@ pub struct NewsJudgement {
 /// live feed, not a rule the judge writes.
 const NEWS_RELEVANCE_THRESHOLD: f64 = 0.5;
 
-/// Which of `candidates` are about `coin`.
+/// P(bullish) at or above this reads as a bullish direction.
+const NEWS_BULLISH: f64 = 0.75;
+
+/// P(bullish) at or below this reads as a bearish direction.
+const NEWS_BEARISH: f64 = 0.25;
+
+/// The direction the judge's probability of "bullish" implies.
 ///
-/// Two questions over the same state, in one request: a Choice that RANKS
-/// the candidates by how well each is about the coin, and a Noul that says
-/// whether ANY of them is about the coin at all. The ranking alone cannot
-/// tell a real match from the closest irrelevant candidate, because Choice
-/// probabilities always sum to 1.
+/// A Noul's confidence is `|2p - 1|`, and the docs treat a confidence
+/// below 0.5 as "genuinely unsure". So the middle band abstains: the
+/// channel does not vote when the judge cannot tell the direction, which
+/// is what a zero means in the quorum. Outside the band the direction is
+/// a clear majority and the channel votes.
+fn news_direction(bullish: f64) -> f64 {
+    if bullish >= NEWS_BULLISH {
+        1.0
+    } else if bullish <= NEWS_BEARISH {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+/// Which of `candidates` are about `coin`, and what direction they point.
+///
+/// Two questions in two requests. The first RANKS the candidates by how
+/// well each is about the coin; the code keeps those that clear the
+/// relevance threshold. The second reads the DIRECTION of the selected
+/// headlines, because the direction is a different question and the
+/// state it reads does not exist until the first has answered.
 ///
 /// `None` means NO JUDGMENT: the judge failed, or there was nothing to
 /// read. The caller must fall back to the deterministic reading.
@@ -121,16 +148,6 @@ pub async fn judge_news(
         .await
         .ok()?;
 
-    // The existence check: does any of them say anything about this coin?
-    let about = judge
-        .noul(
-            &state,
-            &format!("Does any of these headlines concern {coin}?"),
-        )
-        .await
-        .ok()?
-        .p;
-
     let relevant: Vec<String> = titles
         .iter()
         .filter(|title| {
@@ -142,7 +159,30 @@ pub async fn judge_news(
         .cloned()
         .collect();
 
-    Some(NewsJudgement { relevant, about })
+    // The feed says nothing about this coin: that is a real reading of
+    // neutral, and it is a reading the code can act on.
+    if relevant.is_empty() {
+        return Some(NewsJudgement {
+            relevant,
+            sentiment: 0.0,
+        });
+    }
+
+    // The direction, over the headlines the ranking selected.
+    let selected = relevant.join("\n");
+    let bullish = judge
+        .noul(
+            &selected,
+            &format!("Is the news in these headlines bullish for {coin}?"),
+        )
+        .await
+        .ok()?
+        .p;
+
+    Some(NewsJudgement {
+        relevant,
+        sentiment: news_direction(bullish),
+    })
 }
 
 /// Fail-closed perception: a judge error is an empty scan, never a trade.
@@ -256,13 +296,22 @@ pub struct FakeJudge {
     pub noul_p: f64,
     pub choice: Option<ChoiceOutcome>,
     pub err: bool,
+    /// The answer for a noul whose instructions name this marker, when the
+    /// question must be told apart from another noul in the same test.
+    /// `None` means every noul gets `noul_p`.
+    pub noul_by_marker: Option<(String, f64)>,
 }
 
 #[async_trait]
 impl Judge for FakeJudge {
-    async fn noul(&self, _state: &str, _instructions: &str) -> Result<NoulOutcome, String> {
+    async fn noul(&self, _state: &str, instructions: &str) -> Result<NoulOutcome, String> {
         if self.err {
             return Err("fake error".into());
+        }
+        if let Some((marker, p)) = &self.noul_by_marker {
+            if instructions.contains(marker.as_str()) {
+                return Ok(NoulOutcome { p: *p });
+            }
         }
         Ok(NoulOutcome { p: self.noul_p })
     }
@@ -386,8 +435,8 @@ mod tests {
         assert_eq!(perception.flags, vec!["opportunity"]);
     }
 
-    /// The judge ranks the candidates and says whether any of them is about
-    /// the coin. A judge that cannot answer yields no judgement, and the
+    /// The judge ranks the candidates and reads the direction of the ones
+    /// it selected. A judge that cannot answer yields no judgement, and the
     /// caller falls back to the deterministic reading.
     #[tokio::test]
     async fn judge_news_ranks_the_candidates_and_reads_the_coin() {
@@ -400,7 +449,7 @@ mod tests {
                     ("Unrelated headline", 0.05),
                 ],
             )),
-            noul_p: 0.85,
+            noul_by_marker: Some(("bullish".into(), 0.9)),
             ..Default::default()
         };
         let candidates = vec![
@@ -421,7 +470,11 @@ mod tests {
             vec!["Bitcoin surges past ATH".to_string()],
             "only the headline the judge ranked as being about the coin survives"
         );
-        assert!((judgement.about - 0.85).abs() < 1e-9);
+        assert!(
+            (judgement.sentiment - 1.0).abs() < 1e-9,
+            "bullish news reads +1: {}",
+            judgement.sentiment
+        );
     }
 
     /// A judge error means NO JUDGMENT, not a neutral reading. The caller
@@ -441,8 +494,7 @@ mod tests {
     }
 
     /// A feed that says nothing about this coin is not a silent abstention:
-    /// the judge says so with a low probability, and the code reads that as
-    /// "no news", which is a real reading of "neutral".
+    /// it is a real reading of neutral, and the channel does not vote.
     #[tokio::test]
     async fn a_feed_with_nothing_about_the_coin_reads_as_no_news() {
         let judge = FakeJudge {
@@ -454,7 +506,7 @@ mod tests {
                     ("Unrelated headline", 0.15),
                 ],
             )),
-            noul_p: 0.05,
+            noul_by_marker: Some(("bullish".into(), 0.9)),
             ..Default::default()
         };
         let candidates = vec![
@@ -475,6 +527,50 @@ mod tests {
             "nothing clears the relevance threshold: {:?}",
             judgement.relevant
         );
-        assert!((judgement.about - 0.05).abs() < 1e-9);
+        assert_eq!(judgement.sentiment, 0.0, "no news is neutral");
+    }
+
+    /// The reading's sentiment is a DIRECTION, not a relevance.
+    ///
+    /// The flow channel votes per coin, and the quorum signs this number:
+    /// positive is a bullish vote, negative a bearish one. A probability
+    /// that the feed merely MENTIONS the coin would make every mentioned
+    /// coin vote bullish, so bearish news and bullish news would score
+    /// the same.
+    #[tokio::test]
+    async fn the_sentiment_is_the_direction_not_the_relevance() {
+        let judge = FakeJudge {
+            choice: Some(choice(
+                "Bitcoin exchange hack drains funds",
+                0.9,
+                &[("Bitcoin exchange hack drains funds", 0.9)],
+            )),
+            noul_by_marker: Some(("bullish".into(), 0.1)),
+            ..Default::default()
+        };
+        let candidates = vec![crate::market::rss_news::Headline {
+            title: "Bitcoin exchange hack drains funds".into(),
+            ts: 0,
+        }];
+
+        let judgement = judge_news(&judge, "BTCUSDT", &candidates).await.unwrap();
+
+        assert!(
+            judgement.sentiment < 0.0,
+            "bearish news must read bearish, not bullish: {}",
+            judgement.sentiment
+        );
+    }
+
+    /// An unsure judge does not vote. The middle band abstains, so a
+    /// channel that cannot tell the direction contributes nothing to the
+    /// quorum rather than a coin flip.
+    #[tokio::test]
+    async fn an_unsure_direction_abstains() {
+        assert_eq!(news_direction(0.5), 0.0);
+        assert_eq!(news_direction(0.6), 0.0);
+        assert_eq!(news_direction(0.4), 0.0);
+        assert_eq!(news_direction(0.9), 1.0);
+        assert_eq!(news_direction(0.1), -1.0);
     }
 }
