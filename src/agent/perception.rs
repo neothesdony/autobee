@@ -146,7 +146,11 @@ pub async fn judge_news(
 }
 
 /// Fail-closed perception: a judge error is an empty scan, never a trade.
-pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Perception {
+///
+/// `None` means NO JUDGEMENT: the judge failed. That is a different thing
+/// from a reading of "no edge", and the caller must be able to tell them
+/// apart — a failed perception is not evidence of an absence of an edge.
+pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Option<Perception> {
     let instructions = "Is there a tradable opportunity right now, or is there no edge?";
     match judge
         .choice(snapshot, instructions, &["opportunity", "no_edge"])
@@ -164,7 +168,7 @@ pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Perceptio
                         0.0
                     }
                 });
-            Perception {
+            Some(Perception {
                 opportunity,
                 confidence: choice.confidence,
                 flags: if opportunity >= gate {
@@ -172,9 +176,9 @@ pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Perceptio
                 } else {
                     Vec::new()
                 },
-            }
+            })
         }
-        Err(_) => Perception::default(),
+        Err(_) => None,
     }
 }
 
@@ -326,7 +330,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let perception = perceive(&judge, "equity=100", 0.5).await;
+        let perception = perceive(&judge, "equity=100", 0.5).await.unwrap();
         assert_eq!(perception.flags, Vec::<String>::new());
         assert!((perception.opportunity - 0.1).abs() < 1e-9);
         assert!((perception.confidence - 0.9).abs() < 1e-9);
@@ -342,7 +346,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let perception = perceive(&judge, "equity=100", 0.5).await;
+        let perception = perceive(&judge, "equity=100", 0.5).await.unwrap();
         assert_eq!(perception.flags, vec!["opportunity"]);
     }
 
@@ -352,9 +356,10 @@ mod tests {
             err: true,
             ..Default::default()
         };
-        let perception = perceive(&judge, "equity=100", 0.5).await;
-        assert_eq!(perception.flags, Vec::<String>::new());
-        assert_eq!(perception.confidence, 0.0);
+        // A failed perception is NO JUDGEMENT, not a reading of "no edge".
+        // The caller must be able to tell them apart: a default of 0.0
+        // would read as "no edge" and skip the deep loop.
+        assert!(perceive(&judge, "equity=100", 0.5).await.is_none());
     }
 
     #[tokio::test]
@@ -363,7 +368,7 @@ mod tests {
             choice: Some(choice("no_edge", 0.9, &[("no_edge", 0.9)])),
             ..Default::default()
         };
-        let perception = perceive(&judge, "equity=100", 0.5).await;
+        let perception = perceive(&judge, "equity=100", 0.5).await.unwrap();
         assert!((perception.opportunity - 0.0).abs() < 1e-9);
         assert_eq!(perception.flags, Vec::<String>::new());
     }
@@ -376,7 +381,7 @@ mod tests {
             choice: Some(choice("opportunity", 0.85, &[("no_edge", 0.15)])),
             ..Default::default()
         };
-        let perception = perceive(&judge, "equity=100", 0.5).await;
+        let perception = perceive(&judge, "equity=100", 0.5).await.unwrap();
         assert!((perception.opportunity - 0.85).abs() < 1e-9);
         assert_eq!(perception.flags, vec!["opportunity"]);
     }

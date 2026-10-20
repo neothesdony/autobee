@@ -365,7 +365,6 @@ pub fn init(
             start_cash: cfg.start_cash,
             sim_fee_bps: cfg.sim_fee_bps,
             perception_gate: cfg.agent_perception_gate,
-            perception_confidence: cfg.agent_perception_confidence,
         },
     )
     .with_workers(workers)

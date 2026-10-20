@@ -15,7 +15,7 @@ use crate::agent::sizing;
 use crate::agent::guard::Guard;
 use crate::agent::memory::{Memory, Playbook, Thesis};
 use crate::agent::metrics;
-use crate::agent::perception::{Judge, Perception, perceive, reversion_probability};
+use crate::agent::perception::{Judge, perceive, reversion_probability};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
@@ -83,7 +83,6 @@ pub struct LoopConfig {
     /// books are compared net of the same fees the live path pays.
     pub sim_fee_bps: Decimal,
     pub perception_gate: f64,
-    pub perception_confidence: f64,
 }
 
 impl Default for LoopConfig {
@@ -110,7 +109,6 @@ impl Default for LoopConfig {
             start_cash: Decimal::from(10_000),
             sim_fee_bps: Decimal::from(4),
             perception_gate: 0.5,
-            perception_confidence: 0.8,
         }
     }
 }
@@ -343,9 +341,9 @@ impl QueenLoop {
                 let snapshot = self.perception_snapshot(&marks).await;
                 perceive(judge.as_ref(), &snapshot, self.cfg.perception_gate).await
             }
-            None => Perception::default(),
+            None => None,
         };
-        if self.judge.is_some() {
+        if let Some(perception) = &perception {
             let _ = self.memory.append_journal(
                 "perception",
                 None,
@@ -369,24 +367,35 @@ impl QueenLoop {
             }
         }
 
-        // Confidence-gated fast path: a confident "no edge" skips the deep
-        // loop. Open positions always reach the deep loop so risk review is
+        // Opportunity-gated fast path: a "no edge" reading skips the deep
+        // loop. The gate reads the OPPORTUNITY probability, not the
+        // confidence: for a two-option Choice the confidence is
+        // `2 * p_max - 1`, so gating on both was gating twice, and the
+        // confidence clause could only be met below P(opportunity) = 0.10.
+        // The confidence is still recorded in the journal and the archive.
+        // Open positions always reach the deep loop so risk review is
         // never gated out, and a scheduled review always reaches it too.
+        //
+        // The gate only fires when there IS a judgement. Without a judge —
+        // or when the judge failed — there is no reading, and the default
+        // opportunity of 0.0 is below the gate. Gating on it alone would
+        // skip every cycle and the engine would never trade.
         let open_positions = !self.ledger.read().await.positions.is_empty();
-        if !open_positions
-            && !scheduled_review
-            && perception.confidence >= self.cfg.perception_confidence
-            && perception.opportunity < self.cfg.perception_gate
-        {
-            let reason = "perception gate: no edge";
-            let _ = self.memory.append_journal("hold", None, reason, "", None);
-            self.bus
-                .publish("thought", serde_json::json!({ "rationale": reason }));
-            self.refresh_snapshot().await;
-            self.snapshot.write().await.last_thought = Some(reason.into());
-            self.archive_equity().await;
-            self.archive_metrics().await;
-            return QueenDecision::hold(reason);
+        if let Some(perception) = &perception {
+            if !open_positions
+                && !scheduled_review
+                && perception.opportunity < self.cfg.perception_gate
+            {
+                let reason = "perception gate: no edge";
+                let _ = self.memory.append_journal("hold", None, reason, "", None);
+                self.bus
+                    .publish("thought", serde_json::json!({ "rationale": reason }));
+                self.refresh_snapshot().await;
+                self.snapshot.write().await.last_thought = Some(reason.into());
+                self.archive_equity().await;
+                self.archive_metrics().await;
+                return QueenDecision::hold(reason);
+            }
         }
 
         let spawned = AtomicUsize::new(0);
