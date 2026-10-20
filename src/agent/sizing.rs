@@ -13,10 +13,16 @@ use rust_decimal::{Decimal, RoundingStrategy};
 /// interest in the same shift, so letting it vote twice would let one
 /// reading count as two agreements.
 const CHANNEL_KEYS: [(&str, &[&str]); 3] = [
-    ("price-structure", &["trend"]),
+    ("price-structure", &["trend", SETUP_KEY]),
     ("positioning", &["funding_sign", "oi_delta_sign"]),
     ("flow", &["news_sentiment"]),
 ];
+
+/// The key the price-structure channel reports for the SETUP reading: is
+/// this coin washed out (a good entry for a long) or extended (a good entry
+/// for a short). The channel reports BOTH this and the direction; the
+/// quorum counts the one that matches the trade.
+pub const SETUP_KEY: &str = "setup";
 
 /// The key whose reported sign must be inverted before it joins the score.
 const INVERTED_KEY: &str = "funding_sign";
@@ -40,16 +46,31 @@ pub struct EvidenceReport {
     pub sensed: bool,
 }
 
-/// Combine every channel's vote for `coin`. A `missing` memo or an absent key
-/// contributes nothing (neutral, not bearish).
+/// Combine every channel's vote for `coin`, scored on the trend reading.
+///
+/// A trend edge reads the price structure's DIRECTION. A reversion trade
+/// reads its SETUP instead: see `evidence_report_for`.
+pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
+    evidence_report_for(coin, memos, "trend")
+}
+
+/// Combine every channel's vote for `coin`, scored on `reading`.
+///
+/// A `missing` memo or an absent key contributes nothing (neutral, not
+/// bearish).
 ///
 /// Only memos about this coin count. Pooling every memo into every report
 /// would let one coin's evidence gate a different coin's trade.
 ///
-/// Each channel votes once. A channel's vote is the sign of the sum of its
-/// keys, so a channel that speaks two keys and disagrees with itself
-/// cancels out rather than counting for both sides.
-pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
+/// Each channel votes once, and the price-structure channel votes on the
+/// reading named here: `"trend"` (the direction) or `"setup"` (whether the
+/// coin is washed out or extended). The other reading is not counted as a
+/// second vote.
+pub fn evidence_report_for(
+    coin: &str,
+    memos: &[WorkerMemo],
+    reading: &str,
+) -> EvidenceReport {
     let mut signals = Vec::new();
     let mut covered = false;
     let mut sensed = false;
@@ -61,7 +82,7 @@ pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
         }
     }
 
-    for (_channel, keys) in CHANNEL_KEYS {
+    for (channel, keys) in CHANNEL_KEYS {
         let mut total = 0i32;
         let mut spoke = false;
         for memo in memos {
@@ -69,6 +90,11 @@ pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
                 continue;
             }
             for key in keys {
+                // The price-structure channel reports two readings; only the
+                // one in force is counted.
+                if channel == "price-structure" && *key != reading {
+                    continue;
+                }
                 if let Some(value) = memo.numbers.get(*key) {
                     spoke = true;
                     let s = if *key == INVERTED_KEY {

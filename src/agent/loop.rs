@@ -15,7 +15,7 @@ use crate::agent::sizing;
 use crate::agent::guard::Guard;
 use crate::agent::memory::{Memory, Playbook, Thesis};
 use crate::agent::metrics;
-use crate::agent::perception::{Judge, Perception, perceive};
+use crate::agent::perception::{Judge, Perception, perceive, reversion_probability};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
@@ -578,7 +578,22 @@ impl QueenLoop {
                     // speak of, so the quorum does not apply and the
                     // Queen's own number stands.
                     if self.workers.is_some() {
-                        let report = sizing::evidence_report(&coin, &memos);
+                        // The price-structure channel reports two readings:
+                        // the direction and the setup. Which one applies
+                        // depends on the trade: a reversion trade wins on the
+                        // setup, a continuation trade on the direction. The
+                        // judge answers that one question and the code
+                        // thresholds it; a failed judgment keeps the
+                        // direction reading, the safe default.
+                        let reversion = match &self.judge {
+                            Some(judge) => reversion_probability(judge.as_ref(), &intent.thesis).await,
+                            None => None,
+                        };
+                        let reading = match reversion {
+                            Some(p) if p >= REVERSION_THRESHOLD => "setup",
+                            _ => "trend",
+                        };
+                        let report = sizing::evidence_report_for(&coin, &memos, reading);
                         if !report.sensed {
                             let _ = self.memory.append_journal(
                                 "hold",
@@ -1669,6 +1684,11 @@ fn to_order(intent: &QueenIntent, ledger: &Ledger, marks: &HashMap<String, Decim
 }
 
 /// Every declared edge, in the `EdgeClass` wire spelling. Jev picks one.
+/// The probability at or above which the judge sees a clear majority for
+/// reversion, and the trade is scored on the price structure's SETUP
+/// reading. Below it, the trade is scored on the direction reading.
+const REVERSION_THRESHOLD: f64 = 0.5;
+
 const EDGE_CLASS_LABELS: &[&str] = &[
     "funding",
     "basis",
