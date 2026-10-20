@@ -26,6 +26,32 @@ docker compose ps                 # engine health, web, backup
 docker compose down               # stop; ./data survives
 ```
 
+## Configuration and precedence
+
+Every knob in `.env.example` is also set in `docker-compose.yml`, with the
+same value. A container therefore starts correctly **with or without** a
+`.env` file — the file is an override, not a requirement.
+
+Compose resolves the engine's environment in this order:
+
+1. the `environment:` block in `docker-compose.yml`
+2. `env_file: .env` (optional — the file may be absent)
+3. the image's own `ENV` (the Dockerfile sets `RUST_LOG=info`)
+
+So a value in `.env` still wins over the compose default, and a host with no
+`.env` still gets a working configuration. The two places the defaults
+intentionally differ from a bare `cargo run` are `LAYA_BASE_URL` (a container
+reaches the host through `host.docker.internal`, not `127.0.0.1`) and
+`AGENT_ENABLED` (the code default is off, so the engine boots and exits
+without a container asking for it).
+
+**The daily spend cap needs priced tokens.** `AGENT_USD_PER_MTOK_IN` and
+`AGENT_USD_PER_MTOK_OUT` default to `0.15` and `0.60` in both the compose
+file and the template, so the cap is enforced out of the box. A side left at
+`0` means "price unknown", and an unpriced cap cannot trip — the engine
+warns at boot and the dashboard shows "unpriced" rather than a false `$0`.
+Set both to your provider's actual rates to change the cap's meaning.
+
 ## Ports
 
 `80`/`443` are configurable because another service may already own them

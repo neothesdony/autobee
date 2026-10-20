@@ -36,7 +36,10 @@ services:
       AUTOBEES_LOG_DIR: /data/logs
       ARCHIVE_MARKET: ${ARCHIVE_MARKET:-true}
       ARCHIVE_RETENTION_DAYS: ${ARCHIVE_RETENTION_DAYS:-365}
-      AGENT_TRACE: ${AGENT_TRACE:-false}
+      # Full redacted model prompts and responses under /data/traces. This is
+      # the audit trail: it is what makes an unexplained decision
+      # reconstructable after the fact.
+      AGENT_TRACE: ${AGENT_TRACE:-true}
       AUTOBEES_START_CASH: ${AUTOBEES_START_CASH:-10000}
       # Own ./data with these host ids; set them to your `id -u`/`id -g`.
       PUID: ${PUID:-1000}
@@ -60,13 +63,43 @@ services:
       TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
 
       AGENT_DAILY_USD_CAP: ${AGENT_DAILY_USD_CAP:-2}
+      # Token prices for the daily cap. A side left at 0 is unpriced, and an
+      # unpriced cap cannot trip — the engine warns at boot and the
+      # dashboard shows "unpriced" rather than a false $0.
       AGENT_USD_PER_MTOK_IN: ${AGENT_USD_PER_MTOK_IN:-0.15}
       AGENT_USD_PER_MTOK_OUT: ${AGENT_USD_PER_MTOK_OUT:-0.60}
       AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-10}
       AGENT_MAX_POSITIONS: ${AGENT_MAX_POSITIONS:-10}
-      AGENT_SELF_EDIT: ${AGENT_SELF_EDIT:-true}
+      # The Queen rewrites its own playbook. Off by default: a process
+      # change is the highest-stakes edit in the system.
+      AGENT_SELF_EDIT: ${AGENT_SELF_EDIT:-false}
       AGENT_WATCHLIST: ${AGENT_WATCHLIST:-BTCUSDT,ETHUSDT}
+      AGENT_WATCHLIST_AUTO: ${AGENT_WATCHLIST_AUTO:-false}
+      AGENT_WATCHLIST_MAX: ${AGENT_WATCHLIST_MAX:-0}
+      AGENT_UNIVERSE_MAX: ${AGENT_UNIVERSE_MAX:-0}
+      AGENT_TICK_SECS: ${AGENT_TICK_SECS:-10}
+      AGENT_TRIGGER_CANDLE: ${AGENT_TRIGGER_CANDLE:-15m}
+      AGENT_MOVE_ATR: ${AGENT_MOVE_ATR:-1.0}
+      AGENT_STOP_PROXIMITY_ATR: ${AGENT_STOP_PROXIMITY_ATR:-0.3}
+      AGENT_REVIEW_MIN: ${AGENT_REVIEW_MIN:-60}
+      AGENT_CONTEXT_TOKENS: ${AGENT_CONTEXT_TOKENS:-4000}
+      AGENT_PERCEPTION_GATE: ${AGENT_PERCEPTION_GATE:-0.5}
+      AGENT_PERCEPTION_CONFIDENCE: ${AGENT_PERCEPTION_CONFIDENCE:-0.8}
+      AGENT_WORKERS_MAX: ${AGENT_WORKERS_MAX:-4}
+      AGENT_WORKERS_PER_DECISION: ${AGENT_WORKERS_PER_DECISION:-4}
+      AGENT_WORKER_TOKENS: ${AGENT_WORKER_TOKENS:-6000}
+      AGENT_WORKER_DEADLINE_MS: ${AGENT_WORKER_DEADLINE_MS:-20000}
+      # The evolution path opens once there is enough evidence, rather than
+      # waiting for a multiple of AGENT_EVOLVE_TRADES a selective Queen may
+      # never reach.
+      AGENT_EVOLVE_TRADES: ${AGENT_EVOLVE_TRADES:-50}
+      AGENT_EVOLVE_MIN_TRADES: ${AGENT_EVOLVE_MIN_TRADES:-10}
+      AGENT_SHADOW_TRADES: ${AGENT_SHADOW_TRADES:-25}
+      AGENT_SUPERSEDE_MIN_SAMPLES: ${AGENT_SUPERSEDE_MIN_SAMPLES:-5}
       SIM_FEE_BPS: ${SIM_FEE_BPS:-4}
+      # info keeps the transport stack quiet. debug turns on per-frame HTTP
+      # tracing, which is 21MB a day and buries the lines that matter.
+      RUST_LOG: ${RUST_LOG:-info}
       NEWS_RSS_ENABLED: ${NEWS_RSS_ENABLED:-true}
       NEWS_RSS_TTL_MINUTES: ${NEWS_RSS_TTL_MINUTES:-45}
       NEWS_RSS_FEEDS: ${NEWS_RSS_FEEDS:-https://cointelegraph.com/rss,https://decrypt.co/rss,https://www.coindesk.com/arc/outboundfeeds/rss}
