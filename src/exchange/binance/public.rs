@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use rust_decimal::Decimal;
@@ -10,6 +11,14 @@ use crate::exchange::binance::parse::{
 };
 use crate::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketApi, Ticker};
 
+/// How long a single exchange request may take before it is abandoned.
+///
+/// The market client is called from inside a worker, and a worker has a
+/// deadline. A request with no timeout can outlive that deadline: the worker
+/// is killed mid-call and returns a `missing` memo, which is a silent hole
+/// in the evidence rather than a refusal the journal can show.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Binance USDⓈ-M public data. No keys.
 pub struct BinanceMarket {
     client: reqwest::Client,
@@ -19,7 +28,11 @@ pub struct BinanceMarket {
 impl BinanceMarket {
     pub fn new(base: impl Into<String>) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .unwrap_or_default(),
             base: base.into(),
         }
     }

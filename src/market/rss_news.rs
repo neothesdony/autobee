@@ -151,6 +151,17 @@ pub trait NewsApi: Send + Sync {
     async fn reading(&self, coins: &[String]) -> HashMap<String, NewsReading>;
 }
 
+/// How long a single feed fetch may take.
+const FEED_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the whole fetch may take, across every feed.
+///
+/// The feeds are fetched one after another, so a per-feed timeout alone
+/// still allows N feeds to take N times as long. A worker calls this from
+/// inside its own deadline, so the aggregate must be bounded too: three
+/// slow feeds at ten seconds each would outlive the worker that asked.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// RSS-backed news with a TTL cache and a 15-minute breaker, like beebots.
 pub struct RssNews {
     client: reqwest::Client,
@@ -164,7 +175,11 @@ pub struct RssNews {
 impl RssNews {
     pub fn new(feeds: Vec<String>, ttl_minutes: u64, lookback_hours: u32) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(FEED_TIMEOUT)
+                .build()
+                .unwrap_or_default(),
             feeds,
             ttl: Duration::from_secs(ttl_minutes.max(1) * 60),
             lookback_hours,
@@ -202,21 +217,25 @@ impl RssNews {
 
         let now = now_secs();
         let mut out = Vec::new();
-        for url in &self.feeds {
-            let Ok(response) = self
-                .client
-                .get(url)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-            else {
-                continue;
-            };
-            if !response.status().is_success() {
-                continue;
+        // The feeds are fetched one after another, so the per-feed timeout
+        // alone would let N feeds take N times as long. The whole fetch is
+        // bounded: a worker calls this from inside its own deadline.
+        let fetch = async {
+            for url in &self.feeds {
+                let Ok(response) = self.client.get(url).send().await else {
+                    continue;
+                };
+                if !response.status().is_success() {
+                    continue;
+                }
+                let body = response.bytes().await.unwrap_or_default();
+                out.extend(parse_feed(&body, now));
             }
-            let body = response.bytes().await.unwrap_or_default();
-            out.extend(parse_feed(&body, now));
+        };
+        if tokio::time::timeout(FETCH_TIMEOUT, fetch).await.is_err() {
+            // Some feeds are slow. Take what arrived rather than nothing,
+            // but do not keep the worker waiting past the bound.
+            tracing::warn!("news fetch exceeded {FETCH_TIMEOUT:?}; using what arrived");
         }
 
         if out.is_empty() {
