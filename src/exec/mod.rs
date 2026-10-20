@@ -10,12 +10,19 @@ use crate::exchange::types::Executor;
 pub use sim::SimExecutor;
 
 /// Paper by default; the live executor only exists behind the four acks.
+///
+/// `lot_sizes` lets the paper path round a quantity the way the live venue
+/// does, so paper does not fill a quantity the venue would reject.
+#[allow(clippy::implicit_hasher)]
 pub fn build_executor(
     cfg: &Config,
     market: Option<std::sync::Arc<dyn crate::exchange::types::MarketApi>>,
+    lot_sizes: HashMap<String, rust_decimal::Decimal>,
 ) -> Result<Box<dyn Executor>> {
     if cfg.dry_run || cfg.mode != "live" {
-        let mut sim = SimExecutor::new(HashMap::new()).with_fee_bps(cfg.sim_fee_bps);
+        let mut sim = SimExecutor::new(HashMap::new())
+            .with_fee_bps(cfg.sim_fee_bps)
+            .with_lot_sizes(lot_sizes);
         if let Some(market) = market {
             sim = sim.with_market(market);
         }

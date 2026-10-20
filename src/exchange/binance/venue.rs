@@ -15,6 +15,7 @@ pub struct BinanceVenue {
     pub brackets: HashMap<String, Vec<Bracket>>,
     pub position_sizes: HashMap<String, Decimal>,
     pub position_sides: HashMap<String, Side>,
+    pub position_qtys: HashMap<String, Decimal>,
 }
 
 impl BinanceVenue {
@@ -27,6 +28,7 @@ impl BinanceVenue {
             brackets,
             position_sizes: HashMap::new(),
             position_sides: HashMap::new(),
+            position_qtys: HashMap::new(),
         }
     }
 
@@ -41,6 +43,11 @@ impl BinanceVenue {
             .positions
             .iter()
             .map(|(symbol, pos)| (symbol.clone(), pos.side))
+            .collect();
+        self.position_qtys = ledger
+            .positions
+            .iter()
+            .map(|(symbol, pos)| (symbol.clone(), pos.qty.abs()))
             .collect();
         self
     }
@@ -81,11 +88,20 @@ impl VenueView for BinanceVenue {
             .map_or(Decimal::new(1, 2), |i| i.tick_size)
     }
 
-    fn position_size(&self, symbol: &str) -> Decimal {
+    fn position_qty(&self, symbol: &str) -> Decimal {
+        self.position_qtys.get(symbol).copied().unwrap_or(Decimal::ZERO)
+    }
+
+    /// The live venue reconciles against the venue, so there is no mark to
+    /// read here: the entry price stands in until one is supplied.
+    fn position_mark(&self, symbol: &str) -> Decimal {
+        let qty = self.position_qtys.get(symbol).copied().unwrap_or(Decimal::ZERO);
+        if qty.is_zero() {
+            return Decimal::ZERO;
+        }
         self.position_sizes
             .get(symbol)
-            .copied()
-            .unwrap_or(Decimal::ZERO)
+            .map_or(Decimal::ZERO, |size| *size / qty)
     }
 
     fn position_side(&self, symbol: &str) -> Option<Side> {

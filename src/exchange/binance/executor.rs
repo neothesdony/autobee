@@ -162,10 +162,23 @@ impl Executor for BinanceExecutor {
         // whole position. A notional order would leave dust whenever the fill
         // price differs from the price the notional was computed at.
         let mut query = match req.reduce_qty {
-            Some(qty) => format!(
-                "symbol={}&side={side}&type=MARKET&quantity={}&newOrderRespType=RESULT&timestamp={ts}",
-                req.symbol, qty
-            ),
+            Some(qty) => {
+                // The venue rejects a quantity that is not a multiple of the
+                // symbol's step size, and the position carries far more
+                // precision than the venue trades in. Rounding down keeps the
+                // order valid; the remainder is the venue's own dust, and the
+                // live path reconciles against the venue rather than the
+                // local ledger.
+                let (lot, _) = self.filters(&req.symbol).await.unwrap_or((
+                    Decimal::new(1, 3),
+                    Decimal::new(1, 2),
+                ));
+                let qty = round_step(qty, lot);
+                format!(
+                    "symbol={}&side={side}&type=MARKET&quantity={}&newOrderRespType=RESULT&timestamp={ts}",
+                    req.symbol, qty
+                )
+            }
             None => format!(
                 "symbol={}&side={side}&type=MARKET&quoteOrderQty={}&newOrderRespType=RESULT&timestamp={ts}",
                 req.symbol, req.notional

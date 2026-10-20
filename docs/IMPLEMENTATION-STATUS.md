@@ -55,9 +55,25 @@ and fee rules); a position flip carried the old entry price and protective
 levels into the new side; the journal was not redacted; `RUST_LOG=debug`
 produced 21MB/day of hyper frames.
 
+## Re-audit on 2026-10-20, before the first run
+
+The fixes above were themselves audited before running. Four more bugs were
+found in the new code, and three of them were in the money path.
+
+| Bug | Root cause | Fix |
+|---|---|---|
+| A trim closed the whole position | A trim is a quote amount at the mark, but the base quantity was converted at the *entry* price. A $100 trim on a unit entered at $100 and marked at $200 closed 100% of it, not 50% | The venue view reports the position's quantity and mark separately; a trim converts at the mark and is bounded by the position's market value |
+| The Queen could only trade the rotating coin | The fan-out sensed one coin chosen before the Queen decided, so every other coin's trade was vetoed for lack of evidence | The Queen decides first; the coins it names are sensed afterwards, and the pre-think rotation is still kept so the Queen sees memos in its prompt |
+| The live path sent an unrounded quantity | Binance requires `quantity` to be a multiple of the symbol's step size. A position carries 28 significant digits, so the order would be rejected outright | The live executor rounds down to the venue's lot size, and the paper path rounds identically, so paper does not fill a quantity live would refuse |
+| A close could be blocked by a missing price | A close needed a mark, and a coin the feed had not reached yet could not be exited | A missing mark falls back to the entry price. The order carries the exact quantity, so the fill price does not change how much leaves the book. The stop guard never depended on this path |
+
+The venue contract grew two members: `position_qty` and `position_mark`. A
+position's *quantity* and its *price* are now separate facts, which is what
+the trim and close rules actually needed.
+
 ## Test evidence
 
-`cargo test` → 206/206 (+1 ignored live-RSS test, run with `--ignored`).
+`cargo test` → 213/213 (+1 ignored live-RSS test, run with `--ignored`).
 `cargo clippy --all-targets -- -D warnings` clean.
 `cd dashboard && pnpm build` → `tsc --noEmit` + vite clean.
 `docker compose build` → engine, web, backup. Full stack verified on

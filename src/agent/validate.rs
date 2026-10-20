@@ -53,8 +53,12 @@ pub trait VenueView: Send + Sync {
     fn bracket_max_leverage(&self, symbol: &str, notional: Decimal) -> f64;
     fn lot_size(&self, symbol: &str) -> Decimal;
     fn tick_size(&self, symbol: &str) -> Decimal;
-    /// The open position's notional at the entry price.
-    fn position_size(&self, symbol: &str) -> Decimal;
+    /// The open position's quantity in base units (always positive).
+    fn position_qty(&self, symbol: &str) -> Decimal;
+    /// The current price of the open position. A trim is a quote amount at
+    /// this price, so the venue view must supply the mark the paper path
+    /// uses, not the entry price the position was opened at.
+    fn position_mark(&self, symbol: &str) -> Decimal;
     /// The side of the open position, or `None` when there is no position.
     /// A reduction must exit on the opposite side, so the venue view is the
     /// only place that knows which way the book is held.
@@ -154,11 +158,17 @@ pub fn physical_validate(
         Action::Close => {
             // A close is always the full position; a missing or stale size is
             // not allowed to become a zero-quantity no-op.
-            let position = venue.position_size(&coin);
-            if position <= Decimal::ZERO {
+            let qty = venue.position_qty(&coin);
+            if qty <= Decimal::ZERO {
                 return Err(RejectReason::BadIntent);
             }
-            intent.size_usd = Some(position);
+            let mark = venue.position_mark(&coin);
+            if mark <= Decimal::ZERO {
+                return Err(RejectReason::BadIntent);
+            }
+            // The close is worth the position's market value, whatever the
+            // model asked for. The order itself carries the exact quantity.
+            intent.size_usd = Some(qty * mark);
             // The exit always goes on the opposite side of the position. The
             // model states the side it is describing ("long" to close a long),
             // so trusting that side would ADD to the position instead of
@@ -177,7 +187,18 @@ pub fn physical_validate(
             if size <= Decimal::ZERO {
                 return Err(RejectReason::BadIntent);
             }
-            if size > venue.position_size(&coin) {
+            // A trim is a quote amount at the CURRENT price. The position is
+            // worth qty x mark, so the trim's base quantity is
+            // size / mark, and the trim may never exceed the position.
+            let mark = venue.position_mark(&coin);
+            if mark <= Decimal::ZERO {
+                return Err(RejectReason::BadIntent);
+            }
+            let qty = venue.position_qty(&coin);
+            if qty <= Decimal::ZERO {
+                return Err(RejectReason::BadIntent);
+            }
+            if size > qty * mark {
                 return Err(RejectReason::ReduceOnlyExceedsPosition);
             }
             // A trim reduces too, so it exits on the opposite side.

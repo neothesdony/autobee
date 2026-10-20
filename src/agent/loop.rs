@@ -388,10 +388,15 @@ impl QueenLoop {
         }
 
         let spawned = AtomicUsize::new(0);
-        // Distributed sensing: one worker per channel before the Queen thinks.
         // The ledger is cloned so no lock is held across the worker awaits.
         let ledger_snapshot = self.ledger.read().await.clone();
-        let memos = if let Some(workers) = &self.workers {
+        let round = self
+            .cycle_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+        // Distributed sensing: the rotating coin is sensed before the Queen
+        // thinks, so its memos reach the Queen's prompt.
+        let mut memos = if let Some(workers) = &self.workers {
             let ctx = ToolCtx {
                 memory: &self.memory,
                 market: self.market.as_deref(),
@@ -408,14 +413,12 @@ impl QueenLoop {
                 bus: Some(&self.bus),
                 judge: self.judge.as_deref(),
             };
-            let round = self
-                .cycle_count
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let specs = fanout_specs(&ledger_snapshot, &self.cfg.watchlist, round as usize);
             channels::collect(workers.as_ref(), &specs, self.cfg.workers_per_decision, &ctx).await
         } else {
             Vec::new()
         };
+
         let mut decision = {
             let ctx = ToolCtx {
                 memory: &self.memory,
@@ -435,6 +438,45 @@ impl QueenLoop {
             };
             self.maker.decide_with(&ctx, &memos).await
         };
+
+        // The Queen may open any coin in the universe, so the coins it
+        // actually named are sensed now, after the decision, to give the
+        // sizing gate evidence for them. A coin that was not sensed carries
+        // no evidence, which is a different condition from a coin whose
+        // workers all failed.
+        //
+        // Only the coins the first pass did not already cover are sensed, so
+        // the rotation coin is not paid for twice.
+        if let Some(workers) = &self.workers {
+            let covered: std::collections::HashSet<&str> =
+                memos.iter().map(|m| m.coin.as_str()).collect();
+            let specs = decision_specs(&decision, &covered);
+            if !specs.is_empty() {
+                let extra = channels::collect(
+                    workers.as_ref(),
+                    &specs,
+                    self.cfg.workers_per_decision,
+                    &ToolCtx {
+                        memory: &self.memory,
+                        market: self.market.as_deref(),
+                        executor: Some(&*self.exec),
+                        ledger: &ledger_snapshot,
+                        marks: &marks,
+                        worker: false,
+                        workers: self.workers.as_deref(),
+                        news: self.news.as_deref(),
+                        archive: self.archive.as_deref(),
+                        spawned: Some(&spawned),
+                        max_workers: self.cfg.workers_per_decision,
+                        universe_max: self.cfg.universe_max,
+                        bus: Some(&self.bus),
+                        judge: self.judge.as_deref(),
+                    },
+                )
+                .await;
+                memos.extend(extra);
+            }
+        }
 
         // Re-derive each edge from the thesis with Jev, so the deep model does
         // not have to emit a valid enum string (its value is the fallback).
@@ -481,7 +523,7 @@ impl QueenLoop {
         }
 
         let mut remaining = margin;
-        let (mut open_count, sizes, sides) = {
+        let (mut open_count, sizes, sides, qtys) = {
             let ledger = self.ledger.read().await;
             (
                 ledger.positions.len(),
@@ -495,12 +537,19 @@ impl QueenLoop {
                     .iter()
                     .map(|(symbol, pos)| (symbol.clone(), pos.side))
                     .collect::<HashMap<_, _>>(),
+                ledger
+                    .positions
+                    .iter()
+                    .map(|(symbol, pos)| (symbol.clone(), pos.qty.abs()))
+                    .collect::<HashMap<_, _>>(),
             )
         };
         let venue_view = LedgerVenue {
             inner: venue,
             positions: sizes,
             sides,
+            qtys,
+            marks: marks.clone(),
         };
 
         for planned in &decision.actions {
@@ -621,7 +670,7 @@ impl QueenLoop {
 
                     let req = {
                         let ledger = self.ledger.read().await;
-                        to_order(&clamped, &ledger)
+                        to_order(&clamped, &ledger, &marks)
                     };
                     match self.exec.place(req).await {
                         Ok(fill) => {
@@ -1439,6 +1488,8 @@ struct LedgerVenue<'a> {
     inner: &'a dyn VenueView,
     positions: HashMap<String, Decimal>,
     sides: HashMap<String, Side>,
+    qtys: HashMap<String, Decimal>,
+    marks: HashMap<String, Decimal>,
 }
 
 impl VenueView for LedgerVenue<'_> {
@@ -1457,21 +1508,45 @@ impl VenueView for LedgerVenue<'_> {
     fn tick_size(&self, symbol: &str) -> Decimal {
         self.inner.tick_size(symbol)
     }
-    fn position_size(&self, symbol: &str) -> Decimal {
-        self.positions.get(symbol).copied().unwrap_or(Decimal::ZERO)
+    fn position_qty(&self, symbol: &str) -> Decimal {
+        self.qtys.get(symbol).copied().unwrap_or(Decimal::ZERO)
+    }
+    fn position_mark(&self, symbol: &str) -> Decimal {
+        // A missing mark falls back to the position's entry price. Refusing a
+        // close because the price feed is behind would leave the Queen
+        // unable to exit, and an exit that cannot happen is the worst failure
+        // this system has. The order carries the exact quantity, so the fill
+        // price does not change how much leaves the book.
+        self.marks.get(symbol).copied().unwrap_or_else(|| {
+            self.positions
+                .get(symbol)
+                .map_or(Decimal::ZERO, |size| {
+                    let qty = self.qtys.get(symbol).copied().unwrap_or(Decimal::ZERO);
+                    if qty.is_zero() {
+                        Decimal::ZERO
+                    } else {
+                        *size / qty
+                    }
+                })
+        })
     }
     fn position_side(&self, symbol: &str) -> Option<Side> {
         self.sides.get(symbol).copied()
     }
 }
 
-/// The coin to sense this cycle: the largest open position, else the first
-/// Rotate the sensed coin across the watchlist (plus any held coin) so the
-/// Queen's evidence is not pinned to the first symbol forever. Sensing one
-/// coin per cycle keeps the default four-worker cap meaningful; a coin with no
-/// memos is uncovered, not neutral. The stop-breach guard still protects every
-/// held position each tick, independent of this rotation.
-fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<WorkerSpec> {
+/// The coins to sense this cycle.
+///
+/// The rotating coin keeps the Queen looking across its watchlist even when
+/// it holds nothing.
+///
+/// A coin with no memos is uncovered, not neutral. The stop-breach guard
+/// protects every held position each tick, independent of this rotation.
+fn fanout_specs(
+    ledger: &Ledger,
+    watchlist: &[String],
+    round: usize,
+) -> Vec<WorkerSpec> {
     let mut rotation: Vec<String> = watchlist.to_vec();
     for pos in ledger.positions.values() {
         if !rotation.contains(&pos.symbol) {
@@ -1491,7 +1566,31 @@ fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<Work
             specs.push(channels::spec_for(channel, &coin));
         }
     }
+    // The self-review is an account-level question, not a coin's.
     specs.push(channels::spec_for(channels::Channel::SelfReview, ""));
+    specs
+}
+
+/// The channels to run for the coins a decision names that the first pass
+/// did not already cover.
+///
+/// The Queen is told to scan the whole universe and may open any coin. The
+/// evidence must cover the trade being sized, so a coin the Queen names is
+/// sensed before the sizing gate reads it. A coin already covered is skipped
+/// so it is not paid for twice.
+fn decision_specs(decision: &QueenDecision, covered: &std::collections::HashSet<&str>) -> Vec<WorkerSpec> {
+    let mut specs = Vec::new();
+    for intent in &decision.actions {
+        let Some(coin) = intent.coin.as_deref() else {
+            continue;
+        };
+        if coin.is_empty() || covered.contains(coin) {
+            continue;
+        }
+        for channel in channels::coin_channels() {
+            specs.push(channels::spec_for(channel, coin));
+        }
+    }
     specs
 }
 
@@ -1501,23 +1600,34 @@ fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<Work
 /// held in base units, and a notional-sized reduction leaves dust whenever the
 /// venue's fill price differs from the mark the size was computed at. A close
 /// carries the whole position quantity so the fill is exact.
-fn to_order(intent: &QueenIntent, ledger: &Ledger) -> OrderReq {
+///
+/// A trim is sized in quote terms, so it converts at the mark — the price the
+/// Queen was looking at — and not at the entry price. Converting at the entry
+/// price makes a trim close the whole position whenever the price has risen
+/// against the entry.
+fn to_order(intent: &QueenIntent, ledger: &Ledger, marks: &HashMap<String, Decimal>) -> OrderReq {
     let reduction = matches!(intent.action, Action::Close | Action::Trim);
     let reduce_qty = if reduction {
-        intent.coin.as_deref().and_then(|coin| ledger.positions.get(coin)).map(|pos| {
-            if intent.action == Action::Close {
-                pos.qty.abs()
-            } else {
-                // A trim is sized in quote terms; convert at the entry price,
-                // which is the only price the ledger knows for that position.
-                let notional = intent.size_usd.unwrap_or(Decimal::ZERO);
-                if pos.entry.is_zero() {
-                    Decimal::ZERO
+        intent
+            .coin
+            .as_deref()
+            .and_then(|coin| ledger.positions.get(coin))
+            .map(|pos| {
+                if intent.action == Action::Close {
+                    pos.qty.abs()
                 } else {
-                    (notional / pos.entry).min(pos.qty.abs())
+                    let notional = intent.size_usd.unwrap_or(Decimal::ZERO);
+                    let mark = marks
+                        .get(&pos.symbol)
+                        .copied()
+                        .unwrap_or(pos.entry);
+                    if mark.is_zero() {
+                        Decimal::ZERO
+                    } else {
+                        (notional / mark).min(pos.qty.abs())
+                    }
                 }
-            }
-        })
+            })
     } else {
         None
     };
@@ -1647,7 +1757,6 @@ mod tests {
             "ETHUSDT".to_string(),
             "XRPUSDT".to_string(),
         ];
-
         let specs = fanout_specs(&ledger, &watchlist, 0);
         assert_eq!(sensed_coin(&specs), "BTCUSDT");
 
@@ -1678,9 +1787,70 @@ mod tests {
             },
         );
         let watchlist = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
-
         // The held coin is appended to the rotation, so it is sensed in turn.
         let specs = fanout_specs(&ledger, &watchlist, 2);
         assert_eq!(sensed_coin(&specs), "SOLUSDT");
+    }
+
+    /// The Queen is told to scan the whole universe and may open any coin.
+    /// The coin it actually names must be sensed, or its trade can never be
+    /// sized on evidence.
+    #[test]
+    fn decision_specs_sense_the_coin_the_queen_names() {
+        let decision = QueenDecision {
+            actions: vec![crate::agent::types::QueenIntent {
+                action: crate::agent::types::Action::Open,
+                coin: Some("DOGEUSDT".into()),
+                side: Some(crate::agent::types::Side::Long),
+                size_usd: Some(Decimal::from(100)),
+                leverage: Some(1.0),
+                stop_px: None,
+                take_profit_px: None,
+                edge_class: EdgeClass::Trend,
+                thesis: "t".into(),
+                invalidation: String::new(),
+                confidence: 0.6,
+                evidence: Vec::new(),
+            }],
+            rationale: "open".into(),
+        };
+
+        let covered = std::collections::HashSet::new();
+        let specs = decision_specs(&decision, &covered);
+
+        assert!(
+            specs.iter().any(|s| s.coin == "DOGEUSDT"),
+            "the coin the Queen wants to trade must be sensed"
+        );
+    }
+
+    /// A coin the first pass already sensed is not paid for twice.
+    #[test]
+    fn decision_specs_skip_an_already_covered_coin() {
+        let decision = QueenDecision {
+            actions: vec![crate::agent::types::QueenIntent {
+                action: crate::agent::types::Action::Open,
+                coin: Some("BTCUSDT".into()),
+                side: Some(crate::agent::types::Side::Long),
+                size_usd: Some(Decimal::from(100)),
+                leverage: Some(1.0),
+                stop_px: None,
+                take_profit_px: None,
+                edge_class: EdgeClass::Trend,
+                thesis: "t".into(),
+                invalidation: String::new(),
+                confidence: 0.6,
+                evidence: Vec::new(),
+            }],
+            rationale: "open".into(),
+        };
+
+        let covered = std::collections::HashSet::from(["BTCUSDT"]);
+        let specs = decision_specs(&decision, &covered);
+
+        assert!(
+            specs.is_empty(),
+            "a coin already sensed must not be sensed again"
+        );
     }
 }

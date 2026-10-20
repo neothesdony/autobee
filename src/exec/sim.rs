@@ -12,6 +12,10 @@ pub struct SimExecutor {
     marks: HashMap<String, Decimal>,
     market: Option<Arc<dyn MarketApi>>,
     fee_bps: Decimal,
+    /// Per-symbol lot size, so paper rounds a quantity the way the live venue
+    /// does. A paper fill at a quantity the venue would reject would make
+    /// paper predict live wrongly.
+    lot_sizes: HashMap<String, Decimal>,
 }
 
 impl SimExecutor {
@@ -20,6 +24,7 @@ impl SimExecutor {
             marks,
             market: None,
             fee_bps: Decimal::ZERO,
+            lot_sizes: HashMap::new(),
         }
     }
 
@@ -35,12 +40,25 @@ impl SimExecutor {
         self
     }
 
+    /// The venue's lot size per symbol. Without it the paper path cannot
+    /// round a quantity the way the venue does.
+    #[must_use]
+    pub fn with_lot_sizes(mut self, lot_sizes: HashMap<String, Decimal>) -> Self {
+        self.lot_sizes = lot_sizes;
+        self
+    }
+
     async fn mark(&self, symbol: &str) -> Option<Decimal> {
         if let Some(mark) = self.marks.get(symbol) {
             return Some(*mark);
         }
         let market = self.market.as_ref()?;
         market.ticker(symbol).await.ok().map(|t| t.last)
+    }
+
+    /// The venue's step size for a symbol, if known.
+    fn lot_size(&self, symbol: &str) -> Option<Decimal> {
+        self.lot_sizes.get(symbol).copied().filter(|s| !s.is_zero())
     }
 }
 
@@ -68,6 +86,22 @@ impl Executor for SimExecutor {
         let qty = match req.reduce_qty {
             Some(qty) => qty,
             None => req.notional / price,
+        };
+        // The venue rejects a quantity that is not a multiple of its step
+        // size, and a position carries far more precision than the venue
+        // trades in. Paper rounds down the same way the live venue does.
+        let qty = match self.lot_size(&req.symbol) {
+            Some(lot) => {
+                let rounded = (qty / lot).floor() * lot;
+                if rounded.is_zero() {
+                    return Err(ExchangeError::Other(format!(
+                        "quantity below the venue step size for {}",
+                        req.symbol
+                    )));
+                }
+                rounded
+            }
+            None => qty,
         };
         let notional = qty * price;
         let fee = notional * self.fee_bps / Decimal::from(10_000);

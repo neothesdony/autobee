@@ -50,8 +50,6 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| "https://fapi.binance.com".into());
     let market = Arc::new(BinanceMarket::new(base));
     let market_dyn: Arc<dyn MarketApi> = market.clone();
-    let exec = build_executor(&cfg, Some(market_dyn.clone()))?;
-    let exec: Arc<dyn autobees::exchange::types::Executor> = exec.into();
 
     let instruments = match market.fetch_instruments().await {
         Ok(instruments) => instruments,
@@ -62,6 +60,16 @@ async fn main() -> anyhow::Result<()> {
             Vec::new()
         }
     };
+    // The venue's step sizes, so the paper path rounds a quantity the way the
+    // live venue does. A paper fill at a quantity the venue would reject
+    // would make paper predict live wrongly.
+    let lot_sizes: std::collections::HashMap<String, rust_decimal::Decimal> = instruments
+        .iter()
+        .map(|i| (i.symbol.clone(), i.lot_size))
+        .collect();
+
+    let exec = build_executor(&cfg, Some(market_dyn.clone()), lot_sizes)?;
+    let exec: Arc<dyn autobees::exchange::types::Executor> = exec.into();
     // leverageBracket is a signed endpoint. Paper has no keys, so it falls
     // back to the venue default in `BinanceVenue`.
     let brackets = market.fetch_brackets().await.unwrap_or_default();
