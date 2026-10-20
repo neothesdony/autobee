@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use typesafe_sdk::{Client, Question};
 
+use crate::market::rss_news::Headline;
+
 /// One calibrated yes/no judgment.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoulOutcome {
@@ -62,6 +64,85 @@ pub async fn reversion_probability(judge: &dyn Judge, thesis: &str) -> Option<f6
         Ok(outcome) => Some(outcome.p),
         Err(_) => None,
     }
+}
+
+/// What the judge made of one coin's headlines.
+#[derive(Debug, Clone, Default)]
+pub struct NewsJudgement {
+    /// The candidate headlines the judge ranked as being about the coin.
+    pub relevant: Vec<String>,
+    /// P(any of the candidates is about this coin), 0..1. The existence
+    /// check: a feed that says nothing about this coin reads low here even
+    /// when some candidate ranks first.
+    pub about: f64,
+}
+
+/// A candidate whose ranking probability clears this is about the coin.
+///
+/// The ranking is a Choice distribution over the candidates, so its
+/// probabilities always sum to 1 and some candidate ranks first even when
+/// none of them is about the coin. The threshold is what separates "this
+/// headline is about BTC" from "this headline is the closest of a bad
+/// set". It is code-owned, and it is a threshold to tune against the
+/// live feed, not a rule the judge writes.
+const NEWS_RELEVANCE_THRESHOLD: f64 = 0.5;
+
+/// Which of `candidates` are about `coin`.
+///
+/// Two questions over the same state, in one request: a Choice that RANKS
+/// the candidates by how well each is about the coin, and a Noul that says
+/// whether ANY of them is about the coin at all. The ranking alone cannot
+/// tell a real match from the closest irrelevant candidate, because Choice
+/// probabilities always sum to 1.
+///
+/// `None` means NO JUDGMENT: the judge failed, or there was nothing to
+/// read. The caller must fall back to the deterministic reading.
+pub async fn judge_news(
+    judge: &dyn Judge,
+    coin: &str,
+    candidates: &[Headline],
+) -> Option<NewsJudgement> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let titles: Vec<String> = candidates.iter().map(|h| h.title.clone()).collect();
+    let label_refs: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let state = titles.join("\n");
+
+    // The ranking: which of these headlines is about this coin? The options
+    // ARE the candidate titles, so the answer is a title the code already
+    // holds, copied verbatim.
+    let ranking = judge
+        .choice(
+            &state,
+            &format!("Which of these headlines is about {coin}?"),
+            &label_refs,
+        )
+        .await
+        .ok()?;
+
+    // The existence check: does any of them say anything about this coin?
+    let about = judge
+        .noul(
+            &state,
+            &format!("Does any of these headlines concern {coin}?"),
+        )
+        .await
+        .ok()?
+        .p;
+
+    let relevant: Vec<String> = titles
+        .iter()
+        .filter(|title| {
+            ranking
+                .probabilities
+                .get(*title)
+                .is_some_and(|p| *p >= NEWS_RELEVANCE_THRESHOLD)
+        })
+        .cloned()
+        .collect();
+
+    Some(NewsJudgement { relevant, about })
 }
 
 /// Fail-closed perception: a judge error is an empty scan, never a trade.
@@ -298,5 +379,97 @@ mod tests {
         let perception = perceive(&judge, "equity=100", 0.5).await;
         assert!((perception.opportunity - 0.85).abs() < 1e-9);
         assert_eq!(perception.flags, vec!["opportunity"]);
+    }
+
+    /// The judge ranks the candidates and says whether any of them is about
+    /// the coin. A judge that cannot answer yields no judgement, and the
+    /// caller falls back to the deterministic reading.
+    #[tokio::test]
+    async fn judge_news_ranks_the_candidates_and_reads_the_coin() {
+        let judge = FakeJudge {
+            choice: Some(choice(
+                "Bitcoin surges past ATH",
+                0.9,
+                &[
+                    ("Bitcoin surges past ATH", 0.8),
+                    ("Unrelated headline", 0.05),
+                ],
+            )),
+            noul_p: 0.85,
+            ..Default::default()
+        };
+        let candidates = vec![
+            crate::market::rss_news::Headline {
+                title: "Bitcoin surges past ATH".into(),
+                ts: 0,
+            },
+            crate::market::rss_news::Headline {
+                title: "Unrelated headline".into(),
+                ts: 0,
+            },
+        ];
+
+        let judgement = judge_news(&judge, "BTCUSDT", &candidates).await.unwrap();
+
+        assert_eq!(
+            judgement.relevant,
+            vec!["Bitcoin surges past ATH".to_string()],
+            "only the headline the judge ranked as being about the coin survives"
+        );
+        assert!((judgement.about - 0.85).abs() < 1e-9);
+    }
+
+    /// A judge error means NO JUDGMENT, not a neutral reading. The caller
+    /// must be able to tell the two apart.
+    #[tokio::test]
+    async fn a_judge_failure_yields_no_news_judgement() {
+        let judge = FakeJudge {
+            err: true,
+            ..Default::default()
+        };
+        let candidates = vec![crate::market::rss_news::Headline {
+            title: "Bitcoin surges past ATH".into(),
+            ts: 0,
+        }];
+
+        assert!(judge_news(&judge, "BTCUSDT", &candidates).await.is_none());
+    }
+
+    /// A feed that says nothing about this coin is not a silent abstention:
+    /// the judge says so with a low probability, and the code reads that as
+    /// "no news", which is a real reading of "neutral".
+    #[tokio::test]
+    async fn a_feed_with_nothing_about_the_coin_reads_as_no_news() {
+        let judge = FakeJudge {
+            choice: Some(choice(
+                "Unrelated headline",
+                0.2,
+                &[
+                    ("Bitcoin surges past ATH", 0.1),
+                    ("Unrelated headline", 0.15),
+                ],
+            )),
+            noul_p: 0.05,
+            ..Default::default()
+        };
+        let candidates = vec![
+            crate::market::rss_news::Headline {
+                title: "Bitcoin surges past ATH".into(),
+                ts: 0,
+            },
+            crate::market::rss_news::Headline {
+                title: "Unrelated headline".into(),
+                ts: 0,
+            },
+        ];
+
+        let judgement = judge_news(&judge, "BTCUSDT", &candidates).await.unwrap();
+
+        assert!(
+            judgement.relevant.is_empty(),
+            "nothing clears the relevance threshold: {:?}",
+            judgement.relevant
+        );
+        assert!((judgement.about - 0.05).abs() < 1e-9);
     }
 }

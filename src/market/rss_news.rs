@@ -109,6 +109,71 @@ pub fn mentions(title: &str, coin: &str) -> bool {
         .any(|word| word == coin || word == tag)
 }
 
+/// The names a coin's headlines may use besides its ticker.
+///
+/// The feed writes "Bitcoin" and "Ethereum", not "BTC" and "ETH". A
+/// ticker-only match counted zero mentions of BTCUSDT in 93 live reads
+/// while "Bitcoin" appeared in 54 of the 206 distinct headlines.
+pub fn coin_aliases(symbol: &str) -> Vec<String> {
+    let base = symbol
+        .trim_end_matches("USDT")
+        .trim_end_matches("USDC")
+        .to_uppercase();
+    let mut names = vec![base.clone(), symbol.to_uppercase()];
+    let extra: &[&str] = match base.as_str() {
+        "BTC" => &["BITCOIN"],
+        "ETH" => &["ETHEREUM", "ETHER"],
+        "SOL" => &["SOLANA"],
+        "XRP" => &["RIPPLE"],
+        "LTC" => &["LITECOIN"],
+        "BCH" => &["BITCOIN CASH"],
+        "DOGE" => &["DOGECOIN"],
+        "ADA" => &["CARDANO"],
+        "LINK" => &["CHAINLINK"],
+        "AVAX" => &["AVALANCHE"],
+        "DOT" => &["POLKADOT"],
+        "MATIC" => &["POLYGON"],
+        "TRX" => &["TRON"],
+        "TON" => &["TONCOIN"],
+        "ATOM" => &["COSMOS"],
+        "XMR" => &["MONERO"],
+        "ZEC" => &["ZCASH"],
+        _ => &[],
+    };
+    names.extend(extra.iter().map(|s| (*s).to_string()));
+    names.dedup();
+    names
+}
+
+/// The headlines that mention `symbol` by ticker or by any of its aliases.
+///
+/// Recall-tuned: it over-finds, and the judge decides which of these are
+/// really about the coin. An empty result means the feed said nothing
+/// about this coin under any of its names.
+pub fn candidate_headlines(items: &[Headline], symbol: &str) -> Vec<Headline> {
+    items
+        .iter()
+        .filter(|item| names_coin(&item.title, symbol))
+        .cloned()
+        .collect()
+}
+
+/// True when the title names this coin, by ticker or by any of its names.
+///
+/// A name may be two words ("BITCOIN CASH"), so every word of the name
+/// must appear as a whole word in the title. A single-word name therefore
+/// behaves like the old ticker match, and "BITCOIN CASH" only matches when
+/// both words are present.
+fn names_coin(title: &str, coin: &str) -> bool {
+    let names = coin_aliases(coin);
+    let upper = title.to_uppercase();
+    let words: Vec<&str> = upper.split(|c: char| !c.is_alphanumeric()).collect();
+    names.iter().any(|name| {
+        name.split(' ')
+            .all(|word| !word.is_empty() && words.contains(&word))
+    })
+}
+
 /// Per-coin hourly mention counts, oldest first, last = current hour.
 pub fn mentions_from_titles(
     items: &[Headline],
