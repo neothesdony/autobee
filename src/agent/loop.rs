@@ -19,7 +19,7 @@ use crate::agent::perception::{Judge, perceive, reversion_probability};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
-use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent};
+use crate::agent::types::{Action, QueenDecision, QueenIntent};
 use crate::agent::validate::{
     MarginView, VenueView, check_decision, partition_actions, physical_validate,
 };
@@ -489,11 +489,13 @@ impl QueenLoop {
             }
         }
 
-        // Re-derive each edge from the thesis with Jev, so the deep model does
-        // not have to emit a valid enum string (its value is the fallback).
-        if let Some(judge) = &self.judge {
-            classify_edges(&mut decision, judge.as_ref()).await;
-        }
+        // The edge class is the Queen's to declare. A judge call that
+        // re-derived it from the thesis was measured and rejected: the
+        // judge agreed with the Queen 8/9 times, but the Queen declared
+        // `trend` for all three refused trades even though their theses
+        // said "oversold ... capitulation ... short-squeeze". The class
+        // feeds the edge-attribution metric that retires never-paying
+        // edges, so a judge's guess is worse than the Queen's own words.
 
         // An action the engine cannot read is dropped, and the ones around
         // it are kept. The decision is only refused when nothing survives,
@@ -1716,102 +1718,10 @@ fn to_order(intent: &QueenIntent, ledger: &Ledger, marks: &HashMap<String, Decim
 /// reading. Below it, the trade is scored on the direction reading.
 const REVERSION_THRESHOLD: f64 = 0.5;
 
-/// Every declared edge, in the `EdgeClass` wire spelling. Jev picks one.
-const EDGE_CLASS_LABELS: &[&str] = &[
-    "funding",
-    "basis",
-    "microstructure",
-    "trend",
-    "mean-reversion",
-    "news",
-    "other",
-];
-
-/// Re-derive each intent's `edge_class` from its thesis. A judge error or an
-/// unrecognised label leaves the deep model's value untouched.
-async fn classify_edges(decision: &mut QueenDecision, judge: &dyn Judge) {
-    for intent in &mut decision.actions {
-        let Ok(choice) = judge
-            .choice(
-                &intent.thesis,
-                "Which declared edge does this trade express?",
-                EDGE_CLASS_LABELS,
-            )
-            .await
-        else {
-            continue;
-        };
-        if let Some(class) = EdgeClass::parse(&choice.label) {
-            intent.edge_class = class;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::perception::{ChoiceOutcome, FakeJudge};
-    use crate::agent::types::Side;
-
-    fn decision_with(thesis: &str, edge: EdgeClass) -> QueenDecision {
-        QueenDecision {
-            actions: vec![QueenIntent {
-                action: Action::Open,
-                coin: Some("BTCUSDT".into()),
-                side: Some(Side::Long),
-                size_usd: Some(Decimal::from(100)),
-                leverage: Some(1.0),
-                stop_px: None,
-                take_profit_px: None,
-                edge_class: edge,
-                thesis: thesis.into(),
-                invalidation: String::new(),
-                confidence: 0.5,
-                evidence: Vec::new(),
-            }],
-            rationale: String::new(),
-        }
-    }
-
-    #[tokio::test]
-    async fn classify_edges_sets_edge_from_thesis() {
-        let judge = FakeJudge {
-            choice: Some(ChoiceOutcome {
-                label: "trend".into(),
-                confidence: 0.9,
-                probabilities: HashMap::new(),
-            }),
-            ..Default::default()
-        };
-        let mut decision = decision_with("price above SMA20 and rising", EdgeClass::Other);
-        classify_edges(&mut decision, &judge).await;
-        assert_eq!(decision.actions[0].edge_class, EdgeClass::Trend);
-    }
-
-    #[tokio::test]
-    async fn classify_edges_ignores_unknown_label() {
-        let judge = FakeJudge {
-            choice: Some(ChoiceOutcome {
-                label: "vibes".into(),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let mut decision = decision_with("thesis", EdgeClass::News);
-        classify_edges(&mut decision, &judge).await;
-        assert_eq!(decision.actions[0].edge_class, EdgeClass::News);
-    }
-
-    #[tokio::test]
-    async fn classify_edges_keeps_deep_value_on_error() {
-        let judge = FakeJudge {
-            err: true,
-            ..Default::default()
-        };
-        let mut decision = decision_with("thesis", EdgeClass::Funding);
-        classify_edges(&mut decision, &judge).await;
-        assert_eq!(decision.actions[0].edge_class, EdgeClass::Funding);
-    }
+    use crate::agent::types::EdgeClass;
 
     fn sensed_coin(specs: &[WorkerSpec]) -> String {
         let spec = &specs[0];
