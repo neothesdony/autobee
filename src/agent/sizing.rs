@@ -5,12 +5,18 @@ use crate::agent::workers::WorkerMemo;
 use crate::exchange::types::Side;
 use rust_decimal::{Decimal, RoundingStrategy};
 
-/// The numeric keys a channel may report. Each is read as a sign, not a vote.
+/// The channels that speak, and the keys each one speaks.
 ///
-/// `funding_sign` is the one key whose raw sign is not a directional vote:
-/// the worker reports the sign of the funding *rate*, and the code inverts
-/// it. Negative funding means shorts pay longs, which favours longs.
-const SIGNAL_KEYS: [&str; 4] = ["trend", "funding_sign", "oi_delta_sign", "news_sentiment"];
+/// A channel is one worker on one shift. It may report more than one key,
+/// but it casts ONE vote: the keys are added and the SIGN of that sum is
+/// the channel's vote. The positioning channel reads funding and open
+/// interest in the same shift, so letting it vote twice would let one
+/// reading count as two agreements.
+const CHANNEL_KEYS: [(&str, &[&str]); 3] = [
+    ("price-structure", &["trend"]),
+    ("positioning", &["funding_sign", "oi_delta_sign"]),
+    ("flow", &["news_sentiment"]),
+];
 
 /// The key whose reported sign must be inverted before it joins the score.
 const INVERTED_KEY: &str = "funding_sign";
@@ -34,31 +40,53 @@ pub struct EvidenceReport {
     pub sensed: bool,
 }
 
-/// Combine every channel signal for `coin`. A `missing` memo or an absent key
+/// Combine every channel's vote for `coin`. A `missing` memo or an absent key
 /// contributes nothing (neutral, not bearish).
 ///
 /// Only memos about this coin count. Pooling every memo into every report
 /// would let one coin's evidence gate a different coin's trade.
+///
+/// Each channel votes once. A channel's vote is the sign of the sum of its
+/// keys, so a channel that speaks two keys and disagrees with itself
+/// cancels out rather than counting for both sides.
 pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
     let mut signals = Vec::new();
     let mut covered = false;
     let mut sensed = false;
 
     for memo in memos {
-        if memo.coin != coin {
+        if memo.coin == coin {
+            sensed = true;
+            break;
+        }
+    }
+
+    for (_channel, keys) in CHANNEL_KEYS {
+        let mut total = 0i32;
+        let mut spoke = false;
+        for memo in memos {
+            if memo.coin != coin {
+                continue;
+            }
+            for key in keys {
+                if let Some(value) = memo.numbers.get(*key) {
+                    spoke = true;
+                    let s = if *key == INVERTED_KEY {
+                        longs_favourable_funding_sign(*value)
+                    } else {
+                        sign(*value)
+                    };
+                    total += s;
+                }
+            }
+        }
+        if !spoke {
             continue;
         }
-        sensed = true;
-        for key in SIGNAL_KEYS {
-            if let Some(value) = memo.numbers.get(key) {
-                covered = true;
-                let s = if key == INVERTED_KEY {
-                    longs_favourable_funding_sign(*value)
-                } else {
-                    sign(*value)
-                };
-                signals.push(s);
-            }
+        covered = true;
+        let vote = total.signum();
+        if vote != 0 {
+            signals.push(vote);
         }
     }
 
