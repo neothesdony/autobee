@@ -106,8 +106,15 @@ impl MarketApi for BinanceMarket {
     }
 
     async fn ticker(&self, symbol: &str) -> Result<Ticker, ExchangeError> {
+        // `/fapi/v1/ticker/24hr` carries both the last price and the mark
+        // price, which is the price the venue's resting stops trigger on.
+        // `/fapi/v1/ticker/price` has no mark, so paper and live would then
+        // compare against different prices.
         let value = self
-            .get("/fapi/v1/ticker/price", &[("symbol", symbol)])
+            .get(
+                "/fapi/v1/ticker/24hr",
+                &[("symbol", symbol)],
+            )
             .await?;
         parse_ticker(&value).map_err(ExchangeError::Other)
     }

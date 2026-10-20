@@ -108,6 +108,7 @@ export interface Snapshot {
   spend_today: string;
   spend_cap: string;
   spend_tokens: number;
+  spend_unpriced: boolean;
   equity_curve: EquityPoint[];
   theses: Thesis[];
   recent_activity: JournalEntry[];

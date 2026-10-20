@@ -4,7 +4,7 @@ use rust_decimal::Decimal;
 
 use crate::agent::validate::VenueView;
 use crate::exchange::binance::parse::Bracket;
-use crate::exchange::types::Instrument;
+use crate::exchange::types::{Instrument, Side};
 use crate::ledger::Ledger;
 
 /// Venue rules assembled from `exchangeInfo` + `leverageBracket`, plus the
@@ -14,6 +14,7 @@ pub struct BinanceVenue {
     pub instruments: HashMap<String, Instrument>,
     pub brackets: HashMap<String, Vec<Bracket>>,
     pub position_sizes: HashMap<String, Decimal>,
+    pub position_sides: HashMap<String, Side>,
 }
 
 impl BinanceVenue {
@@ -25,6 +26,7 @@ impl BinanceVenue {
                 .collect(),
             brackets,
             position_sizes: HashMap::new(),
+            position_sides: HashMap::new(),
         }
     }
 
@@ -34,6 +36,11 @@ impl BinanceVenue {
             .positions
             .iter()
             .map(|(symbol, pos)| (symbol.clone(), pos.qty.abs() * pos.entry))
+            .collect();
+        self.position_sides = ledger
+            .positions
+            .iter()
+            .map(|(symbol, pos)| (symbol.clone(), pos.side))
             .collect();
         self
     }
@@ -79,5 +86,9 @@ impl VenueView for BinanceVenue {
             .get(symbol)
             .copied()
             .unwrap_or(Decimal::ZERO)
+    }
+
+    fn position_side(&self, symbol: &str) -> Option<Side> {
+        self.position_sides.get(symbol).copied()
     }
 }

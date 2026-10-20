@@ -208,8 +208,7 @@ fn init_tracing() -> Option<tracing_appender::non_blocking::WorkerGuard> {
     use tracing_subscriber::prelude::*;
     use tracing_subscriber::util::SubscriberInitExt;
 
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let filter = log_filter();
     let stdout_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stdout);
 
     let log_dir = std::env::var("AUTOBEES_LOG_DIR").unwrap_or_else(|_| "data/logs".into());
@@ -232,4 +231,23 @@ fn init_tracing() -> Option<tracing_appender::non_blocking::WorkerGuard> {
             .init();
         None
     }
+}
+
+/// The engine's log filter.
+///
+/// `RUST_LOG=debug` used to turn on the HTTP stack's per-frame tracing, which
+/// produced 130,000 lines and 21MB a day and buried the 285 lines that
+/// actually mattered. The transport libraries are floored at `warn` so a
+/// debug run stays readable; everything the engine emits is still at `debug`.
+fn log_filter() -> tracing_subscriber::EnvFilter {
+    use tracing_subscriber::EnvFilter;
+
+    let requested = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
+    let filter = EnvFilter::try_new(&requested).unwrap_or_else(|_| EnvFilter::new("info"));
+    // A floor, not a cap: an explicit `hyper=trace` in RUST_LOG still wins.
+    filter
+        .add_directive("hyper=warn".parse().expect("static directive"))
+        .add_directive("h2=warn".parse().expect("static directive"))
+        .add_directive("reqwest=warn".parse().expect("static directive"))
+        .add_directive("rustls=warn".parse().expect("static directive"))
 }

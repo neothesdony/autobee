@@ -158,10 +158,19 @@ impl Executor for BinanceExecutor {
             Side::Short => "SELL",
         };
         let ts = now_ms();
-        let mut query = format!(
-            "symbol={}&side={side}&type=MARKET&quoteOrderQty={}&newOrderRespType=RESULT&timestamp={ts}",
-            req.symbol, req.notional
-        );
+        // A reduction trades an exact base quantity, so the fill covers the
+        // whole position. A notional order would leave dust whenever the fill
+        // price differs from the price the notional was computed at.
+        let mut query = match req.reduce_qty {
+            Some(qty) => format!(
+                "symbol={}&side={side}&type=MARKET&quantity={}&newOrderRespType=RESULT&timestamp={ts}",
+                req.symbol, qty
+            ),
+            None => format!(
+                "symbol={}&side={side}&type=MARKET&quoteOrderQty={}&newOrderRespType=RESULT&timestamp={ts}",
+                req.symbol, req.notional
+            ),
+        };
         if req.reduce_only {
             query.push_str("&reduceOnly=true");
         }
@@ -212,12 +221,19 @@ impl Executor for BinanceExecutor {
             .and_then(|s| s.parse::<Decimal>().ok())
             .unwrap_or(Decimal::ZERO);
 
+        // The venue's own fee, not a guess: a live book that ignores fees
+        // overstates PnL and makes the calibration score a fiction.
+        let fee = value["commission"]
+            .as_str()
+            .and_then(|s| s.parse::<Decimal>().ok())
+            .unwrap_or(Decimal::ZERO);
+
         Ok(Fill {
             symbol: req.symbol,
             side: req.side,
             qty,
             price,
-            fee: Decimal::ZERO,
+            fee,
             leverage: effective,
         })
     }

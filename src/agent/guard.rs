@@ -55,11 +55,17 @@ pub fn exit_side(side: Side) -> Side {
 /// A full-position reduce-only close at the current mark. Sizing from the
 /// mark makes the simulated fill quantity exactly the position size, so a
 /// paper stop can never flip the book into the opposite side.
+///
+/// The order carries the exact base quantity, not just a notional: a
+/// notional-sized close is only correct at one price, and the venue fills at
+/// its own price, which would leave a dust position that re-triggers this
+/// same guard on the next tick.
 pub fn close_order(pos: &Position, mark: Decimal) -> OrderReq {
     OrderReq {
         symbol: pos.symbol.clone(),
         side: exit_side(pos.side),
         notional: pos.qty.abs() * mark,
+        reduce_qty: Some(pos.qty.abs()),
         leverage: pos.leverage,
         stop_px: None,
         take_profit_px: None,

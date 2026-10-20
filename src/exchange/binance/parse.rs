@@ -101,8 +101,19 @@ pub fn parse_ticker(value: &Value) -> Result<Ticker, String> {
         .as_str()
         .or_else(|| value["lastPrice"].as_str())
         .ok_or("ticker: no price")?;
+    // The mark price drives the venue's resting stops, so it is read here
+    // rather than from a second endpoint.
+    let mark = value["markPrice"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| {
+            value["indexPrice"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+        });
     Ok(Ticker {
         last: raw.parse().map_err(|e| format!("ticker: {e}"))?,
+        mark,
     })
 }
 

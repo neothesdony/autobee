@@ -137,10 +137,20 @@ impl Memory {
         decision_id: Option<i64>,
     ) -> rusqlite::Result<i64> {
         let conn = self.guard();
+        // Every journal write is model output or model-adjacent, so it is
+        // scrubbed before it lands. The design requires redaction on every
+        // persisted string, not only on the archive and worker paths.
         conn.execute(
             "INSERT INTO queen_journal (ts, kind, coin, text, tags, decision_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![now(), kind, coin, text, tags, decision_id],
+            params![
+                now(),
+                kind,
+                coin,
+                crate::redact::redact(text),
+                tags,
+                decision_id
+            ],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -520,6 +530,7 @@ impl Memory {
                 missing: outcome == "missing",
                 tokens: 0,
                 cost: Decimal::ZERO,
+                coin: String::new(),
             })
         })?;
         rows.collect()

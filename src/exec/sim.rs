@@ -61,8 +61,16 @@ impl Executor for SimExecutor {
                 req.symbol
             )));
         }
-        let qty = req.notional / price;
-        let fee = req.notional * self.fee_bps / Decimal::from(10_000);
+        // A reduction trades an exact base quantity. Deriving it from the
+        // notional would leave dust whenever the fill price differs from the
+        // price the notional was computed at, and a dust position re-triggers
+        // the stop guard.
+        let qty = match req.reduce_qty {
+            Some(qty) => qty,
+            None => req.notional / price,
+        };
+        let notional = qty * price;
+        let fee = notional * self.fee_bps / Decimal::from(10_000);
         Ok(Fill {
             symbol: req.symbol,
             side: req.side,

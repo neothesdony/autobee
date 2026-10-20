@@ -30,13 +30,35 @@ against the code. Updated after the gap-fix pass.
 - **Paper account survives restarts.** Every successful fill snapshots the ledger to SQLite (`meta` key `ledger:paper`); boot restores cash, margin, positions, and stops when `AUTOBEES_START_CASH` matches. Live mode is not locally restored until venue reconciliation exists.
 - **Evolution**: the cadence marks a proposal due and the `playbook_write` tool stores a candidate; the promotion gate is code-owned and tested, but a full automatic propose→shadow→promote cycle still needs a model-authored body.
 - **Paper starting equity** comes from `AUTOBEES_START_CASH` (default 10000); it is not reconciled from a venue balance.
-- **Daily USD cap** is enforced only when `AGENT_USD_PER_MTOK_IN` / `AGENT_USD_PER_MTOK_OUT` are set; `0` means price unknown and leaves that side unpriced (cap inert).
+- **Daily USD cap** needs `AGENT_USD_PER_MTOK_IN` / `AGENT_USD_PER_MTOK_OUT` to be priced. With either at `0` the cap cannot trip, and the engine says so at boot and on the dashboard (`spend_unpriced`).
 - **Funding booking and reconciliation** from beebots are not ported yet.
 - **Position-management heuristics** from beebots are not ported; the Queen owns entry/exit.
 - **`AGENT_SHADOW_TRADES`** is displayed and used by the gate, but a real shadow re-decision window is not loop-driven.
 
+## Fixed on 2026-10-20
+
+The gap audit in `docs/ANALYSIS-2026-10-20.md` found four correctness bugs, all
+now fixed with regression tests.
+
+| Bug | Root cause | Fix |
+|---|---|---|
+| The Queen could never short | `size_multiplier` sized on the *signed* score, so a unanimous bearish quorum (−3) sized at zero and every short was vetoed | `size_multiplier` uses the score's magnitude; the two sides size identically |
+| A close added to the position | The model's own side ("long" to close a long) went into the order, so the fill landed on the same side as the book | `physical_validate` forces the exit side from the venue's position side; `VenueView::position_side` is required, not defaulted |
+| A stop closed one position three times | A notional-sized close left a dust remainder that kept the breached stop | Reductions carry the exact base quantity (`OrderReq::reduce_qty`); the guard re-reads the live ledger and refuses to close a position twice |
+| The daily spend cap was inert | `AGENT_USD_PER_MTOK_IN/OUT=0` meant "price unknown", so the cap never tripped while 200k tokens were burned | The rates are set in `.env`; an unpriced cap now warns at boot and shows on the dashboard |
+
+Also fixed: the promote gate could only ever promote a candidate that never
+traded (drawdown 0 × 1.25 tolerance); the evolution path was unreachable
+(`AGENT_EVOLVE_MIN_TRADES`); the perception gate could suppress a scheduled
+review; the shadow replay diverged from the live path (now the same exit-side
+and fee rules); a position flip carried the old entry price and protective
+levels into the new side; the journal was not redacted; `RUST_LOG=debug`
+produced 21MB/day of hyper frames.
+
 ## Test evidence
 
-`cargo test` → 76/76 (+1 ignored live-RSS test, run with `--ignored`). `cargo clippy --all-targets -- -D warnings` clean.
+`cargo test` → 206/206 (+1 ignored live-RSS test, run with `--ignored`).
+`cargo clippy --all-targets -- -D warnings` clean.
+`cd dashboard && pnpm build` → `tsc --noEmit` + vite clean.
 `docker compose build` → engine, web, backup. Full stack verified on
 `WEB_HTTP_PORT=18080` (dashboard 200, `/health` ok, `/snapshot`, SSE).

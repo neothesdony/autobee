@@ -22,6 +22,9 @@ pub struct WorkerSpec {
     pub tools: Vec<ToolName>,
     pub budget_tokens: u32,
     pub deadline_ms: u64,
+    /// The coin this shift analyses, when it analyses one. Empty for a
+    /// cross-coin or account-level question.
+    pub coin: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -33,6 +36,10 @@ pub struct WorkerMemo {
     pub missing: bool,
     pub tokens: u64,
     pub cost: Decimal,
+    /// The coin this memo's numbers describe, when it describes one. The
+    /// quorum needs this to tell "this coin has no evidence" apart from
+    /// "no coin was sensed this cycle".
+    pub coin: String,
 }
 
 impl WorkerMemo {
@@ -92,6 +99,9 @@ where
     Ok(match result {
         Ok(mut memo) => {
             memo.name.clone_from(&spec.name);
+            if memo.coin.is_empty() {
+                memo.coin.clone_from(&spec.coin);
+            }
             memo
         }
         Err(_) => WorkerMemo {
@@ -100,6 +110,7 @@ where
             numbers: HashMap::new(),
             confidence: 0.0,
             missing: true,
+            coin: spec.coin.clone(),
             ..Default::default()
         },
     })
@@ -219,6 +230,7 @@ impl WorkerService for BrainWorkerService {
                 missing: false,
                 tokens,
                 cost,
+                coin: run_spec.coin.clone(),
             }
         })
         .await
@@ -228,6 +240,7 @@ impl WorkerService for BrainWorkerService {
                 name: spec.name,
                 findings: "worker_cap".into(),
                 missing: true,
+                coin: spec.coin.clone(),
                 ..Default::default()
             },
         }

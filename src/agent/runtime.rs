@@ -16,7 +16,7 @@ use crate::agent::validate::VenueView;
 use crate::agent::workers::{BrainWorkerService, SharedChat, WorkerMemo, WorkerPool};
 use crate::archive::Archive;
 use crate::config::Config;
-use crate::exchange::types::{Executor, Instrument, MarketApi};
+use crate::exchange::types::{Executor, Instrument, MarketApi, is_usdt_pair};
 use crate::market::rss_news::{NewsApi, RssNews};
 
 pub struct AgentRuntime {
@@ -193,6 +193,7 @@ pub fn top_by_volume(
     }
     let mut ranked: Vec<(&Instrument, Decimal)> = instruments
         .iter()
+        .filter(|instrument| is_usdt_pair(&instrument.symbol))
         .filter_map(|instrument| {
             volumes
                 .get(&instrument.symbol)
@@ -228,6 +229,16 @@ pub fn init(
         cfg.agent_usd_per_mtok_in,
         cfg.agent_usd_per_mtok_out,
     ));
+    if spend.is_unpriced() {
+        // A cap that cannot be priced is not a cap. Say so at boot rather
+        // than letting the dashboard show a spend of zero next to a
+        // six-figure token count.
+        tracing::warn!(
+            "daily spend cap is inert: AGENT_USD_PER_MTOK_IN={} AGENT_USD_PER_MTOK_OUT={} (one side is unpriced); set both to your provider's rates to enforce AGENT_DAILY_USD_CAP",
+            cfg.agent_usd_per_mtok_in,
+            cfg.agent_usd_per_mtok_out
+        );
+    }
 
     let mut chat = HttpChat::new(
         cfg.deep_api_base.clone(),
@@ -345,11 +356,14 @@ pub fn init(
             shadow_trades: cfg.agent_shadow_trades,
             self_edit: cfg.agent_self_edit,
             supersede_brier: cfg.agent_supersede_brier,
+            evolve_min_trades: cfg.agent_evolve_min_trades,
+            supersede_min_samples: cfg.agent_supersede_min_samples,
             workers_per_decision: cfg.agent_workers_per_decision,
             watchlist,
             universe_max: cfg.agent_universe_max,
             mode: cfg.mode.clone(),
             start_cash: cfg.start_cash,
+            sim_fee_bps: cfg.sim_fee_bps,
             perception_gate: cfg.agent_perception_gate,
             perception_confidence: cfg.agent_perception_confidence,
         },
@@ -588,6 +602,27 @@ mod tests {
         assert_eq!(
             top_by_volume(&instruments, &volumes, 2),
             vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()]
+        );
+    }
+
+    #[test]
+    fn top_by_volume_skips_non_usdt_pairs() {
+        let instruments = vec![
+            instrument("BTCUSDT"),
+            instrument("BTCUSDC"),
+            instrument("ETHUSDT"),
+            instrument("ETHUSDC"),
+        ];
+        let volumes = HashMap::from([
+            ("BTCUSDT".to_string(), Decimal::from(100)),
+            ("BTCUSDC".to_string(), Decimal::from(900)),
+            ("ETHUSDT".to_string(), Decimal::from(300)),
+            ("ETHUSDC".to_string(), Decimal::from(800)),
+        ]);
+
+        assert_eq!(
+            top_by_volume(&instruments, &volumes, 10),
+            vec!["ETHUSDT".to_string(), "BTCUSDT".to_string()]
         );
     }
 }

@@ -56,6 +56,8 @@ pub struct Snapshot {
     pub spend_today: Decimal,
     pub spend_cap: Decimal,
     pub spend_tokens: u64,
+    /// True when a token price is missing, so the daily cap cannot trip.
+    pub spend_unpriced: bool,
     pub equity_curve: Vec<EquityPoint>,
     pub theses: Vec<Thesis>,
     pub recent_activity: Vec<JournalEntry>,

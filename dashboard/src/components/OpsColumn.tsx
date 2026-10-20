@@ -30,15 +30,29 @@ function SpendCard({ snapshot }: { snapshot: Snapshot | null }) {
   const spend = num(s?.spend_today);
   const cap = num(s?.spend_cap);
   const tokens = num(s?.spend_tokens);
+  // A cap with a missing token price cannot trip. Say so, rather than showing
+  // a spend of zero next to a six-figure token count.
+  const unpriced = s?.spend_unpriced === true;
   return (
     <Card className="spend-card">
-      <CardHead eyebrow="model spend" value={usd(spend, 3)} sub="today" tone="teal" />
+      <CardHead
+        eyebrow="model spend"
+        value={unpriced ? "unpriced" : usd(spend, 3)}
+        sub="today"
+        tone={unpriced ? "red" : "teal"}
+      />
       <Meter
         label="daily cap"
         value={spend}
         max={cap}
-        text={cap > 0 ? `${usd(spend, 3)} / ${usd(cap, 0)}` : `${usd(spend, 3)} · no cap`}
-        tone="teal"
+        text={
+          unpriced
+            ? "cap inert · token price unknown"
+            : cap > 0
+              ? `${usd(spend, 3)} / ${usd(cap, 0)}`
+              : `${usd(spend, 3)} · no cap`
+        }
+        tone={unpriced ? "red" : "teal"}
       />
       <Rows
         items={[

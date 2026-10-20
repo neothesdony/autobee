@@ -22,6 +22,14 @@ impl SpendTracker {
         }
     }
 
+    /// True when the cap cannot be enforced because a token price is missing.
+    /// A silently inert cap reads as "spend is under control" on a dashboard
+    /// that shows `spend_today: 0` next to a six-figure token count, so the
+    /// condition is surfaced rather than hidden.
+    pub fn is_unpriced(&self) -> bool {
+        self.usd_per_mtok_in.is_zero() || self.usd_per_mtok_out.is_zero()
+    }
+
     pub fn charge(&self, input_tokens: u64, output_tokens: u64) -> Decimal {
         let mut state = self
             .state

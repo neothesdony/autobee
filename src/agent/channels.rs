@@ -75,6 +75,7 @@ pub fn spec_for(channel: Channel, coin: &str) -> WorkerSpec {
         tools: channel.tools(),
         budget_tokens: 0,
         deadline_ms: 0,
+        coin: coin.to_string(),
     }
 }
 

@@ -19,6 +19,10 @@ pub struct PromoMetrics {
     pub current_expectancy: Decimal,
     pub candidate_drawdown: Decimal,
     pub current_drawdown: Decimal,
+    /// The account the two books are measured against. The drawdown
+    /// tolerance is a fraction of this, so it stays meaningful when one
+    /// book never traded and has no drawdown of its own.
+    pub account_equity: Decimal,
     pub calibration_delta: f64,
     pub selectivity_delta: f64,
     pub edge_thesis_edit: bool,
@@ -62,6 +66,11 @@ pub fn propose_playbook_edit(
 
 /// Replay intended actions against marks, on a cloned paper book. Nothing
 /// reaches the exchange.
+///
+/// The replay follows the same rules the live path follows, or the A/B
+/// comparison is between two different books rather than two playbooks:
+/// reductions exit on the opposite side of the position, and the fee is the
+/// same basis-point rate the live path charges.
 #[allow(clippy::implicit_hasher)]
 pub fn shadow_run(
     version: u32,
@@ -69,6 +78,19 @@ pub fn shadow_run(
     intents: &[QueenIntent],
     marks: &[HashMap<String, Decimal>],
     starting_cash: Decimal,
+) -> ShadowResult {
+    shadow_run_with_fees(version, trades, intents, marks, starting_cash, Decimal::ZERO)
+}
+
+/// The replay with a fee rate. `fee_bps` is in basis points.
+#[allow(clippy::implicit_hasher)]
+pub fn shadow_run_with_fees(
+    version: u32,
+    trades: usize,
+    intents: &[QueenIntent],
+    marks: &[HashMap<String, Decimal>],
+    starting_cash: Decimal,
+    fee_bps: Decimal,
 ) -> ShadowResult {
     let mut ledger = Ledger {
         cash: starting_cash,
@@ -86,24 +108,49 @@ pub fn shadow_run(
         let Some(mark) = step_marks.get(&symbol).copied() else {
             continue;
         };
-        let qty = intent.size_usd.unwrap_or(Decimal::ZERO) / mark;
+        if intent.action == Action::Hold {
+            continue;
+        }
+        // A reduction exits on the opposite side of the position, exactly as
+        // the live path forces it, and trades the position's own quantity.
+        let (side, qty) = match intent.action {
+            Action::Open | Action::Add => {
+                let qty = intent.size_usd.unwrap_or(Decimal::ZERO) / mark;
+                (intent.side.unwrap_or(Side::Long), qty)
+            }
+            Action::Close | Action::Trim => {
+                let Some(pos) = ledger.positions.get(&symbol) else {
+                    continue;
+                };
+                let exit = match pos.side {
+                    Side::Long => Side::Short,
+                    Side::Short => Side::Long,
+                };
+                let qty = if intent.action == Action::Close {
+                    pos.qty.abs()
+                } else {
+                    let notional = intent.size_usd.unwrap_or(Decimal::ZERO);
+                    if pos.entry.is_zero() {
+                        Decimal::ZERO
+                    } else {
+                        (notional / pos.entry).min(pos.qty.abs())
+                    }
+                };
+                (exit, qty)
+            }
+            Action::Hold => continue,
+        };
         if qty.is_zero() {
             continue;
         }
-        let side = match intent.action {
-            Action::Open | Action::Add => intent.side.unwrap_or(Side::Long),
-            Action::Close | Action::Trim => match intent.side {
-                Some(Side::Short) => Side::Long,
-                _ => Side::Short,
-            },
-            Action::Hold => continue,
-        };
+        let notional = qty * mark;
+        let fee = notional * fee_bps / Decimal::from(10_000);
         let _ = ledger.apply_fill(&Fill {
             symbol: symbol.clone(),
             side,
             qty,
             price: mark,
-            fee: Decimal::ZERO,
+            fee,
             leverage: intent.leverage.unwrap_or(1.0),
         });
         applied.push(intent.clone());
@@ -126,14 +173,29 @@ pub fn shadow_run(
 }
 
 /// Process review becomes due every `every` closed trades.
-pub fn cadence_due(closed: u64, every: usize) -> bool {
-    every > 0 && closed > 0 && closed % u64::try_from(every).unwrap_or(u64::MAX) == 0
+///
+/// The cadence alone is not enough: a Queen that trades rarely would never
+/// reach a large multiple of `every`, and the evolution loop would stay
+/// unreachable for the whole life of the account. `min_closed` opens the path
+/// once there is enough evidence for a shadow window to mean anything.
+pub fn cadence_due(closed: u64, every: usize, min_closed: u64) -> bool {
+    if closed == 0 {
+        return false;
+    }
+    if min_closed > 0 && closed >= min_closed {
+        return true;
+    }
+    every > 0 && closed % u64::try_from(every).unwrap_or(u64::MAX) == 0
 }
 
 /// Supersedure: only a degraded calibration score opens the proposal path.
 /// The Queen never rewrites its playbook on cadence alone.
-pub fn supersede_due(brier: f64, threshold: f64) -> bool {
-    brier >= threshold
+///
+/// A Brier score over a handful of samples is noise, so the degradation must
+/// rest on enough samples to mean something. `samples` is the number of
+/// calibration observations behind `brier`.
+pub fn supersede_due(brier: f64, threshold: f64, samples: i64, min_samples: i64) -> bool {
+    samples >= min_samples && brier >= threshold
 }
 
 /// A forward A/B window: each decision is recorded for the live and candidate
@@ -148,6 +210,10 @@ pub struct ShadowWindow {
     pub live_marks: Vec<HashMap<String, Decimal>>,
     pub cand: Vec<QueenIntent>,
     pub cand_marks: Vec<HashMap<String, Decimal>>,
+    /// The fee rate both books are replayed with, in basis points. A replay
+    /// without fees overstates both books equally, but the candidate trades
+    /// more often, so the difference is not neutral.
+    pub fee_bps: Decimal,
 }
 
 impl ShadowWindow {
@@ -158,6 +224,12 @@ impl ShadowWindow {
             max: max.max(1),
             ..Self::default()
         }
+    }
+
+    #[must_use]
+    pub fn with_fee_bps(mut self, fee_bps: Decimal) -> Self {
+        self.fee_bps = fee_bps;
+        self
     }
 
     pub fn is_full(&self) -> bool {
@@ -183,19 +255,21 @@ impl ShadowWindow {
 
     pub fn evaluate(&self, start_cash: Decimal) -> (ShadowResult, ShadowResult) {
         let version = u32::try_from(self.version).unwrap_or(0);
-        let live = shadow_run(
+        let live = shadow_run_with_fees(
             version,
             self.live.len(),
             &self.live,
             &self.live_marks,
             start_cash,
+            self.fee_bps,
         );
-        let cand = shadow_run(
+        let cand = shadow_run_with_fees(
             version,
             self.cand.len(),
             &self.cand,
             &self.cand_marks,
             start_cash,
+            self.fee_bps,
         );
         (live, cand)
     }
@@ -215,6 +289,7 @@ pub fn build_promo_metrics(live: &ShadowResult, cand: &ShadowResult) -> PromoMet
         current_expectancy: expectancy(live),
         candidate_drawdown: cand.max_drawdown,
         current_drawdown: live.max_drawdown,
+        account_equity: cand.starting_equity.max(live.starting_equity),
         calibration_delta: 0.0,
         selectivity_delta: 0.0,
         edge_thesis_edit: false,
@@ -227,7 +302,12 @@ pub fn promote(_version: u32, _current: u32, metrics: &PromoMetrics) -> PromoteD
     if metrics.candidate_expectancy <= metrics.current_expectancy {
         return PromoteDecision::Discard;
     }
-    if metrics.candidate_drawdown > metrics.current_drawdown * Decimal::new(125, 2) {
+    // The drawdown tolerance is 25% of the account. It is not relative to the
+    // live book: a book that never traded has a zero drawdown, and any trade
+    // at all would then be "worse than nothing", so the gate could only ever
+    // promote a candidate that also never trades.
+    let tolerance = metrics.account_equity * Decimal::new(25, 2);
+    if metrics.candidate_drawdown > tolerance {
         return PromoteDecision::Discard;
     }
     if metrics.edge_thesis_edit && !metrics.shifted_window_win {

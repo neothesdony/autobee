@@ -66,11 +66,20 @@ pub struct LoopConfig {
     pub shadow_trades: usize,
     pub self_edit: bool,
     pub supersede_brier: f64,
+    /// Closed trades needed before the evolution path opens at all. Without
+    /// it, a Queen that trades rarely never reaches a multiple of
+    /// `evolve_trades` and the playbook is never written.
+    pub evolve_min_trades: u64,
+    /// Calibration samples needed before a Brier score means anything.
+    pub supersede_min_samples: i64,
     pub workers_per_decision: usize,
     pub watchlist: Vec<String>,
     pub universe_max: usize,
     pub mode: String,
     pub start_cash: Decimal,
+    /// The paper fee rate in basis points. The shadow replay uses it so both
+    /// books are compared net of the same fees the live path pays.
+    pub sim_fee_bps: Decimal,
     pub perception_gate: f64,
     pub perception_confidence: f64,
 }
@@ -90,11 +99,14 @@ impl Default for LoopConfig {
             shadow_trades: 25,
             self_edit: false,
             supersede_brier: 0.35,
+            evolve_min_trades: 10,
+            supersede_min_samples: 5,
             workers_per_decision: 4,
             watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
             universe_max: 0,
             mode: "paper".into(),
             start_cash: Decimal::from(10_000),
+            sim_fee_bps: Decimal::from(4),
             perception_gate: 0.5,
             perception_confidence: 0.8,
         }
@@ -238,11 +250,44 @@ impl QueenLoop {
         let fills = guard.run(&ledger, &marks).await;
         let mut closed = 0;
         for fill in fills {
+            // The position may already be gone: a previous fill in this same
+            // tick, or a close the Queen placed moments ago. Re-closing it
+            // would double-count the PnL and re-fire the guard.
+            let Some(pos) = self.ledger.read().await.positions.get(&fill.symbol).cloned() else {
+                continue;
+            };
+            // The order carries the exact position quantity, so the fill
+            // covers the whole position and leaves no dust behind. A dust
+            // position keeps its stop and re-triggers the guard on the next
+            // tick, which is how one position was closed three times.
+            if fill.qty.is_zero() {
+                continue;
+            }
+            // A fill larger than the position would flip the book to the
+            // opposite side; the venue reduceOnly flag prevents that live,
+            // and the paper path must not invent a short.
+            if fill.qty > pos.qty.abs() {
+                continue;
+            }
+            let edge = self
+                .memory
+                .thesis_by_coin(&fill.symbol)
+                .ok()
+                .flatten()
+                .map_or_else(|| "other".to_string(), |thesis| thesis.edge_class);
+            let cash_before = self.ledger.read().await.cash;
             self.marks
                 .write()
                 .await
                 .insert(fill.symbol.clone(), fill.price);
             let applied = self.ledger.write().await.apply_fill(&fill);
+            let cash_after = self.ledger.read().await.cash;
+            if applied.is_ok() {
+                let _ = self
+                    .memory
+                    .record_trade(&fill.symbol, &edge, cash_after - cash_before);
+                let _ = self.memory.close_thesis(&fill.symbol);
+            }
             if applied.is_ok() && self.cfg.mode == "paper" {
                 let ledger = self.ledger.read().await.clone();
                 if let Err(err) = self.memory.save_ledger("paper", self.cfg.start_cash, &ledger) {
@@ -270,7 +315,21 @@ impl QueenLoop {
     }
 
     /// One think cycle: decide → validate → persist → execute.
+    ///
+    /// `scheduled_review` marks a cycle that the review timer asked for. The
+    /// perception gate may skip a speculative scan, but it must never skip a
+    /// scheduled review: the Queen's own review cadence is the one trigger
+    /// that cannot be second-guessed by a single-shot judge.
     pub async fn cycle(&self, venue: &dyn VenueView, margin: Decimal) -> QueenDecision {
+        self.cycle_with(venue, margin, false).await
+    }
+
+    pub async fn cycle_with(
+        &self,
+        venue: &dyn VenueView,
+        margin: Decimal,
+        scheduled_review: bool,
+    ) -> QueenDecision {
         if !self.cfg.agent_enabled {
             return QueenDecision::hold("agent disabled");
         }
@@ -310,9 +369,10 @@ impl QueenLoop {
 
         // Confidence-gated fast path: a confident "no edge" skips the deep
         // loop. Open positions always reach the deep loop so risk review is
-        // never gated out.
+        // never gated out, and a scheduled review always reaches it too.
         let open_positions = !self.ledger.read().await.positions.is_empty();
         if !open_positions
+            && !scheduled_review
             && perception.confidence >= self.cfg.perception_confidence
             && perception.opportunity < self.cfg.perception_gate
         {
@@ -421,7 +481,7 @@ impl QueenLoop {
         }
 
         let mut remaining = margin;
-        let (mut open_count, sizes) = {
+        let (mut open_count, sizes, sides) = {
             let ledger = self.ledger.read().await;
             (
                 ledger.positions.len(),
@@ -430,21 +490,48 @@ impl QueenLoop {
                     .iter()
                     .map(|(symbol, pos)| (symbol.clone(), pos.qty.abs() * pos.entry))
                     .collect::<HashMap<_, _>>(),
+                ledger
+                    .positions
+                    .iter()
+                    .map(|(symbol, pos)| (symbol.clone(), pos.side))
+                    .collect::<HashMap<_, _>>(),
             )
         };
         let venue_view = LedgerVenue {
             inner: venue,
             positions: sizes,
+            sides,
         };
 
         for planned in &decision.actions {
             let mut intent = planned.clone();
             // Quorum sizing: new risk follows channel agreement. Closes and
-            // trims are never clamped, and a coin with no memos is uncovered,
-            // not neutral.
+            // trims are never clamped.
+            //
+            // The fan-out senses one coin per cycle, so a coin that was not
+            // sensed this cycle has no memos at all. "Uncovered" is not the
+            // same as "neutral": opening new risk on a coin with no evidence
+            // at all would size it at the Queen's full number, while the same
+            // coin on a sensed cycle is sized down. That makes the size of a
+            // trade depend on which coin happened to be rotated this cycle.
+            // New risk therefore requires evidence, and an unsensed coin is
+            // held rather than sized up.
+            //
+            // With no worker service at all there is no sensing to speak of,
+            // so the quorum does not apply.
             if matches!(intent.action, Action::Open | Action::Add) {
                 if let Some(coin) = intent.coin.clone() {
                     let report = sizing::evidence_report(&coin, &memos);
+                    if self.workers.is_some() && !report.sensed {
+                        let _ = self.memory.append_journal(
+                            "hold",
+                            Some(&coin),
+                            "evidence veto: coin not sensed this cycle",
+                            "",
+                            decision_id,
+                        );
+                        continue;
+                    }
                     if report.covered {
                         if sizing::conflicts_with(&report, intent.side.unwrap_or(Side::Long)) {
                             let _ = self.memory.append_journal(
@@ -482,7 +569,20 @@ impl QueenLoop {
                 self.cfg.max_positions,
                 &view,
             ) {
-                Ok(clamped) => {
+                Ok(mut clamped) => {
+                    // A close is always the full position, sized at the
+                    // current mark. The model may omit size_usd or repeat the
+                    // position side, and entry notional drifts from market
+                    // notional as price moves.
+                    if clamped.action == Action::Close {
+                        let ledger = self.ledger.read().await;
+                        if let Some(coin) = clamped.coin.as_deref() {
+                            if let Some(pos) = ledger.positions.get(coin) {
+                                let mark = marks.get(coin).copied().unwrap_or(pos.entry);
+                                clamped.size_usd = Some(pos.qty.abs() * mark);
+                            }
+                        }
+                    }
                     // A hold never orders. On an open position it updates the
                     // protective levels the paper guard enforces.
                     if clamped.action == Action::Hold {
@@ -519,9 +619,22 @@ impl QueenLoop {
                         continue;
                     }
 
-                    let req = to_order(&clamped);
+                    let req = {
+                        let ledger = self.ledger.read().await;
+                        to_order(&clamped, &ledger)
+                    };
                     match self.exec.place(req).await {
                         Ok(fill) => {
+                            if fill.qty.is_zero() {
+                                let _ = self.memory.append_journal(
+                                    "hold",
+                                    clamped.coin.as_deref(),
+                                    "zero fill; order skipped",
+                                    "",
+                                    decision_id,
+                                );
+                                continue;
+                            }
                             self.marks
                                 .write()
                                 .await
@@ -554,7 +667,7 @@ impl QueenLoop {
                             if clamped.action == Action::Open {
                                 open_count += 1;
                             }
-                            if clamped.action == Action::Close {
+                            if clamped.action == Action::Close && applied.is_ok() {
                                 let pnl = cash_after - cash_before;
                                 let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
                                 let brier = metrics::brier(clamped.confidence, &[realised]);
@@ -714,9 +827,14 @@ impl QueenLoop {
 
         {
             let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
-            let (_, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
-            if evolution::cadence_due(closed, self.cfg.evolve_trades)
-                && evolution::supersede_due(brier, self.cfg.supersede_brier)
+            let (samples, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
+            if evolution::cadence_due(closed, self.cfg.evolve_trades, self.cfg.evolve_min_trades)
+                && evolution::supersede_due(
+                    brier,
+                    self.cfg.supersede_brier,
+                    samples,
+                    self.cfg.supersede_min_samples,
+                )
                 && self.last_evolved.load(Ordering::Relaxed) != closed
             {
                 self.last_evolved.store(closed, Ordering::Relaxed);
@@ -725,6 +843,7 @@ impl QueenLoop {
                     serde_json::json!({
                         "status": "due",
                         "closed_trades": closed,
+                        "calibration_samples": samples,
                         "shadow_trades": self.cfg.shadow_trades,
                     }),
                 );
@@ -796,11 +915,16 @@ impl QueenLoop {
     async fn maybe_evolve(&self, marks: &HashMap<String, Decimal>, live: &QueenDecision) {
         let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
         let idle = self.shadow.lock().await.is_none();
-        let (_, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
+        let (samples, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
 
         if idle
-            && evolution::cadence_due(closed, self.cfg.evolve_trades)
-            && evolution::supersede_due(brier, self.cfg.supersede_brier)
+            && evolution::cadence_due(closed, self.cfg.evolve_trades, self.cfg.evolve_min_trades)
+            && evolution::supersede_due(
+                brier,
+                self.cfg.supersede_brier,
+                samples,
+                self.cfg.supersede_min_samples,
+            )
             && self.last_evolved.load(Ordering::Relaxed) != closed
         {
             let Some(body) = self.propose_playbook(marks).await else {
@@ -821,14 +945,13 @@ impl QueenLoop {
             let _ = self
                 .memory
                 .set_meta("evolution:last_closed", &closed.to_string());
-            *self.shadow.lock().await = Some(evolution::ShadowWindow::new(
-                version,
-                body,
-                self.cfg.shadow_trades,
-            ));
+            *self.shadow.lock().await = Some(
+                evolution::ShadowWindow::new(version, body, self.cfg.shadow_trades)
+                    .with_fee_bps(self.cfg.sim_fee_bps),
+            );
             self.bus.publish(
                 "playbook_change",
-                serde_json::json!({ "status": "shadow_started", "version": version }),
+                serde_json::json!({ "status": "shadow_started", "version": version, "calibration_samples": samples }),
             );
         }
 
@@ -1062,6 +1185,7 @@ impl QueenLoop {
             snap.spend_today = spend.spent();
             snap.spend_cap = spend.cap();
             snap.spend_tokens = spend.tokens();
+            snap.spend_unpriced = spend.is_unpriced();
         }
         let last_review = self.last_review_at.load(Ordering::Relaxed);
         snap.last_cycle_at = (last_review > 0).then_some(last_review);
@@ -1153,8 +1277,12 @@ impl QueenLoop {
                         continue;
                     };
 
-                    let mut due = last_review.elapsed()
+                    // The review timer is the one trigger the perception gate
+                    // cannot veto, so it is tracked separately from the
+                    // event-driven triggers.
+                    let review_due = last_review.elapsed()
                         >= Duration::from_secs(self.cfg.review_secs.max(10));
+                    let mut due = review_due;
                     tracing::debug!(
                         "queen tick elapsed={:?} due={} review_secs={}",
                         last_review.elapsed(),
@@ -1182,7 +1310,11 @@ impl QueenLoop {
                             if let Ok(ticker) = market.ticker(symbol).await {
                                 self.market_updated_at
                                     .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
-                                let mark = ticker.last;
+                                // The mark drives the stop guard and the equity
+                                // curve, and the live venue triggers its
+                                // resting stops on the mark too. Paper must
+                                // judge the same price or the two diverge.
+                                let mark = ticker.stop_reference();
                                 self.marks.write().await.insert(symbol.clone(), mark);
                                 let prev = last_marks.insert(symbol.clone(), mark);
                                 if let Ok(candles) = market
@@ -1282,7 +1414,7 @@ impl QueenLoop {
                             .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
                         let marks = self.marks.read().await.clone();
                         let margin = self.ledger.read().await.free_margin(&marks);
-                        self.cycle(venue.as_ref(), margin).await;
+                        self.cycle_with(venue.as_ref(), margin, review_due).await;
                     } else {
                         // Keep the board live between wakes: marks, funding,
                         // ages, and the wake meter all read this snapshot.
@@ -1306,6 +1438,7 @@ impl MarginView for FixedMargin {
 struct LedgerVenue<'a> {
     inner: &'a dyn VenueView,
     positions: HashMap<String, Decimal>,
+    sides: HashMap<String, Side>,
 }
 
 impl VenueView for LedgerVenue<'_> {
@@ -1326,6 +1459,9 @@ impl VenueView for LedgerVenue<'_> {
     }
     fn position_size(&self, symbol: &str) -> Decimal {
         self.positions.get(symbol).copied().unwrap_or(Decimal::ZERO)
+    }
+    fn position_side(&self, symbol: &str) -> Option<Side> {
+        self.sides.get(symbol).copied()
     }
 }
 
@@ -1359,15 +1495,41 @@ fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<Work
     specs
 }
 
-fn to_order(intent: &QueenIntent) -> OrderReq {
+/// Build the venue order for a validated intent.
+///
+/// A reduction is expressed in base units, not quote notional: the position is
+/// held in base units, and a notional-sized reduction leaves dust whenever the
+/// venue's fill price differs from the mark the size was computed at. A close
+/// carries the whole position quantity so the fill is exact.
+fn to_order(intent: &QueenIntent, ledger: &Ledger) -> OrderReq {
+    let reduction = matches!(intent.action, Action::Close | Action::Trim);
+    let reduce_qty = if reduction {
+        intent.coin.as_deref().and_then(|coin| ledger.positions.get(coin)).map(|pos| {
+            if intent.action == Action::Close {
+                pos.qty.abs()
+            } else {
+                // A trim is sized in quote terms; convert at the entry price,
+                // which is the only price the ledger knows for that position.
+                let notional = intent.size_usd.unwrap_or(Decimal::ZERO);
+                if pos.entry.is_zero() {
+                    Decimal::ZERO
+                } else {
+                    (notional / pos.entry).min(pos.qty.abs())
+                }
+            }
+        })
+    } else {
+        None
+    };
     OrderReq {
         symbol: intent.coin.clone().unwrap_or_default(),
         side: intent.side.unwrap_or(Side::Long),
         notional: intent.size_usd.unwrap_or(Decimal::ZERO),
+        reduce_qty,
         leverage: intent.leverage.unwrap_or(1.0),
         stop_px: intent.stop_px,
         take_profit_px: intent.take_profit_px,
-        reduce_only: matches!(intent.action, Action::Close | Action::Trim),
+        reduce_only: reduction,
     }
 }
 

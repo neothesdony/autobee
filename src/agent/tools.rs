@@ -9,7 +9,7 @@ use crate::agent::perception::Judge;
 use crate::agent::workers::{WorkerService, WorkerSpec, announce_spawn, record_memo};
 use crate::archive::Archive;
 use crate::events::EventBus;
-use crate::exchange::types::{Executor, MarketApi, OrderReq, Side};
+use crate::exchange::types::{Executor, MarketApi, OrderReq, Side, is_usdt_pair};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
 
@@ -401,6 +401,7 @@ async fn call_inner(
                 .instruments()
                 .await
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            instruments.retain(|instrument| is_usdt_pair(&instrument.symbol));
             if ctx.universe_max > 0 {
                 instruments.truncate(ctx.universe_max);
             }
@@ -592,6 +593,11 @@ async fn call_inner(
                     .and_then(Value::as_u64)
                     .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
                 deadline_ms: args.get("deadlineMs").and_then(Value::as_u64).unwrap_or(0),
+                coin: args
+                    .get("coin")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
             };
             announce_spawn(ctx, &spec);
             let memo = service.spawn(spec.clone(), ctx).await;
@@ -659,6 +665,7 @@ fn order_arg(args: &Value) -> Result<OrderReq, ToolError> {
         symbol,
         side,
         notional,
+        reduce_qty: None,
         leverage: args.get("leverage").and_then(Value::as_f64).unwrap_or(1.0),
         stop_px: args
             .get("stop_px")

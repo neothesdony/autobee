@@ -110,12 +110,24 @@ impl Ledger {
             if new_qty.is_zero() {
                 remove = true;
             } else {
+                // A fill that crosses zero flips the position. The new side
+                // opened at this fill's price, and the old side's protective
+                // levels do not carry over: a stop set for the long is on the
+                // wrong side of a short and would exit the new position
+                // immediately.
+                let flipped = old_qty.signum() != new_qty.signum();
                 pos.qty = new_qty;
                 pos.side = if new_qty.is_sign_positive() {
                     Side::Long
                 } else {
                     Side::Short
                 };
+                if flipped {
+                    pos.entry = fill.price;
+                    pos.stop_px = None;
+                    pos.take_profit_px = None;
+                    pos.leverage = fill.leverage;
+                }
             }
         } else {
             let pos = Position {

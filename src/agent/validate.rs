@@ -2,6 +2,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 
 use crate::agent::types::{Action, QueenDecision, QueenIntent};
+use crate::exchange::types::{Side, is_usdt_pair};
 
 /// Schema layer: the decision is well-formed. A malformed decision holds,
 /// it is never guessed at.
@@ -52,7 +53,16 @@ pub trait VenueView: Send + Sync {
     fn bracket_max_leverage(&self, symbol: &str, notional: Decimal) -> f64;
     fn lot_size(&self, symbol: &str) -> Decimal;
     fn tick_size(&self, symbol: &str) -> Decimal;
+    /// The open position's notional at the entry price.
     fn position_size(&self, symbol: &str) -> Decimal;
+    /// The side of the open position, or `None` when there is no position.
+    /// A reduction must exit on the opposite side, so the venue view is the
+    /// only place that knows which way the book is held.
+    ///
+    /// This is required rather than defaulted: a venue that cannot report the
+    /// position side would send a close on the model's side, which adds to
+    /// the position instead of closing it.
+    fn position_side(&self, symbol: &str) -> Option<Side>;
 }
 
 pub trait MarginView {
@@ -63,6 +73,7 @@ pub trait MarginView {
 pub enum RejectReason {
     PositionCap,
     UnknownSymbol,
+    NonUsdtPair,
     BelowMinNotional,
     InsufficientMargin,
     ReduceOnlyExceedsPosition,
@@ -74,6 +85,7 @@ impl RejectReason {
         match self {
             Self::PositionCap => "position_cap",
             Self::UnknownSymbol => "unknown_symbol",
+            Self::NonUsdtPair => "non_usdt_pair",
             Self::BelowMinNotional => "below_min_notional",
             Self::InsufficientMargin => "insufficient_margin",
             Self::ReduceOnlyExceedsPosition => "reduce_only_exceeds_position",
@@ -100,6 +112,11 @@ pub fn physical_validate(
     };
     if !venue.symbol_exists(&coin) {
         return Err(RejectReason::UnknownSymbol);
+    }
+    // New exposure is USDT-quoted only; exits stay available for any legacy
+    // position regardless of quote currency.
+    if matches!(intent.action, Action::Open | Action::Add) && !is_usdt_pair(&coin) {
+        return Err(RejectReason::NonUsdtPair);
     }
 
     if matches!(intent.action, Action::Open | Action::Add) {
@@ -133,11 +150,43 @@ pub fn physical_validate(
         let _ = venue.tick_size(&coin);
     }
 
-    if matches!(intent.action, Action::Close | Action::Trim) {
-        let size = intent.size_usd.unwrap_or(Decimal::ZERO);
-        if size > venue.position_size(&coin) {
-            return Err(RejectReason::ReduceOnlyExceedsPosition);
+    match intent.action {
+        Action::Close => {
+            // A close is always the full position; a missing or stale size is
+            // not allowed to become a zero-quantity no-op.
+            let position = venue.position_size(&coin);
+            if position <= Decimal::ZERO {
+                return Err(RejectReason::BadIntent);
+            }
+            intent.size_usd = Some(position);
+            // The exit always goes on the opposite side of the position. The
+            // model states the side it is describing ("long" to close a long),
+            // so trusting that side would ADD to the position instead of
+            // closing it. The venue knows which way the book is held.
+            //
+            // A position the venue cannot name a side for is refused rather
+            // than sent on the model's side: the model's side is exactly the
+            // thing that cannot be trusted here.
+            let Some(side) = venue.position_side(&coin) else {
+                return Err(RejectReason::BadIntent);
+            };
+            intent.side = Some(side.exit_side());
         }
+        Action::Trim => {
+            let size = intent.size_usd.unwrap_or(Decimal::ZERO);
+            if size <= Decimal::ZERO {
+                return Err(RejectReason::BadIntent);
+            }
+            if size > venue.position_size(&coin) {
+                return Err(RejectReason::ReduceOnlyExceedsPosition);
+            }
+            // A trim reduces too, so it exits on the opposite side.
+            let Some(side) = venue.position_side(&coin) else {
+                return Err(RejectReason::BadIntent);
+            };
+            intent.side = Some(side.exit_side());
+        }
+        _ => {}
     }
 
     Ok(intent)

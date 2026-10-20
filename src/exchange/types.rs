@@ -11,11 +11,26 @@ pub enum Side {
     Short,
 }
 
+/// True when the symbol is quoted in USDT. The agent analyses only USDT pairs.
+pub fn is_usdt_pair(symbol: &str) -> bool {
+    symbol.ends_with("USDT")
+}
+
 impl Side {
     pub fn signum(self) -> Decimal {
         match self {
             Self::Long => Decimal::ONE,
             Self::Short => -Decimal::ONE,
+        }
+    }
+
+    /// The side that exits a position held on this side. A fill on the
+    /// opposite side reduces the position; a fill on the same side adds to it.
+    #[must_use]
+    pub fn exit_side(self) -> Self {
+        match self {
+            Self::Long => Self::Short,
+            Self::Short => Self::Long,
         }
     }
 }
@@ -46,13 +61,33 @@ pub struct Funding {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Ticker {
     pub last: Decimal,
+    /// The mark price, when the venue reports one. The live venue triggers
+    /// resting stops on the mark, so the paper guard must compare against
+    /// the same price or paper and live diverge.
+    pub mark: Option<Decimal>,
+}
+
+impl Ticker {
+    /// The price a stop is judged against. The live venue triggers resting
+    /// stops on the mark price, so paper uses the mark too; the last trade
+    /// price is only the fallback for a venue that reports no mark.
+    pub fn stop_reference(&self) -> Decimal {
+        self.mark.unwrap_or(self.last)
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct OrderReq {
     pub symbol: String,
     pub side: Side,
+    /// Quote notional to trade. For a reduction this is the position's
+    /// notional at the current mark.
     pub notional: Decimal,
+    /// Exact base quantity to trade, for a reduction. A close must leave no
+    /// dust: the quantity is known exactly, while the notional is only
+    /// correct at one price, and the venue fills at its own price. When
+    /// `Some`, the venue trades this quantity and ignores `notional`.
+    pub reduce_qty: Option<Decimal>,
     /// Explicit leverage; `None` means the venue default.
     pub leverage: f64,
     pub stop_px: Option<Decimal>,

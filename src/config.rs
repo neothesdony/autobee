@@ -4,6 +4,8 @@ use std::str::FromStr;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
+use crate::exchange::types::is_usdt_pair;
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("missing required environment variable: {0}")]
@@ -38,8 +40,10 @@ pub struct Config {
     pub agent_worker_deadline_ms: u64,
     pub agent_self_edit: bool,
     pub agent_evolve_trades: usize,
+    pub agent_evolve_min_trades: u64,
     pub agent_shadow_trades: usize,
     pub agent_supersede_brier: f64,
+    pub agent_supersede_min_samples: i64,
     pub mode: String,
     pub start_cash: Decimal,
     pub dry_run: bool,
@@ -170,8 +174,10 @@ impl Config {
             agent_worker_deadline_ms: parse_or("AGENT_WORKER_DEADLINE_MS", 20_000)?,
             agent_self_edit: parse_or("AGENT_SELF_EDIT", false)?,
             agent_evolve_trades: parse_or("AGENT_EVOLVE_TRADES", 50)?,
+            agent_evolve_min_trades: parse_or("AGENT_EVOLVE_MIN_TRADES", 10)?,
             agent_shadow_trades: parse_or("AGENT_SHADOW_TRADES", 25)?,
             agent_supersede_brier: parse_or("AGENT_SUPERSEDE_BRIER", 0.35)?,
+            agent_supersede_min_samples: parse_or("AGENT_SUPERSEDE_MIN_SAMPLES", 5)?,
             mode,
             start_cash,
             dry_run,
@@ -231,8 +237,9 @@ impl Config {
     }
 }
 
-/// Keep the first `max` symbols; `0` means keep the whole list.
+/// Keep only USDT-quoted symbols, then the first `max` (0 = no cap).
 fn capped_watchlist(mut list: Vec<String>, max: usize) -> Vec<String> {
+    list.retain(|symbol| is_usdt_pair(symbol));
     if max > 0 {
         list.truncate(max);
     }
@@ -271,6 +278,17 @@ mod tests {
         assert_eq!(
             capped_watchlist(list(&["BTCUSDT", "ETHUSDT"]), 0),
             list(&["BTCUSDT", "ETHUSDT"])
+        );
+    }
+
+    #[test]
+    fn watchlist_keeps_only_usdt_quoted_pairs() {
+        assert_eq!(
+            capped_watchlist(
+                list(&["BTCUSDT", "BTCUSDC", "ETHUSDT", "ETHUSDC", "QUSDT"]),
+                0
+            ),
+            list(&["BTCUSDT", "ETHUSDT", "QUSDT"])
         );
     }
 }

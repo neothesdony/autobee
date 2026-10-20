@@ -15,18 +15,31 @@ pub struct EvidenceReport {
     pub score: i32,
     /// True when two channels point in opposite directions.
     pub conflicting: bool,
-    /// True when at least one channel reported a signal. An uncovered coin is
-    /// not the same as a neutral one and must not be vetoed.
+    /// True when at least one channel reported a signal for this coin. An
+    /// uncovered coin is not the same as a neutral one and must not be
+    /// vetoed.
     pub covered: bool,
+    /// True when this coin was analysed at all this cycle. A coin that was
+    /// never sensed carries no evidence, which is a different condition from
+    /// a coin whose workers all failed.
+    pub sensed: bool,
 }
 
 /// Combine every channel signal for `coin`. A `missing` memo or an absent key
 /// contributes nothing (neutral, not bearish).
+///
+/// Only memos about this coin count. Pooling every memo into every report
+/// would let one coin's evidence gate a different coin's trade.
 pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
     let mut signals = Vec::new();
     let mut covered = false;
+    let mut sensed = false;
 
     for memo in memos {
+        if memo.coin != coin {
+            continue;
+        }
+        sensed = true;
         for key in SIGNAL_KEYS {
             if let Some(value) = memo.numbers.get(key) {
                 covered = true;
@@ -43,6 +56,7 @@ pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
         score,
         conflicting,
         covered,
+        sensed,
     }
 }
 
@@ -70,14 +84,17 @@ fn sign(value: f64) -> i32 {
 }
 
 /// Scale a proposed notional by the breadth of agreement. Below two agreeing
-/// signals there is no new risk; `score >= 3` keeps the Queen's size.
+/// signals there is no new risk; `|score| >= 3` keeps the Queen's size.
+///
+/// The score is a signed sum of directional signals, so a bearish quorum reads
+/// as a negative score. The breadth of agreement is its magnitude, not its
+/// sign: sizing on the raw score would size a unanimous short at zero while a
+/// unanimous long kept full size, which is a structural ban on every short.
 pub fn size_multiplier(score: i32) -> Decimal {
-    if score >= 3 {
-        Decimal::ONE
-    } else if score == 2 {
-        Decimal::new(5, 1)
-    } else {
-        Decimal::ZERO
+    match score.abs() {
+        n if n >= 3 => Decimal::ONE,
+        2 => Decimal::new(5, 1),
+        _ => Decimal::ZERO,
     }
 }
 
