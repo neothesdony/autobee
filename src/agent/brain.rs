@@ -416,8 +416,134 @@ impl<T: ChatTransport> ChatToolBrain<T> {
 
 fn parse_decision(content: &str) -> Option<QueenDecision> {
     let candidate = extract_json(content).unwrap_or_else(|| content.trim());
-    parse_candidate(candidate)
+    let parsed = parse_candidate(candidate);
+    // A balanced prefix can hide the rationale the model wrote after a
+    // premature `}`. Prefer the rebuilt form when the reply names a rationale
+    // the candidate dropped.
+    let missing_rationale = parsed
+        .as_ref()
+        .is_some_and(|decision| decision.rationale.is_empty())
+        && content.contains("\"rationale\"");
+    if let Some(decision) = parsed.as_ref() {
+        if !missing_rationale {
+            return Some(decision.clone());
+        }
+    }
+    rebuild_decision_json(content)
+        .and_then(|fixed| parse_candidate(&fixed))
         .or_else(|| repair_decision_json(candidate).and_then(|fixed| parse_candidate(&fixed)))
+        .or(parsed)
+}
+
+/// Rebuild `{actions, rationale}` from the fields themselves rather than from
+/// the delimiters around them. Models close the root or the actions array in
+/// the wrong place, and leave a stray quote between the two; scanning each
+/// value independently survives all of those.
+fn rebuild_decision_json(content: &str) -> Option<String> {
+    let actions = rebuild_actions(content)?;
+    let rationale = field_value(content, "rationale")?;
+    Some(format!(r#"{{"actions":{actions},"rationale":{rationale}}}"#))
+}
+
+/// The action objects from the `actions` array, scanned one `{...}` at a time.
+/// The array's own `]` is never trusted: it may be missing or duplicated. A
+/// stray `{"rationale": ...}` wrapper ends the walk.
+fn rebuild_actions(content: &str) -> Option<String> {
+    let key = content.find("\"actions\"")?;
+    let open = content[key..].find('[')? + key + 1;
+    let mut rest = &content[open..];
+    let mut objects = Vec::new();
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+        if !rest.starts_with('{') {
+            break;
+        }
+        let end = scan_value(rest)?;
+        let object = &rest[..end];
+        if object.contains("\"action\"") {
+            objects.push(object);
+        }
+        rest = &rest[end..];
+        if object.contains("\"rationale\"") {
+            break;
+        }
+    }
+    if objects.is_empty() {
+        return None;
+    }
+    Some(format!("[{}]", objects.join(",")))
+}
+
+/// The raw JSON value of the last `"key": value` in `content`.
+fn field_value<'a>(content: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let mut found = None;
+    for (at, _) in content.match_indices(&needle) {
+        let rest = content[at + needle.len()..].trim_start();
+        let Some(value) = rest.strip_prefix(':') else {
+            continue;
+        };
+        let value = value.trim_start();
+        if let Some(end) = scan_value(value) {
+            found = Some(&value[..end]);
+        }
+    }
+    found
+}
+
+/// Length of the JSON value that starts `text`, string- and bracket-aware.
+fn scan_value(text: &str) -> Option<usize> {
+    match *text.as_bytes().first()? {
+        b'"' => scan_string(text),
+        open @ (b'[' | b'{') => scan_container(text, open),
+        _ => text
+            .find(|c: char| c.is_whitespace() || matches!(c, ',' | '}' | ']'))
+            .filter(|end| *end > 0),
+    }
+}
+
+fn scan_string(text: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (i, &byte) in text.as_bytes().iter().enumerate().skip(1) {
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            return Some(i + 1);
+        }
+    }
+    None
+}
+
+/// Matching close for the container that opens `text`; nested containers of
+/// the same kind are balanced, other kinds are ignored.
+fn scan_container(text: &str, open: u8) -> Option<usize> {
+    let close = if open == b'[' { b']' } else { b'}' };
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, &byte) in text.as_bytes().iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+        } else if byte == b'"' {
+            in_string = true;
+        } else if byte == open {
+            depth += 1;
+        } else if byte == close {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(i + 1);
+            }
+        }
+    }
+    None
 }
 
 fn parse_candidate(candidate: &str) -> Option<QueenDecision> {
