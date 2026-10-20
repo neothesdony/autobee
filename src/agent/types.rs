@@ -56,6 +56,12 @@ pub enum Action {
     Trim,
     Close,
     Hold,
+    /// An action the engine does not recognise. `#[serde(other)]` maps every
+    /// unknown string onto this variant, so one bad action cannot fail the
+    /// deserialisation of the whole array. `partition_actions` drops it, so
+    /// it never reaches an order.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One think cycle's decision. Empty `actions` is a hold.

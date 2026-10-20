@@ -20,7 +20,9 @@ use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
 use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent};
-use crate::agent::validate::{MarginView, VenueView, check_decision, physical_validate};
+use crate::agent::validate::{
+    MarginView, VenueView, check_decision, partition_actions, physical_validate,
+};
 use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use crate::archive::Archive;
 use crate::events::EventBus;
@@ -484,6 +486,21 @@ impl QueenLoop {
             classify_edges(&mut decision, judge.as_ref()).await;
         }
 
+        // An action the engine cannot read is dropped, and the ones around
+        // it are kept. The decision is only refused when nothing survives,
+        // or when a surviving action breaks a rule.
+        let (actions, dropped) = partition_actions(&decision);
+        if !dropped.is_empty() {
+            let text = dropped.join("; ");
+            let _ = self.memory.append_journal("hold", None, &text, "", None);
+            if let Some(archive) = &self.archive {
+                archive.append_daily(
+                    "rejections",
+                    &serde_json::json!({"kind": "unknown_action", "reasons": dropped}),
+                );
+            }
+        }
+        decision.actions = actions;
         if let Err(reasons) = check_decision(&decision) {
             let text = reasons.join("; ");
             let _ = self.memory.append_journal("hold", None, &text, "", None);

@@ -138,7 +138,7 @@ pub fn shadow_run_with_fees(
                 };
                 (exit, qty)
             }
-            Action::Hold => continue,
+            Action::Hold | Action::Unknown => continue,
         };
         if qty.is_zero() {
             continue;

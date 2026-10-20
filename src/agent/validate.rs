@@ -12,6 +12,29 @@ pub fn schema_validate(value: Value) -> Result<QueenDecision, Vec<String>> {
     Ok(decision)
 }
 
+/// The actions of a decision that carry a real trade, and the reasons the
+/// others were dropped.
+///
+/// One unrecognised action must not take the good ones with it, so an
+/// action the engine cannot read is dropped and the rest are kept. The
+/// decision is only refused when NOTHING survives.
+///
+/// This is the mechanical half of the fix: `#[serde(other)]` on `Action`
+/// stops the array from failing to parse, and this stops the surviving
+/// array from being held as a whole.
+pub fn partition_actions(decision: &QueenDecision) -> (Vec<QueenIntent>, Vec<String>) {
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    for (i, intent) in decision.actions.iter().enumerate() {
+        if intent.action == Action::Unknown {
+            dropped.push(format!("actions[{i}]: unknown action"));
+            continue;
+        }
+        kept.push(intent.clone());
+    }
+    (kept, dropped)
+}
+
 pub fn check_decision(decision: &QueenDecision) -> Result<(), Vec<String>> {
     let mut reasons = Vec::new();
     for (i, intent) in decision.actions.iter().enumerate() {
@@ -34,6 +57,9 @@ pub fn check_decision(decision: &QueenDecision) -> Result<(), Vec<String>> {
                 }
             }
             Action::Hold => {}
+            Action::Unknown => {
+                reasons.push(format!("actions[{i}]: unknown action"));
+            }
         }
         if intent.confidence.is_nan() || !(0.0..=1.0).contains(&intent.confidence) {
             reasons.push(format!("actions[{i}]: confidence must be in 0..=1"));
