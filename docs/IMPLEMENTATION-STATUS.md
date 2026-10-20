@@ -317,6 +317,36 @@ theses said "oversold … capitulation … short-squeeze". It is removed. The
 edge class is the Queen's to declare, and it feeds the edge-attribution
 metric that retires never-paying classes.
 
+## The dashboard cards (2026-10-20)
+
+Three cards on the board were reading the wrong thing. Each was verified
+against the live database and the served bundle before it was changed.
+
+| Card | What it showed | Root cause | Fix |
+|---|---|---|---|
+| **Code vetoes** | `0` — "Nothing has been stopped at the gate" | The card read journal kind `validation_reject`, but the evidence gate journalled its refusals as `hold` — the same kind as the Queen's own decisions. The live database had **12** `evidence veto:` rows and **0** `validation_reject` rows, in every backup too. The empty state asserted the opposite of the truth | Code refusals get their own kind, `code_veto`. The card reads that kind, so a Queen-level hold is never counted as a code refusal |
+| **Calibration** | `0.000` with `0 scored entries` | `calibration_summary()` returns `COALESCE(AVG(brier), 0)`, so an empty table reports 0 — which is also a *perfect* Brier score. The header's Process stat and the Ops Readiness row printed the same number with no sample count | The card shows `—` and "no samples yet" with zero samples; the header and Ops surfaces print the sample count beside the Brier |
+| **Live thesis** | The same thesis text as the Decision ledger | `mind.thesis` renders the open theses and `mind.decisions` renders journal kind `thesis` — the same text from the same source | The ledger says only *which* edge was declared while the edge is still open; a closed thesis keeps its full text in the ledger, because the Live thesis card no longer carries it |
+
+**The guard exit was never scored.** `append_calibration` was called only on
+the model-initiated close path. The stop-guard path recorded a trade but no
+sample, so every exit the guard produced — including the BCHUSDT trade of
+2026-10-20, the only trade the Queen had ever closed — was invisible to the
+calibration metric. The Queen learns nothing from her stop-outs, which are
+exactly the trades that score her calibration.
+
+A guard exit has no decision of its own, so it can only be scored against
+what the Queen said when she opened the edge. `queen_thesis` now carries that
+`confidence`. A guard exit with no thesis behind it stays unscored rather
+than inventing a default: a fabricated 0.5 would be a calibration fiction.
+
+**The migrations.** `create_schema` uses `CREATE TABLE IF NOT EXISTS`, so an
+existing database keeps its old shape. Three idempotent migrations run on
+open: the `confidence` column is added, the old `hold`-kinded evidence vetoes
+are reclassified to `code_veto`, and a thesis that predates the column
+recovers its stated confidence from the decision that opened it. The live
+database now reads BCHUSDT 0.58 and DASHUSDT 0.6.
+
 ## Test evidence
 
 `cargo test` → 271/271 (+1 ignored live-RSS test, run with `--ignored`).

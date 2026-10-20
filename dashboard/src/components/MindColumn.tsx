@@ -101,6 +101,12 @@ function DecisionCard({ snapshot }: { snapshot: Snapshot | null }) {
     })
     .slice(0, 5);
 
+  // An open thesis is spelled out in full on the Live thesis card, so the
+  // ledger says only WHICH edge was declared. A thesis that has since closed
+  // is off that card, so the ledger keeps the full text — the reasoning
+  // must not vanish from the board when the trade ends.
+  const openCoins = new Set((snapshot?.theses ?? []).map((t) => t.coin));
+
   return (
     <Card className="decision-card" tone="gold">
       <CardHead
@@ -116,17 +122,21 @@ function DecisionCard({ snapshot }: { snapshot: Snapshot | null }) {
       ) : (
         <div className="decisions">
           {rows.map((j) => {
-            const tone = j.kind === "validation_reject" ? "red" : j.kind === "hold" ? "neutral" : "gold";
+            const tone =
+              j.kind === "code_veto" ? "red" : j.kind === "hold" ? "neutral" : "gold";
+            const label = j.kind === "code_veto" ? "veto" : j.kind;
+            const onThesisCard = j.kind === "thesis" && openCoins.has(j.coin ?? "");
+            const text = onThesisCard ? "edge declared" : j.text;
             return (
               <div className="decision-row" key={j.id}>
                 <div className="decision-top">
-                  <Chip tone={tone}>{j.kind === "validation_reject" ? "rejected" : j.kind}</Chip>
+                  <Chip tone={tone}>{label}</Chip>
                   <span className="dim num">{ago(j.ts)}</span>
                 </div>
                 <p>
                   {j.coin ? <span className="coin">{j.coin}</span> : null}
                   {j.coin ? " · " : ""}
-                  {j.text}
+                  {text}
                 </p>
               </div>
             );
@@ -170,14 +180,19 @@ function PlaybookCard({ snapshot }: { snapshot: Snapshot | null }) {
 
 function CalibrationCard({ snapshot }: { snapshot: Snapshot | null }) {
   const rows = snapshot?.calibration_rows ?? [];
-  const mean = num(snapshot?.calibration);
   const samples = snapshot?.calibration_samples ?? rows.length;
+  const mean = num(snapshot?.calibration);
+  // An empty calibration table reports a mean of 0, and 0 is also a perfect
+  // Brier score. Printing "0.000" with no samples would claim the Queen is
+  // perfectly calibrated when she has never been scored. Show a dash until
+  // there is something to be wrong about.
+  const scored = samples > 0;
   return (
     <Card className="calibration-card">
       <CardHead
         eyebrow="calibration"
-        value={mean.toFixed(3)}
-        sub={`${samples} scored entries`}
+        value={scored ? mean.toFixed(3) : "—"}
+        sub={scored ? `${samples} scored entries` : "no samples yet"}
         tone="gold"
       />
       {rows.length === 0 ? (

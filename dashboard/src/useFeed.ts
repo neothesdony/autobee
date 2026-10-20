@@ -139,7 +139,7 @@ const KINDS = [
   "worker_spawned",
   "worker_memo",
   "playbook_change",
-  "validation_reject",
+  "code_veto",
   "review_due"
 ];
 

@@ -237,6 +237,22 @@ impl QueenLoop {
         self
     }
 
+    /// Journal a code-level refusal and publish it live.
+    ///
+    /// A code veto is a refusal the CODE made — the evidence gate, the venue
+    /// rules, the executor. It is not the Queen's own decision, so it does
+    /// not belong in the `hold` kind with her rationales, and it is what the
+    /// dashboard's "Code vetoes" card reads.
+    fn record_code_veto(&self, coin: &str, reason: &str, decision_id: Option<i64>) {
+        let _ = self
+            .memory
+            .append_journal("code_veto", Some(coin), reason, "", decision_id);
+        self.bus.publish(
+            "code_veto",
+            serde_json::json!({ "coin": coin, "reason": reason }),
+        );
+    }
+
     /// Run the exit guard: flatten any position whose stop is breached, apply
     /// the fills to the ledger, and persist the paper snapshot. Returns the
     /// number of closes placed. Runs before the cycle and never consults the
@@ -269,12 +285,10 @@ impl QueenLoop {
             if fill.qty > pos.qty.abs() {
                 continue;
             }
-            let edge = self
-                .memory
-                .thesis_by_coin(&fill.symbol)
-                .ok()
-                .flatten()
-                .map_or_else(|| "other".to_string(), |thesis| thesis.edge_class);
+            let thesis = self.memory.thesis_by_coin(&fill.symbol).ok().flatten();
+            let edge = thesis
+                .as_ref()
+                .map_or_else(|| "other".to_string(), |thesis| thesis.edge_class.clone());
             let cash_before = self.ledger.read().await.cash;
             self.marks
                 .write()
@@ -283,9 +297,35 @@ impl QueenLoop {
             let applied = self.ledger.write().await.apply_fill(&fill);
             let cash_after = self.ledger.read().await.cash;
             if applied.is_ok() {
-                let _ = self
-                    .memory
-                    .record_trade(&fill.symbol, &edge, cash_after - cash_before);
+                let pnl = cash_after - cash_before;
+                let _ = self.memory.record_trade(&fill.symbol, &edge, pnl);
+                // A stop exit is a closed trade, so it must be scored like
+                // one. The Queen said how confident she was when she opened
+                // the edge, and that number is the only thing this exit can
+                // be measured against. Without a thesis there is no stated
+                // confidence, and a default would be a calibration fiction.
+                if let Some(thesis) = &thesis {
+                    if thesis.confidence > 0.0 {
+                        let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
+                        let brier = metrics::brier(thesis.confidence, &[realised]);
+                        let _ = self
+                            .memory
+                            .append_calibration(thesis.confidence, realised, brier);
+                        if let Some(archive) = &self.archive {
+                            archive.append_daily(
+                                "calibration",
+                                &serde_json::json!({
+                                    "ts": chrono::Utc::now().to_rfc3339(),
+                                    "said": thesis.confidence,
+                                    "realised": realised,
+                                    "brier": brier,
+                                    "pnl": pnl.to_string(),
+                                    "exit": "guard",
+                                }),
+                            );
+                        }
+                    }
+                }
                 let _ = self.memory.close_thesis(&fill.symbol);
             }
             if applied.is_ok() && self.cfg.mode == "paper" {
@@ -623,11 +663,12 @@ impl QueenLoop {
                         };
                         let report = sizing::evidence_report_for(&coin, &memos, reading);
                         if !report.sensed {
-                            let _ = self.memory.append_journal(
-                                "hold",
-                                Some(&coin),
+                            // The code refused this trade, so it is a code
+                            // veto: the dashboard's veto card reads this
+                            // kind, and a Queen-level hold is not one.
+                            self.record_code_veto(
+                                &coin,
                                 "evidence veto: coin not sensed this cycle",
-                                "",
                                 decision_id,
                             );
                             continue;
@@ -639,11 +680,9 @@ impl QueenLoop {
                             // this the trade went out at the Queen's FULL
                             // size, which is more than a coin with one weak
                             // signal earns.
-                            let _ = self.memory.append_journal(
-                                "hold",
-                                Some(&coin),
+                            self.record_code_veto(
+                                &coin,
                                 "evidence veto: no channel reported a signal",
-                                "",
                                 decision_id,
                             );
                             continue;
@@ -651,23 +690,21 @@ impl QueenLoop {
                         match sizing::verdict(&report, intent.side.unwrap_or(Side::Long)) {
                             sizing::Verdict::Allow => {}
                             sizing::Verdict::OpposesSide => {
-                                let _ = self.memory.append_journal(
-                                    "hold",
-                                    Some(&coin),
+                                self.record_code_veto(
+                                    &coin,
                                     &format!(
                                         "evidence veto: evidence opposes the side ({reading} reading)"
                                     ),
-                                    "",
                                     decision_id,
                                 );
                                 continue;
                             }
                             sizing::Verdict::TooWeak => {
-                                let _ = self.memory.append_journal(
-                                    "hold",
-                                    Some(&coin),
-                                    &format!("evidence veto: no channel agreement ({reading} reading)"),
-                                    "",
+                                self.record_code_veto(
+                                    &coin,
+                                    &format!(
+                                        "evidence veto: no channel agreement ({reading} reading)"
+                                    ),
                                     decision_id,
                                 );
                                 continue;
@@ -847,6 +884,12 @@ impl QueenLoop {
                                         edge_class: clamped.edge_class.as_str().to_string(),
                                         created: 0,
                                         closed: false,
+                                        // The stated confidence rides with the
+                                        // thesis: a later stop-guard exit has
+                                        // no decision of its own, and this is
+                                        // the only number it can be scored
+                                        // against.
+                                        confidence: clamped.confidence,
                                     });
                                 }
                             }
@@ -895,13 +938,13 @@ impl QueenLoop {
                             );
                         }
                         Err(err) => {
-                            let _ = self.memory.append_journal(
-                                "validation_reject",
-                                clamped.coin.as_deref(),
-                                &format!("exec_error: {err}"),
-                                "",
-                                decision_id,
-                            );
+                            if let Some(coin) = clamped.coin.as_deref() {
+                                self.record_code_veto(
+                                    coin,
+                                    &format!("exec_error: {err}"),
+                                    decision_id,
+                                );
+                            }
                             if let Some(archive) = &self.archive {
                                 archive.append_daily(
                                     "rejections",
@@ -916,13 +959,9 @@ impl QueenLoop {
                     }
                 }
                 Err(reason) => {
-                    let _ = self.memory.append_journal(
-                        "validation_reject",
-                        intent.coin.as_deref(),
-                        reason.code(),
-                        "",
-                        decision_id,
-                    );
+                    if let Some(coin) = intent.coin.as_deref() {
+                        self.record_code_veto(coin, reason.code(), decision_id);
+                    }
                     if let Some(archive) = &self.archive {
                         archive.append_daily(
                             "rejections",
@@ -933,13 +972,6 @@ impl QueenLoop {
                             }),
                         );
                     }
-                    self.bus.publish(
-                        "validation_reject",
-                        serde_json::json!({
-                            "coin": intent.coin,
-                            "reason": reason.code(),
-                        }),
-                    );
                 }
             }
         }
@@ -1321,11 +1353,14 @@ impl QueenLoop {
         snap.recent_activity = self.memory.recent_journal(40, None).unwrap_or_default();
         snap.recent_decisions = self
             .memory
-            .recent_journal_kinds(&["thesis", "hold", "validation_reject"], 20)
+            .recent_journal_kinds(&["thesis", "hold", "code_veto"], 20)
             .unwrap_or_default();
+        // The veto card reads the code-level refusals: the evidence gate and
+        // the venue rules. A Queen-level hold is her own judgement, not a
+        // code veto, and is not counted here.
         snap.recent_rejects = self
             .memory
-            .recent_journal_kinds(&["validation_reject"], 6)
+            .recent_journal_kinds(&["code_veto"], 6)
             .unwrap_or_default();
         snap.workers_recent = self.memory.recent_workers(12).unwrap_or_default();
         snap.tool_stats = self.memory.tool_stats(8).unwrap_or_default();
@@ -1342,7 +1377,7 @@ impl QueenLoop {
                 .or_else(|| {
                     entries
                         .iter()
-                        .find(|e| matches!(e.kind.as_str(), "hold" | "validation_reject"))
+                        .find(|e| matches!(e.kind.as_str(), "hold" | "code_veto"))
                 });
             if let Some(entry) = entry {
                 snap.last_thought = Some(entry.text.clone());

@@ -52,6 +52,12 @@ export function Header({
       : reviewIn <= 0
         ? "review due"
         : `review in ${countdown(reviewIn)}`;
+  // An empty calibration table reports a mean of 0, and 0 is also a perfect
+  // Brier score. The board must not claim the Queen is perfectly calibrated
+  // when she has never been scored.
+  const calSamples = s?.calibration_samples ?? 0;
+  const brierText =
+    calSamples > 0 ? `Brier ${num(s?.calibration).toFixed(3)} · n=${calSamples}` : "Brier — · n=0";
 
   return (
     <header className="top">
@@ -96,11 +102,7 @@ export function Header({
           />
         </div>
         <div role="listitem">
-          <Stat
-            label="Process"
-            value={`${s?.closed_trades ?? 0}`}
-            sub={`Brier ${num(s?.calibration).toFixed(3)}`}
-          />
+          <Stat label="Process" value={`${s?.closed_trades ?? 0}`} sub={brierText} />
         </div>
       </div>
 

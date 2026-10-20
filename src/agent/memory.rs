@@ -32,6 +32,10 @@ pub struct Thesis {
     pub edge_class: String,
     pub created: i64,
     pub closed: bool,
+    /// The confidence the Queen stated when she opened this edge. A stop-guard
+    /// exit has no decision of its own, so this is the only number the exit
+    /// can be scored against.
+    pub confidence: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -281,14 +285,15 @@ impl Memory {
     pub fn upsert_thesis(&self, t: &Thesis) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_thesis (coin, side, thesis, invalidation, edge_class, created, closed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO queen_thesis (coin, side, thesis, invalidation, edge_class, created, closed, confidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(coin) DO UPDATE SET
                 side = excluded.side,
                 thesis = excluded.thesis,
                 invalidation = excluded.invalidation,
                 edge_class = excluded.edge_class,
-                closed = excluded.closed",
+                closed = excluded.closed,
+                confidence = excluded.confidence",
             params![
                 t.coin,
                 t.side,
@@ -296,7 +301,8 @@ impl Memory {
                 t.invalidation,
                 t.edge_class,
                 if t.created == 0 { now() } else { t.created },
-                i64::from(t.closed)
+                i64::from(t.closed),
+                t.confidence
             ],
         )?;
         Ok(())
@@ -305,7 +311,7 @@ impl Memory {
     pub fn open_theses(&self) -> rusqlite::Result<Vec<Thesis>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed
+            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence
              FROM queen_thesis WHERE closed = 0 ORDER BY id",
         )?;
         let rows = stmt.query_map([], row_to_thesis)?;
@@ -315,7 +321,7 @@ impl Memory {
     pub fn thesis_by_coin(&self, coin: &str) -> rusqlite::Result<Option<Thesis>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed
+            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence
              FROM queen_thesis WHERE coin = ?1",
         )?;
         let mut rows = stmt.query_map(params![coin], row_to_thesis)?;
@@ -597,6 +603,7 @@ fn row_to_thesis(row: &rusqlite::Row<'_>) -> rusqlite::Result<Thesis> {
         edge_class: row.get(5)?,
         created: row.get(6)?,
         closed: row.get::<_, i64>(7)? != 0,
+        confidence: row.get(8)?,
     })
 }
 

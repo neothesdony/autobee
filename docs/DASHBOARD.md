@@ -20,8 +20,25 @@ review, model spend, process readiness, live feed, UTC clock, and uptime.
 
 `/snapshot` returns the whole board state; the same JSON is published on the
 `snapshot` SSE event after every cycle. Other SSE events (`thought`, `thesis`,
-`tool_call`, `worker_spawned`, `worker_memo`, `validation_reject`,
-`review_due`, `playbook_change`) update the stream immediately.
+`tool_call`, `worker_spawned`, `worker_memo`, `code_veto`, `review_due`,
+`playbook_change`) update the stream immediately.
+
+### Journal kinds
+
+The board reads the Queen's journal, so the kind of a row decides which card
+shows it:
+
+| kind | what it is | card |
+|---|---|---|
+| `thesis` | an edge was declared | Live thesis, Decision ledger |
+| `hold` | the Queen's own decision to stand aside | Decision ledger |
+| `code_veto` | the **code** refused: the evidence gate, the venue rules, the executor | Code vetoes, Decision ledger |
+| `guard` | a stop closed a position | Activity |
+| `perception` | the judge's opportunity reading | Activity |
+
+A `hold` is the Queen's judgement; a `code_veto` is the engine refusing her.
+The "Code vetoes" card reads only `code_veto` rows, so it never claims the
+code stopped something the Queen stopped herself.
 
 The engine adds the dashboard fields in `src/snapshot.rs`:
 

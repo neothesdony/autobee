@@ -41,7 +41,7 @@ const ACTIVITY_META: Record<string, { glyph: string; label: string; tone: string
   hold: { glyph: "◦", label: "hold", tone: "muted" },
   thought: { glyph: "✦", label: "thought", tone: "gold" },
   thesis: { glyph: "◆", label: "thesis", tone: "gold" },
-  validation_reject: { glyph: "✕", label: "rejected", tone: "red" },
+  code_veto: { glyph: "✕", label: "veto", tone: "red" },
   tool_call: { glyph: "⌘", label: "tool", tone: "violet" },
   worker_spawned: { glyph: "⚒", label: "worker", tone: "teal" },
   worker_memo: { glyph: "✎", label: "memo", tone: "teal" },
@@ -58,7 +58,7 @@ function liveText(event: FeedEvent): string {
       return String(p.rationale ?? "");
     case "thesis":
       return `${String(p.coin ?? "—")} · ${String(p.edge_class ?? "")} — ${String(p.thesis ?? "")}`;
-    case "validation_reject":
+    case "code_veto":
       return `${String(p.coin ?? "—")} · ${String(p.reason ?? "")}`;
     case "tool_call":
       return `${String(p.tool ?? "tool")} ${p.ok ? "ok" : `failed${p.reason ? `: ${String(p.reason)}` : ""}`}`;
@@ -254,10 +254,10 @@ function RejectsCard({ snapshot }: { snapshot: Snapshot | null }) {
   const rows = snapshot?.recent_rejects ?? [];
   return (
     <Card className="rejects-card">
-      <CardHead eyebrow="code vetoes" value={rows.length} sub="validation rejects" tone="red" />
+      <CardHead eyebrow="code vetoes" value={rows.length} sub="refused by code" tone="red" />
       {rows.length === 0 ? (
         <Empty>
-          <span className="dim">No rejects. Nothing has been stopped at the gate.</span>
+          <span className="dim">No code vetoes. The code has refused nothing.</span>
         </Empty>
       ) : (
         <div className="rejects">

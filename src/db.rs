@@ -36,7 +36,8 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
             invalidation TEXT NOT NULL,
             edge_class  TEXT NOT NULL,
             created     INTEGER NOT NULL,
-            closed      INTEGER NOT NULL DEFAULT 0
+            closed      INTEGER NOT NULL DEFAULT 0,
+            confidence  REAL NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS queen_playbook (
@@ -97,5 +98,68 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
             rationale TEXT NOT NULL,
             actions   TEXT NOT NULL
         );",
-    )
+    )?;
+
+    // `CREATE TABLE IF NOT EXISTS` leaves an existing table on its old shape,
+    // so a column added to the schema above needs an explicit migration. The
+    // stated confidence rides on the thesis so a stop-guard exit can be
+    // scored against what the Queen actually said.
+    add_column_if_missing(
+        conn,
+        "queen_thesis",
+        "confidence",
+        "REAL NOT NULL DEFAULT 0",
+    )?;
+
+    // The evidence gate used to journal its refusals as `hold`, the same kind
+    // as the Queen's own decisions, so the dashboard's veto card could not
+    // tell them apart. Reclassify the ones that are unambiguously code
+    // refusals — the text is the only reliable marker, and a Queen-level
+    // hold never carries the "evidence veto:" prefix.
+    conn.execute_batch(
+        "UPDATE queen_journal
+         SET kind = 'code_veto'
+         WHERE kind = 'hold' AND text LIKE 'evidence veto:%';",
+    )?;
+
+    // A thesis written before the confidence column existed carries none, so
+    // a stop-guard exit on it could not be scored. The confidence the Queen
+    // stated is in the decision that opened it, so recover it from there.
+    // The newest decision for a coin wins: it is the one that opened the
+    // current position.
+    conn.execute_batch(
+        r"UPDATE queen_thesis
+         SET confidence = COALESCE((
+             SELECT json_extract(d.actions, '$[0].confidence')
+             FROM decisions d
+             WHERE json_extract(d.actions, '$[0].coin') = queen_thesis.coin
+               AND json_extract(d.actions, '$[0].action') IN ('open', 'add')
+             ORDER BY d.id DESC
+             LIMIT 1
+         ), 0)
+         WHERE confidence = 0.0;",
+    )?;
+
+    Ok(())
+}
+
+/// Add a column to an existing table when it is not there yet. Idempotent:
+/// an already-migrated database is left alone.
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    if columns.iter().any(|name| name == column) {
+        return Ok(());
+    }
+    conn.execute_batch(&format!(
+        "ALTER TABLE {table} ADD COLUMN {column} {definition};"
+    ))?;
+    Ok(())
 }

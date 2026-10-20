@@ -68,6 +68,10 @@ function SpendCard({ snapshot }: { snapshot: Snapshot | null }) {
 
 function ReadinessCard({ snapshot }: { snapshot: Snapshot | null }) {
   const s = snapshot;
+  // An empty calibration table reports a mean of 0, and 0 is also a perfect
+  // Brier score, so the count has to travel with the number.
+  const calSamples = s?.calibration_samples ?? 0;
+  const brier = calSamples > 0 ? `${num(s?.calibration).toFixed(3)} (n=${calSamples})` : "— (n=0)";
   return (
     <Card className="readiness-card">
       <CardHead
@@ -78,7 +82,7 @@ function ReadinessCard({ snapshot }: { snapshot: Snapshot | null }) {
       />
       <Rows
         items={[
-          ["calibration", `Brier ${num(s?.calibration).toFixed(3)}`],
+          ["calibration", `Brier ${brier}`],
           ["shadow", s?.shadow || "—"],
           ["decisions", `${s?.decisions ?? 0}`],
           ["tool calls", `${s?.tool_calls ?? 0}`],
