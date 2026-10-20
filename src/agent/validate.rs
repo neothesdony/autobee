@@ -6,8 +6,20 @@ use crate::exchange::types::{Side, is_usdt_pair};
 
 /// Schema layer: the decision is well-formed. A malformed decision holds,
 /// it is never guessed at.
+///
+/// An action the engine cannot read is dropped rather than refused: one
+/// unreadable action must not take the good ones beside it with it. The
+/// decision is refused only when nothing survives.
 pub fn schema_validate(value: Value) -> Result<QueenDecision, Vec<String>> {
     let decision: QueenDecision = serde_json::from_value(value).map_err(|e| vec![e.to_string()])?;
+    let (kept, dropped) = partition_actions(&decision);
+    if kept.is_empty() && !dropped.is_empty() {
+        return Err(dropped);
+    }
+    let decision = QueenDecision {
+        actions: kept,
+        rationale: decision.rationale,
+    };
     check_decision(&decision)?;
     Ok(decision)
 }
