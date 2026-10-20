@@ -251,9 +251,67 @@ veto: no channel agreement (setup reading)"` — because the judge is
 probabilistic and can change between runs, and a refusal that does not say
 which rule applied cannot be audited afterwards.
 
+## The judgement repairs (2026-10-20)
+
+Six fragilities were found by reading the code against the live evidence in
+`data/` — the archived traces and the decisions table. Each was verified
+before it was fixed.
+
+**The unknown action.** The live trace `20261020-133200-127690.json` carried
+a valid `open BCHUSDT long $100` beside a `journal` action. `Action` had no
+`#[serde(other)]`, so serde rejected the whole `actions` array and the
+engine returned `"parse failure"` with 0 actions. The valid trade was lost
+to a typo. `Action` now has a catch-all, and an action the engine cannot
+read is **dropped** rather than held with the rest — at the schema layer,
+so the parser never loses the decision, and again in the loop, because
+`DecisionMaker` is a trait and a non-brain maker can return an unknown
+action without going through the parser at all.
+
+**The keyword scorer.** `score_headlines` matched substrings, so "Banking",
+"Abandoned", "Hackers", "Deutsche Bank" and "Marathon" all scored bearish.
+Measured against the 206 distinct headlines in the traces: 35 of the 51
+keyword matches were substring hits. The scorer now matches whole words,
+which corrected 21 of those 206 headlines.
+
+**The flow channel.** The `News` tool's judge path was only in the macro
+branch, so the per-coin path returned `deterministic_readings` — one
+keyword sentiment copied to every coin. Measured: `sentiment = 0.4545` was
+handed to 6 different coins identically, and BTCUSDT had an all-zero
+mention counter 93 times because "Bitcoin" never matched the ticker. The
+per-coin path now asks the judge, and the reading names its coin and its
+source. The deterministic fallback is per-coin too, so a coin the feed
+never mentions reads neutral instead of inheriting another's reading.
+
+**The mention matcher.** `mentions()` matched tickers only. A name table
+now maps "Bitcoin" to BTC, "Ethereum" to ETH and so on, so BTCUSDT claims
+59 of the 206 live headlines rather than the handful that spelled the
+ticker.
+
+**The perception gate.** For a two-option Choice the confidence is
+`2·p_max − 1`, so `confidence >= 0.8` required `P(opportunity) <= 0.10`:
+the gate could never fire between 0.10 and 0.50. It was a
+near-certain-nothing detector, not a no-edge detector. It now gates on the
+opportunity probability alone, and `AGENT_PERCEPTION_CONFIDENCE` is gone.
+
+The confidence clause had one accidental job: a default confidence of 0.0
+could never clear it, so a missing or failing judge never skipped the
+deep loop. Gating on the opportunity alone removes that protection — the
+default opportunity is also 0.0, which is below the gate. So `perceive`
+now returns `Option<Perception>`: `None` means NO JUDGEMENT, which is a
+different thing from a reading of "no edge", and the gate fires only on a
+real reading.
+
+**The edge classifier.** `classify_edges` overwrote the Queen's edge class
+with a seven-way Choice, a taxonomy the setup-reading plan had already
+measured and rejected: the judge agreed with the Queen 8/9 times, but the
+Queen declared `trend` for all three refused trades even though their
+theses said "oversold … capitulation … short-squeeze". It is removed. The
+edge class is the Queen's to declare, and it feeds the edge-attribution
+metric that retires never-paying classes.
+
 ## Test evidence
 
-`cargo test` → 250/250 (+1 ignored live-RSS test, run with `--ignored`).
+`cargo test` → 269/269 (+1 ignored live-RSS test, run with `--ignored`).
 `cargo clippy --all-targets -- -D warnings` clean.
 `cd dashboard && pnpm build` → `tsc --noEmit` + vite clean.
 `docker compose build` → engine, web, backup. Full stack verified on
