@@ -1685,12 +1685,12 @@ fn to_order(intent: &QueenIntent, ledger: &Ledger, marks: &HashMap<String, Decim
     }
 }
 
-/// Every declared edge, in the `EdgeClass` wire spelling. Jev picks one.
 /// The probability at or above which the judge sees a clear majority for
 /// reversion, and the trade is scored on the price structure's SETUP
 /// reading. Below it, the trade is scored on the direction reading.
 const REVERSION_THRESHOLD: f64 = 0.5;
 
+/// Every declared edge, in the `EdgeClass` wire spelling. Jev picks one.
 const EDGE_CLASS_LABELS: &[&str] = &[
     "funding",
     "basis",
