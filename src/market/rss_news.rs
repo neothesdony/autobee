@@ -10,20 +10,63 @@ use crate::redact::redact;
 
 pub const HOUR_SECS: i64 = 3_600;
 
+/// Bull words, matched as whole words. The plural forms are listed because
+/// the feed writes "gains" and "surges" far more often than the singular.
 const BULL: &[&str] = &[
-    "bull", "rally", "breakout", "ath", "surge", "pump", "inflow", "adoption", "soar", "gain",
+    "bull",
+    "bullish",
+    "rally",
+    "rallies",
+    "rallied",
+    "rallying",
+    "breakout",
+    "breakouts",
+    "ath",
+    "surge",
+    "surges",
+    "surged",
+    "pump",
+    "pumps",
+    "pumped",
+    "inflow",
+    "inflows",
+    "adoption",
+    "soar",
+    "soars",
+    "soared",
+    "gain",
+    "gains",
+    "gained",
 ];
 const BEAR: &[&str] = &[
     "bear",
+    "bearish",
     "crash",
+    "crashes",
+    "crashed",
     "dump",
+    "dumps",
+    "dumped",
     "liquidation",
+    "liquidations",
     "regulation",
+    "regulatory",
     "ban",
+    "bans",
+    "banned",
     "outflow",
+    "outflows",
     "fud",
     "plunge",
+    "plunges",
+    "plunged",
     "hack",
+    "hacks",
+    "hacked",
+    "slump",
+    "slumps",
+    "selloff",
+    "capitulation",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,11 +81,17 @@ pub struct NewsReading {
     pub sentiment: Option<f64>,
 }
 
-/// Keyword sentiment over headline text, -1..1. Crude by design (mirrors beebots).
+/// Keyword sentiment over headline text, -1..1. Crude by design (mirrors
+/// beebots), but the keywords match WHOLE WORDS: "Banking" is not "ban",
+/// and "Abandoned Bitcoin?" is not bearish news.
 pub fn score_headlines(text: &str) -> f64 {
     let lower = text.to_lowercase();
-    let bull = BULL.iter().filter(|w| lower.contains(**w)).count();
-    let bear = BEAR.iter().filter(|w| lower.contains(**w)).count();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let bull = words.iter().filter(|w| BULL.contains(w)).count();
+    let bear = words.iter().filter(|w| BEAR.contains(w)).count();
     let total = bull + bear;
     if total == 0 {
         0.0
