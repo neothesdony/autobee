@@ -626,7 +626,9 @@ impl QueenLoop {
                                 let _ = self.memory.append_journal(
                                     "hold",
                                     Some(&coin),
-                                    "evidence veto: evidence opposes the side",
+                                    &format!(
+                                        "evidence veto: evidence opposes the side ({reading} reading)"
+                                    ),
                                     "",
                                     decision_id,
                                 );
@@ -636,7 +638,7 @@ impl QueenLoop {
                                 let _ = self.memory.append_journal(
                                     "hold",
                                     Some(&coin),
-                                    "evidence veto: no channel agreement",
+                                    &format!("evidence veto: no channel agreement ({reading} reading)"),
                                     "",
                                     decision_id,
                                 );
