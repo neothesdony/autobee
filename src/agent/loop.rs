@@ -582,26 +582,28 @@ impl QueenLoop {
                         continue;
                     }
                     if report.covered {
-                        if sizing::conflicts_with(&report, intent.side.unwrap_or(Side::Long)) {
-                            let _ = self.memory.append_journal(
-                                "hold",
-                                Some(&coin),
-                                "evidence veto: channels conflict",
-                                "",
-                                decision_id,
-                            );
-                            continue;
-                        }
-                        let multiplier = sizing::size_multiplier(report.score);
-                        if multiplier.is_zero() {
-                            let _ = self.memory.append_journal(
-                                "hold",
-                                Some(&coin),
-                                "evidence veto: no channel agreement",
-                                "",
-                                decision_id,
-                            );
-                            continue;
+                        match sizing::verdict(&report, intent.side.unwrap_or(Side::Long)) {
+                            sizing::Verdict::Allow => {}
+                            sizing::Verdict::OpposesSide => {
+                                let _ = self.memory.append_journal(
+                                    "hold",
+                                    Some(&coin),
+                                    "evidence veto: evidence opposes the side",
+                                    "",
+                                    decision_id,
+                                );
+                                continue;
+                            }
+                            sizing::Verdict::TooWeak => {
+                                let _ = self.memory.append_journal(
+                                    "hold",
+                                    Some(&coin),
+                                    "evidence veto: no channel agreement",
+                                    "",
+                                    decision_id,
+                                );
+                                continue;
+                            }
                         }
                         if let Some(size) = intent.size_usd {
                             intent.size_usd = Some(sizing::clamped_size(size, report.score));

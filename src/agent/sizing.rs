@@ -20,7 +20,9 @@ pub struct EvidenceReport {
     pub coin: String,
     /// Sum of the directional signals: +1 bullish, -1 bearish, 0 flat.
     pub score: i32,
-    /// True when two channels point in opposite directions.
+    /// True when two channels point in opposite directions. Informational
+    /// only: the score already carries the disagreement, so this no longer
+    /// vetoes a trade.
     pub conflicting: bool,
     /// True when at least one channel reported a signal for this coin. An
     /// uncovered coin is not the same as a neutral one and must not be
@@ -72,17 +74,48 @@ pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
     }
 }
 
-/// A side is in conflict when the evidence disagrees with it, or the channels
-/// disagree with each other.
-pub fn conflicts_with(report: &EvidenceReport, side: Side) -> bool {
-    if report.conflicting {
-        return true;
+/// What the quorum makes of the evidence for a proposed side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// The evidence supports the trade (or has nothing to say about it).
+    Allow,
+    /// The evidence is too thin to open new risk: fewer than two agreeing
+    /// signals.
+    TooWeak,
+    /// The evidence points the other way.
+    OpposesSide,
+}
+
+/// What the quorum makes of the evidence for a proposed side.
+///
+/// The channels may disagree with each other; that disagreement is already
+/// priced into the score, which falls as the channels cancel out. A hard
+/// "the channels conflict" veto would refuse a trade in BOTH directions
+/// whenever any two channels pointed opposite ways, which is a paralysis
+/// rule rather than a risk rule.
+///
+/// So the score decides the direction and its magnitude decides the size:
+///   - the net score opposing the side refuses the trade;
+///   - fewer than two agreeing signals refuses the trade;
+///   - otherwise the trade stands, sized by the score.
+pub fn verdict(report: &EvidenceReport, side: Side) -> Verdict {
+    if !report.covered {
+        // No evidence is not evidence against. The caller decides what an
+        // unsensed or uncovered coin means; the quorum has no opinion.
+        return Verdict::Allow;
     }
     let direction = match side {
         Side::Long => 1,
         Side::Short => -1,
     };
-    report.score.signum() != 0 && report.score.signum() != direction
+    let net = report.score.signum();
+    if net != 0 && net != direction {
+        return Verdict::OpposesSide;
+    }
+    if size_multiplier(report.score).is_zero() {
+        return Verdict::TooWeak;
+    }
+    Verdict::Allow
 }
 
 /// The directional sign of a reported funding rate, from the longs' point of
