@@ -7,11 +7,10 @@ status strip and **five rails**: Queen, Mind, Evidence, Market, and Ops.
 
 - **Queen** — identity, equity hero + curve, open positions, risk meters, review
   clock.
-- **Mind** — last thought, live theses and invalidation, decision ledger,
-  playbook, calibration.
+- **Mind** — live theses and invalidation, playbook, calibration.
 - **Evidence** — activity stream, tool usage, worker history/memos, code vetoes.
 - **Market** — marks, funding, news desk, market-data freshness.
-- **Ops** — model spend, readiness, closed trades, system health, configuration.
+- **Ops** — readiness, closed trades, system health, configuration.
 
 The header carries mode/safety, equity and P&L, open risk, decisions and next
 review, model spend, process readiness, live feed, UTC clock, and uptime.
@@ -30,9 +29,9 @@ shows it:
 
 | kind | what it is | card |
 |---|---|---|
-| `thesis` | an edge was declared | Live thesis, Decision ledger |
-| `hold` | the Queen's own decision to stand aside | Decision ledger |
-| `code_veto` | the **code** refused: the evidence gate, the venue rules, the executor | Code vetoes, Decision ledger |
+| `thesis` | an edge was declared | Live thesis, Activity |
+| `hold` | the Queen's own decision to stand aside | Activity |
+| `code_veto` | the **code** refused: the evidence gate, the venue rules, the executor | Code vetoes, Activity |
 | `guard` | a stop closed a position | Activity |
 | `perception` | the judge's opportunity reading | Activity |
 

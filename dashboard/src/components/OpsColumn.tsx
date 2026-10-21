@@ -1,10 +1,9 @@
 import type { CardDef } from "../cards";
-import { ago, bytes, compact, duration, modeLabel, num, plainPct, signedUsd, usd } from "../format";
+import { ago, bytes, duration, modeLabel, num, plainPct, signedUsd } from "../format";
 import type { Snapshot } from "../useFeed";
-import { Card, CardHead, Chip, Empty, Meter, Rows } from "./ui";
+import { Card, CardHead, Chip, Empty, Rows } from "./ui";
 
 export const opsCards: CardDef[] = [
-  { id: "ops.spend", title: "Model spend", render: ({ snapshot }) => <SpendCard snapshot={snapshot} /> },
   { id: "ops.readiness", title: "Readiness", render: ({ snapshot }) => <ReadinessCard snapshot={snapshot} /> },
   { id: "ops.trades", title: "Closed trades", render: ({ snapshot }) => <RecentTradesCard snapshot={snapshot} /> },
   {
@@ -22,48 +21,6 @@ export function OpsHead() {
       <span className="eyebrow">ops</span>
       <span className="col-note">money &amp; machinery</span>
     </div>
-  );
-}
-
-function SpendCard({ snapshot }: { snapshot: Snapshot | null }) {
-  const s = snapshot;
-  const spend = num(s?.spend_today);
-  const cap = num(s?.spend_cap);
-  const tokens = num(s?.spend_tokens);
-  // A cap with a missing token price cannot trip. Say so, rather than showing
-  // a spend of zero next to a six-figure token count.
-  const unpriced = s?.spend_unpriced === true;
-  return (
-    <Card className="spend-card">
-      <CardHead
-        eyebrow="model spend"
-        value={unpriced ? "unpriced" : usd(spend, 3)}
-        sub="today"
-        tone={unpriced ? "red" : "teal"}
-      />
-      <Meter
-        label="daily cap"
-        value={spend}
-        max={cap}
-        text={
-          unpriced
-            ? "cap inert · token price unknown"
-            : cap > 0
-              ? `${usd(spend, 3)} / ${usd(cap, 0)}`
-              : `${usd(spend, 3)} · no cap`
-        }
-        tone={unpriced ? "red" : "teal"}
-      />
-      <Rows
-        items={[
-          ["cap", cap > 0 ? usd(cap, 0) : "none"],
-          ["tokens", compact(tokens)],
-          ["provider", s?.provider || "—"],
-          ["model", s?.model || "—"],
-          ["reasoning", s?.reasoning_effort || "provider default"]
-        ]}
-      />
-    </Card>
   );
 }
 

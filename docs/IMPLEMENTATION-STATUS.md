@@ -348,6 +348,34 @@ are reclassified to `code_veto`, and a thesis that predates the column
 recovers its stated confidence from the decision that opened it. The live
 database now reads BCHUSDT 0.58 and DASHUSDT 0.60.
 
+## Three cards removed (2026-10-21)
+
+Three cards came off the board: **Last thought** (`mind.thought`), **Decision
+ledger** (`mind.decisions`) and **Model spend** (`ops.spend`). The Mind rail
+now holds Live thesis, Playbook and Calibration; Ops holds Readiness, Closed
+trades, System and Configuration.
+
+Nothing was lost. The Last thought text is the Queen's rationale, which is
+already journalled and shown in the Activity stream, so the card duplicated
+it. The Decision ledger read journal kinds `thesis`, `hold` and `code_veto` —
+the same rows the Activity stream carries, filtered to five. The Model spend
+card showed spend, cap, tokens, provider, model and reasoning effort, all of
+which the header, the Risk card and the Queen card already carry.
+
+**One signal needed a new home.** The Model spend card was the only board
+surface for `spend_unpriced` — the warning that the daily cap is inert
+because a token price is missing. The live `.env` has
+`AGENT_USD_PER_MTOK_OUT=0`, so that cap is not enforcing anything right now,
+and a card that claims "$0.00 / $2.00" while the cap is inert is exactly the
+fiction the field was added to prevent. The header's Model stat now reads
+`unpriced` with `cap inert · <tokens> tok`, and the Risk card's spend meter
+turns red and says `cap inert`.
+
+The engine's `last_thought` and `recent_decisions` snapshot fields were left
+in place: `last_thought` is still written on every cycle, `recent_decisions`
+still feeds the archive, and both are part of the published snapshot shape.
+Nothing reads them on the board any more.
+
 ## Test evidence
 
 `cargo test` → 296/296, 0 failed (2 ignored: the live-RSS and live-provider checks).

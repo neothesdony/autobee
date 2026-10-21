@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { clock, countdown, duration, modeLabel, modeTone, num, pct, plainPct, signedUsd, usd } from "../format";
+import { clock, compact, countdown, duration, modeLabel, modeTone, num, pct, plainPct, signedUsd, usd } from "../format";
 import type { Snapshot } from "../useFeed";
 import { Dot } from "./ui";
 
@@ -58,6 +58,15 @@ export function Header({
   const calSamples = s?.calibration_samples ?? 0;
   const brierText =
     calSamples > 0 ? `Brier ${num(s?.calibration).toFixed(3)} · n=${calSamples}` : "Brier — · n=0";
+  // A cap with a missing token price cannot trip. The Model spend card used to
+  // say so, so the header says it instead: a silently inert cap reads as
+  // "spend is under control" when it is not enforcing anything. The token
+  // count rides along, because a zero spend next to a six-figure token count
+  // is the evidence that the cap is not holding.
+  const spendUnpriced = s?.spend_unpriced === true;
+  const spendText = spendUnpriced
+    ? `cap inert · ${compact(s?.spend_tokens ?? 0)} tok`
+    : `${s?.provider || "no brain"} · cap ${usd(s?.spend_cap, 0)}`;
 
   return (
     <header className="top">
@@ -97,8 +106,9 @@ export function Header({
         <div role="listitem">
           <Stat
             label="Model"
-            value={usd(s?.spend_today, 3)}
-            sub={`${s?.provider || "no brain"} · cap ${usd(s?.spend_cap, 0)}`}
+            value={spendUnpriced ? "unpriced" : usd(s?.spend_today, 3)}
+            sub={spendText}
+            tone={spendUnpriced ? "bad" : undefined}
           />
         </div>
         <div role="listitem">

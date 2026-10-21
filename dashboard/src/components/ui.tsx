@@ -63,13 +63,18 @@ export function Meter({
   value,
   max,
   text,
-  tone = "gold"
+  tone = "gold",
+  textTone
 }: {
   label: string;
   value: number;
   max: number;
   text: string;
   tone?: "gold" | "violet" | "teal" | "green" | "red";
+  /** Colors the read-out too. `tone` alone paints only the fill bar, so a
+   *  meter that must flag a fault (an inert cap, say) needs the text to
+   *  carry the warning. */
+  textTone?: "good" | "bad";
 }) {
   const frac = max > 0 ? Math.min(1, Math.max(0, value / max)) : 0;
   const level = frac >= 0.95 ? "full" : frac >= 0.75 ? "warn" : "";
@@ -77,7 +82,7 @@ export function Meter({
     <div className="meter">
       <div className="meter-head">
         <span>{label}</span>
-        <span className="num">{text}</span>
+        <span className={`num ${textTone ?? ""}`}>{text}</span>
       </div>
       <div className="meter-track">
         <div

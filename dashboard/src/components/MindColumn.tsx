@@ -1,16 +1,10 @@
 import type { CardDef } from "../cards";
 import { ago, num } from "../format";
-import type { FeedEvent, Snapshot } from "../useFeed";
+import type { Snapshot } from "../useFeed";
 import { Card, CardHead, Chip, Empty } from "./ui";
 
 export const mindCards: CardDef[] = [
-  {
-    id: "mind.thought",
-    title: "Last thought",
-    render: ({ snapshot, events }) => <ThoughtCard snapshot={snapshot} events={events} />
-  },
   { id: "mind.thesis", title: "Live thesis", render: ({ snapshot }) => <ThesisCard snapshot={snapshot} /> },
-  { id: "mind.decisions", title: "Decision ledger", render: ({ snapshot }) => <DecisionCard snapshot={snapshot} /> },
   { id: "mind.playbook", title: "Playbook", render: ({ snapshot }) => <PlaybookCard snapshot={snapshot} /> },
   { id: "mind.calibration", title: "Calibration", render: ({ snapshot }) => <CalibrationCard snapshot={snapshot} /> }
 ];
@@ -22,35 +16,6 @@ export function MindHead() {
       <span className="eyebrow">the mind</span>
       <span className="col-note">reasoning &amp; edge</span>
     </div>
-  );
-}
-
-function ThoughtCard({ snapshot, events }: { snapshot: Snapshot | null; events: FeedEvent[] }) {
-  const live = events.find((e) => e.kind === "thought");
-  const liveText = live ? String(live.payload.rationale ?? "") : "";
-  const text = liveText || snapshot?.last_thought || "";
-  const at = live ? Math.floor(live.at / 1000) : (snapshot?.last_cycle_at ?? null);
-
-  return (
-    <Card className="thought-card" tone="violet">
-      <CardHead
-        eyebrow="last thought"
-        value={snapshot?.decisions ?? 0}
-        sub={at ? ago(at) : "no wake yet"}
-        tone="violet"
-      />
-      <div className="thought-quote" aria-hidden>
-        “
-      </div>
-      <p className={`thought-text ${text ? "" : "dim"}`} tabIndex={0}>
-        {text || "Waiting for the first wake. The Queen will speak before she risks anything."}
-      </p>
-      <div className="thought-foot">
-        <Chip tone="violet">{snapshot?.provider || "no brain"}</Chip>
-        <Chip>{snapshot?.model || "—"}</Chip>
-        <span className="dim num">{snapshot?.perception_provider ?? "—"} perception</span>
-      </div>
-    </Card>
   );
 }
 
@@ -84,63 +49,6 @@ function ThesisCard({ snapshot }: { snapshot: Snapshot | null }) {
               </div>
             </div>
           ))}
-        </div>
-      )}
-    </Card>
-  );
-}
-
-function DecisionCard({ snapshot }: { snapshot: Snapshot | null }) {
-  const seen = new Set<string>();
-  const rows = (snapshot?.recent_decisions ?? [])
-    .filter((j) => {
-      const key = `${j.kind}:${j.text}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .slice(0, 5);
-
-  // An open thesis is spelled out in full on the Live thesis card, so the
-  // ledger says only WHICH edge was declared. A thesis that has since closed
-  // is off that card, so the ledger keeps the full text — the reasoning
-  // must not vanish from the board when the trade ends.
-  const openCoins = new Set((snapshot?.theses ?? []).map((t) => t.coin));
-
-  return (
-    <Card className="decision-card" tone="gold">
-      <CardHead
-        eyebrow="decision ledger"
-        value={snapshot?.decisions ?? 0}
-        sub="last five"
-        tone="gold"
-      />
-      {rows.length === 0 ? (
-        <Empty>
-          <span className="dim">No decisions recorded yet.</span>
-        </Empty>
-      ) : (
-        <div className="decisions">
-          {rows.map((j) => {
-            const tone =
-              j.kind === "code_veto" ? "red" : j.kind === "hold" ? "neutral" : "gold";
-            const label = j.kind === "code_veto" ? "veto" : j.kind;
-            const onThesisCard = j.kind === "thesis" && openCoins.has(j.coin ?? "");
-            const text = onThesisCard ? "edge declared" : j.text;
-            return (
-              <div className="decision-row" key={j.id}>
-                <div className="decision-top">
-                  <Chip tone={tone}>{label}</Chip>
-                  <span className="dim num">{ago(j.ts)}</span>
-                </div>
-                <p>
-                  {j.coin ? <span className="coin">{j.coin}</span> : null}
-                  {j.coin ? " · " : ""}
-                  {text}
-                </p>
-              </div>
-            );
-          })}
         </div>
       )}
     </Card>

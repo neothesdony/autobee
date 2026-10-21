@@ -560,6 +560,15 @@ input {
   flex-shrink: 0;
 }
 
+/* A card with a saved height takes that height exactly; the body scrolls. */
+@media (min-width: 1501px) {
+  .card-slot[data-sized="true"] .card {
+    height: var(--card-h);
+    min-height: var(--card-h);
+    flex: 0 0 var(--card-h);
+  }
+}
+
 .card-drag {
   position: absolute;
   left: 50%;
@@ -1168,71 +1177,6 @@ input {
 
 /* ---------- mind ---------- */
 
-.thought-card {
-  background:
-    radial-gradient(420px 150px at 10% 0%, rgba(154, 140, 240, 0.14), transparent 70%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent 40%), var(--card);
-}
-
-.thought-quote {
-  height: 1.1875rem;
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 4rem;
-  line-height: 0.6;
-  color: rgba(154, 140, 240, 0.34);
-}
-
-.thought-text {
-  font-size: 0.9375rem;
-  line-height: 1.5;
-  color: var(--text);
-  letter-spacing: -0.005em;
-  text-wrap: pretty;
-  overflow-wrap: anywhere;
-  max-height: 9rem;
-  overflow-y: auto;
-  padding-right: 0.5rem;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(154, 140, 240, 0.35) transparent;
-}
-
-.thought-text::-webkit-scrollbar {
-  width: 0.25rem;
-}
-
-.thought-text::-webkit-scrollbar-thumb {
-  background: rgba(154, 140, 240, 0.35);
-  border-radius: 62.4375rem;
-}
-
-.thought-text:focus-visible {
-  outline: 1px solid rgba(154, 140, 240, 0.5);
-  outline-offset: 0.25rem;
-  border-radius: 0.25rem;
-}
-
-@media (min-width: 1501px) {
-  .card-slot[data-sized="true"] .card {
-    height: var(--card-h);
-    min-height: var(--card-h);
-    flex: 0 0 var(--card-h);
-  }
-
-  .card-slot[data-sized="true"] .thought-text {
-    max-height: none;
-    overflow: visible;
-    padding-right: 0;
-  }
-}
-
-.thought-foot {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.3125rem;
-  font-size: 0.71875rem;
-}
-
 .theses {
   display: flex;
   flex-direction: column;
@@ -1542,41 +1486,6 @@ input {
   color: var(--gold);
 }
 
-
-/* ---------- decision ledger ---------- */
-
-.decisions {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-}
-
-.decision-row {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  padding: 0.5rem 0;
-  border-top: 1px solid var(--line);
-}
-
-.decision-row:first-child {
-  border-top: 0;
-  padding-top: 0;
-}
-
-.decision-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.decision-row p {
-  margin: 0;
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  color: var(--text-2);
-}
 
 /* ---------- calibration ---------- */
 

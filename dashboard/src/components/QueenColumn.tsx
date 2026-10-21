@@ -177,8 +177,15 @@ function RiskCard({ snapshot }: { snapshot: Snapshot | null }) {
           label="model spend"
           value={spend}
           max={cap}
-          text={cap > 0 ? `${usd(spend, 3)} / ${usd(cap, 0)}` : `${usd(spend, 3)} · unpriced`}
-          tone="teal"
+          text={
+            s?.spend_unpriced
+              ? `${usd(spend, 3)} · cap inert`
+              : cap > 0
+                ? `${usd(spend, 3)} / ${usd(cap, 0)}`
+                : `${usd(spend, 3)} · no cap`
+          }
+          tone={s?.spend_unpriced ? "red" : "teal"}
+          textTone={s?.spend_unpriced ? "bad" : undefined}
         />
       </div>
       <Rows
