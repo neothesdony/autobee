@@ -174,6 +174,14 @@ close at take_profit_px.
 The JSON must be valid: close every action object with `}` before closing the
 actions array. No prose and no trailing commas.
 Never invent a declared edge. Size from account equity.
+Open a new position only when at least two of the three evidence channels
+support the same side. The channels are price structure, positioning and
+news flow. The price structure supports a long when price is rising with
+intact higher lows OR when price is washed out, oversold or capitulating; it
+supports a short when price is falling with intact lower highs OR when price
+is overbought or distributing. State which two channels agree, in your
+thesis, and name the price structure's reading you are trading on. You may
+not open a coin you already hold on the other side: close it first.
 You can commission read-only worker bees with spawn_worker. A worker runs one
 narrow question against its own tools and returns a memo with the numbers it
 found. Use one when a question needs a separate data sweep (news on a coin,
@@ -433,6 +441,12 @@ mod tests {
     fn system_prompt_mentions_workers() {
         assert!(SYSTEM.contains("spawn_worker"));
         assert!(SYSTEM.contains("read-only"));
+    }
+
+    #[test]
+    fn the_system_prompt_states_the_quorum_rule() {
+        assert!(SYSTEM.contains("two of the three evidence channels"));
+        assert!(SYSTEM.contains("price structure"), "the prompt must name the price structure's two readings");
     }
 
     #[test]
