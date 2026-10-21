@@ -12,30 +12,37 @@ use rust_decimal::{Decimal, RoundingStrategy};
 /// the channel's vote. The positioning channel reads funding and open
 /// interest in the same shift, so letting it vote twice would let one
 /// reading count as two agreements.
-const CHANNEL_KEYS: [(&str, &[&str]); 3] = [
-    ("price-structure", &["trend", SETUP_KEY]),
+const CHANNEL_KEYS: [(&str, &[&str]); 2] = [
     ("positioning", &["funding_sign", "oi_delta_sign"]),
     ("flow", &["news_sentiment"]),
 ];
 
+/// The price-structure channel reports two readings, and they are
+/// complementary per side rather than competing: a long is supported by a
+/// rising trend OR by a washed-out setup; a short by a falling trend OR by
+/// an overbought setup. So the channel votes for a side when EITHER reading
+/// supports that side, and it can support both sides at once.
+const PRICE_STRUCTURE_KEYS: [&str; 2] = ["trend", SETUP_KEY];
+
 /// The key the price-structure channel reports for the SETUP reading: is
 /// this coin washed out (a good entry for a long) or extended (a good entry
-/// for a short). The channel reports BOTH this and the direction; the
-/// quorum counts the one that matches the trade.
+/// for a short). The channel reports BOTH this and the direction, and the
+/// quorum counts each reading on its own side.
 pub const SETUP_KEY: &str = "setup";
 
 /// The key whose reported sign must be inverted before it joins the score.
 const INVERTED_KEY: &str = "funding_sign";
 
+/// How many channels must support a side before new risk is allowed.
+pub const MIN_AGREEMENTS: usize = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceReport {
     pub coin: String,
-    /// Sum of the directional signals: +1 bullish, -1 bearish, 0 flat.
-    pub score: i32,
-    /// True when two channels point in opposite directions. Informational
-    /// only: the score already carries the disagreement, so this no longer
-    /// vetoes a trade.
-    pub conflicting: bool,
+    /// The channels whose evidence supports a long.
+    pub long_votes: Vec<&'static str>,
+    /// The channels whose evidence supports a short.
+    pub short_votes: Vec<&'static str>,
     /// True when at least one channel reported a signal for this coin. An
     /// uncovered coin is not the same as a neutral one and must not be
     /// vetoed.
@@ -46,15 +53,37 @@ pub struct EvidenceReport {
     pub sensed: bool,
 }
 
-/// Combine every channel's vote for `coin`, scored on the trend reading.
-///
-/// A trend edge reads the price structure's DIRECTION. A reversion trade
-/// reads its SETUP instead: see `evidence_report_for`.
-pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
-    evidence_report_for(coin, memos, "trend")
+impl EvidenceReport {
+    /// The number of channels whose evidence supports `side`.
+    pub fn agreements(&self, side: Side) -> usize {
+        match side {
+            Side::Long => self.long_votes.len(),
+            Side::Short => self.short_votes.len(),
+        }
+    }
+
+    /// The number of channels whose evidence opposes `side`.
+    pub fn oppositions(&self, side: Side) -> usize {
+        match side {
+            Side::Long => self.short_votes.len(),
+            Side::Short => self.long_votes.len(),
+        }
+    }
+
+    /// True when the evidence supports a long AND a short with enough
+    /// breadth on each side that it cannot pick one.
+    ///
+    /// A coin like this is not two coins: a same-size opposing open on a
+    /// held position FLIPS it and clears its stop and take-profit, so the
+    /// position would close without the Queen asking and without any
+    /// protection. The quorum refuses the coin rather than let it be traded
+    /// on both sides.
+    pub fn balanced(&self) -> bool {
+        self.long_votes.len() >= MIN_AGREEMENTS && self.short_votes.len() >= MIN_AGREEMENTS
+    }
 }
 
-/// Combine every channel's vote for `coin`, scored on `reading`.
+/// Combine every channel's vote for `coin`.
 ///
 /// A `missing` memo or an absent key contributes nothing (neutral, not
 /// bearish).
@@ -62,16 +91,17 @@ pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
 /// Only memos about this coin count. Pooling every memo into every report
 /// would let one coin's evidence gate a different coin's trade.
 ///
-/// Each channel votes once, and the price-structure channel votes on the
-/// reading named here: `"trend"` (the direction) or `"setup"` (whether the
-/// coin is washed out or extended). The other reading is not counted as a
-/// second vote.
-pub fn evidence_report_for(
-    coin: &str,
-    memos: &[WorkerMemo],
-    reading: &str,
-) -> EvidenceReport {
-    let mut signals = Vec::new();
+/// Each channel votes once per side. The positioning channel's keys are
+/// added and the SIGN of that sum is its vote. The price-structure channel
+/// is handled apart from the others because its two readings are
+/// complementary per side, not two numbers to add: a long is supported by a
+/// rising trend OR by a washed-out setup, and a short by a falling trend OR
+/// by an overbought setup. So it votes for a side when EITHER reading
+/// supports that side, and a coin that is rising AND overbought supports a
+/// long (on the trend) and a short (on the setup) at the same time.
+pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
+    let mut long_votes: Vec<&'static str> = Vec::new();
+    let mut short_votes: Vec<&'static str> = Vec::new();
     let mut covered = false;
     let mut sensed = false;
 
@@ -90,11 +120,6 @@ pub fn evidence_report_for(
                 continue;
             }
             for key in keys {
-                // The price-structure channel reports two readings; only the
-                // one in force is counted.
-                if channel == "price-structure" && *key != reading {
-                    continue;
-                }
                 if let Some(value) = memo.numbers.get(*key) {
                     spoke = true;
                     let s = if *key == INVERTED_KEY {
@@ -110,19 +135,49 @@ pub fn evidence_report_for(
             continue;
         }
         covered = true;
-        let vote = total.signum();
-        if vote != 0 {
-            signals.push(vote);
+        match total.signum() {
+            1 => long_votes.push(channel),
+            -1 => short_votes.push(channel),
+            _ => {}
         }
     }
 
-    let score = signals.iter().sum();
-    let conflicting = signals.iter().any(|s| *s > 0) && signals.iter().any(|s| *s < 0);
+    // The price-structure channel: both readings, one vote per side.
+    let mut trend = 0i32;
+    let mut setup = 0i32;
+    let mut spoke_structure = false;
+    for memo in memos {
+        if memo.coin != coin {
+            continue;
+        }
+        for key in PRICE_STRUCTURE_KEYS {
+            if let Some(value) = memo.numbers.get(key) {
+                spoke_structure = true;
+                let s = sign(*value);
+                if key == "trend" {
+                    trend = s;
+                } else {
+                    setup = s;
+                }
+            }
+        }
+    }
+    if spoke_structure {
+        covered = true;
+        // A long is supported by a rising trend or a washed-out setup; a
+        // short by a falling trend or an overbought setup.
+        if trend > 0 || setup > 0 {
+            long_votes.push("price-structure");
+        }
+        if trend < 0 || setup < 0 {
+            short_votes.push("price-structure");
+        }
+    }
 
     EvidenceReport {
         coin: coin.to_string(),
-        score,
-        conflicting,
+        long_votes,
+        short_votes,
         covered,
         sensed,
     }
@@ -142,35 +197,35 @@ pub enum Verdict {
 
 /// What the quorum makes of the evidence for a proposed side.
 ///
-/// The channels may disagree with each other; that disagreement is already
-/// priced into the score, which falls as the channels cancel out. A hard
-/// "the channels conflict" veto would refuse a trade in BOTH directions
-/// whenever any two channels pointed opposite ways, which is a paralysis
-/// rule rather than a risk rule.
+/// The quorum COUNTS the channels that agree with the side. It does not sum
+/// their signed votes: under a sum, one opposing channel destroyed one
+/// agreeing channel, which in a broad uptrend refused exactly the trades the
+/// market was offering — a long's rising price structure cancelled its
+/// positive-funding positioning read. A disagreement is now reported as a
+/// disagreement, not subtracted from the agreement.
 ///
-/// So the score decides the direction and its magnitude decides the size:
 ///   - no evidence at all refuses the trade;
-///   - the net score opposing the side refuses the trade;
-///   - fewer than two agreeing signals refuses the trade;
-///   - otherwise the trade stands, sized by the score.
+///   - evidence that cannot pick a side refuses the trade;
+///   - fewer than two agreeing channels refuses the trade;
+///   - otherwise the trade stands, sized by the number of agreeing channels.
 pub fn verdict(report: &EvidenceReport, side: Side) -> Verdict {
     if !report.covered {
         // No evidence is not evidence against, but it is not evidence for
         // either. The coin was sensed and every channel failed, so there is
-        // nothing to size the trade on. The caller decides what an UNSENSED
-        // coin means; this branch is for a coin that WAS sensed and produced
-        // no signal.
+        // nothing to size the trade on.
         return Verdict::TooWeak;
     }
-    let direction = match side {
-        Side::Long => 1,
-        Side::Short => -1,
-    };
-    let net = report.score.signum();
-    if net != 0 && net != direction {
+    if report.balanced() {
+        // The evidence supports both sides with enough breadth on each that
+        // it cannot pick one. Trading it either way risks an accidental
+        // flip, so the coin is refused.
+        return Verdict::TooWeak;
+    }
+    if report.agreements(side) == 0 && report.oppositions(side) > 0 {
+        // Nothing supports the side and something opposes it outright.
         return Verdict::OpposesSide;
     }
-    if size_multiplier(report.score).is_zero() {
+    if report.agreements(side) < MIN_AGREEMENTS {
         return Verdict::TooWeak;
     }
     Verdict::Allow
@@ -198,22 +253,20 @@ fn sign(value: f64) -> i32 {
 }
 
 /// Scale a proposed notional by the breadth of agreement. Below two agreeing
-/// signals there is no new risk; `|score| >= 3` keeps the Queen's size.
+/// channels there is no new risk; three or more keep the Queen's size.
 ///
-/// The score is a signed sum of directional signals, so a bearish quorum reads
-/// as a negative score. The breadth of agreement is its magnitude, not its
-/// sign: sizing on the raw score would size a unanimous short at zero while a
-/// unanimous long kept full size, which is a structural ban on every short.
-pub fn size_multiplier(score: i32) -> Decimal {
-    match score.abs() {
-        n if n >= 3 => Decimal::ONE,
+/// The count is the number of channels supporting the side, so a long and a
+/// short of the same breadth earn the same size.
+pub fn size_multiplier(agreements: usize) -> Decimal {
+    match agreements {
+        0 | 1 => Decimal::ZERO,
         2 => Decimal::new(5, 1),
-        _ => Decimal::ZERO,
+        _ => Decimal::ONE,
     }
 }
 
 /// The clamped notional: scaled, then rounded down to cents so a clamp never
 /// over-allocates.
-pub fn clamped_size(size: Decimal, score: i32) -> Decimal {
-    (size * size_multiplier(score)).round_dp_with_strategy(2, RoundingStrategy::ToZero)
+pub fn clamped_size(size: Decimal, agreements: usize) -> Decimal {
+    (size * size_multiplier(agreements)).round_dp_with_strategy(2, RoundingStrategy::ToZero)
 }

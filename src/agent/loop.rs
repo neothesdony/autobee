@@ -661,7 +661,7 @@ impl QueenLoop {
                             Some(p) if p >= REVERSION_THRESHOLD => "setup",
                             _ => "trend",
                         };
-                        let report = sizing::evidence_report_for(&coin, &memos, reading);
+                        let report = sizing::evidence_report(&coin, &memos);
                         if !report.sensed {
                             // The code refused this trade, so it is a code
                             // veto: the dashboard's veto card reads this
@@ -711,7 +711,10 @@ impl QueenLoop {
                             }
                         }
                         if let Some(size) = intent.size_usd {
-                            intent.size_usd = Some(sizing::clamped_size(size, report.score));
+                            intent.size_usd = Some(sizing::clamped_size(
+                                size,
+                                report.agreements(intent.side.unwrap_or(Side::Long)),
+                            ));
                         }
                     }
                 }
