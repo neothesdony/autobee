@@ -45,27 +45,6 @@ pub struct Perception {
     pub flags: Vec<String>,
 }
 
-/// The question the judge is asked about a trade's reading.
-///
-/// One narrow question, not a taxonomy: the model is good at this and bad
-/// at a seven-way classification over prose written by another model. The
-/// answer is a calibrated probability, which the code thresholds.
-pub const REVERSION_QUESTION: &str = "Does this trade win if price REVERTS toward a level it has moved away from (stretched, oversold, overbought, washing out), rather than continuing in its current direction?";
-
-/// How likely it is that `thesis` describes a reversion trade.
-///
-/// `None` means NO JUDGMENT: the judge failed, or there was no thesis to
-/// read. The caller must then use the safe default rather than guess.
-pub async fn reversion_probability(judge: &dyn Judge, thesis: &str) -> Option<f64> {
-    if thesis.trim().is_empty() {
-        return None;
-    }
-    match judge.noul(thesis, REVERSION_QUESTION).await {
-        Ok(outcome) => Some(outcome.p),
-        Err(_) => None,
-    }
-}
-
 /// What the judge made of one coin's headlines.
 #[derive(Debug, Clone, Default)]
 pub struct NewsJudgement {
