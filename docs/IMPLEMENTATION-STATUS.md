@@ -376,10 +376,125 @@ in place: `last_thought` is still written on every cycle, `recent_decisions`
 still feeds the archive, and both are part of the published snapshot shape.
 Nothing reads them on the board any more.
 
+## The quorum agreement count (2026-10-21)
+
+**The rule that changed:** the quorum counted the SUM of the channels' signed
+votes, and it now counts the channels that AGREE with the side. Under the sum
+one opposing channel destroyed one agreeing channel: two channels for the side
+plus one against it netted zero and the trade was refused as too weak. The
+count reports a disagreement as a disagreement instead of subtracting it from
+the agreement. The size multiplier now keys off the agreeing-channel count
+(two agree → half size, three → the Queen's full size) instead of the score's
+magnitude.
+
+**Why it mattered here:** the market was in a broad uptrend (25 of 28 coins
+above their 1h EMA20, BTC +2.8%) with mostly positive funding, so
+`price-structure` read `trend = +1` while `positioning` read `-1`. The two
+cancelled. **46% of coin-cycles had a long's price-structure vote cancelled by
+the positioning vote** — the quorum refused precisely the trade the market was
+offering. The same arithmetic structurally banned every short: the old score
+reached -2 on **1 of 192 coin-cycles (0.5%)**, so a short was almost never
+tradeable at all.
+
+**The reading that was removed:** the reversion Noul. The gate used to ask the
+judge which of the price structure's two readings applied and threshold the
+answer. It is gone, and with it `perception::REVERSION_QUESTION` and
+`perception::reversion_probability`. The reason was measured, not assumed: over
+the 14 real price-structure memos, three narrow questions in one request
+agreed with the worker's own `trend` and `setup` numbers on **14 of 19** cases,
+and all 5 disagreements were coins the worker had never analysed. A per-side
+Noul pair was worse: for the same BAT thesis the judge answered
+`P(long) = 0.92` alongside `P(short) = 0.69`, and for WLD `P(long) = 0.99`
+alongside `P(short) = 1.0`. Both readings above 0.5 means the channel supports
+both sides, which collapses the quorum. The worker's two numbers carry the same
+information without a round trip, a failure mode, or a token cost.
+
+**The two readings are now complementary, not competing.** A long is supported
+by a rising trend OR by a washed-out setup; a short by a falling trend OR by an
+overbought setup. The price-structure channel votes for a side when EITHER
+reading supports that side, and it can support both sides at once. So a coin
+that is rising AND washed out no longer loses the `setup` support that
+justified the trade, and the judge no longer chooses the scoring key — a
+judgement that picked the key was picking the rule.
+
+**Measured on the fixed population of decisions 1..108 (175 coin-cycles, 350
+coin-cycle-sides):** long 29.1% → 33.1%, short 25.7% → 29.1%. The gap between
+the two sides narrowed from 21 points to 4. **No coin-cycle the old rule
+allowed is lost** (`old-only` is 0 in the replay). On the 18 real open
+proposals in that population both rules allow the same 8 — the change is in the
+rule, not the proposal rate on this sample. On the full live history through
+decision 117 (192 coin-cycles): long 28.1% → 31.8%, short 25.5% → 28.6%.
+
+**The balanced-coin refusal and the opposing-open guard.** A coin whose
+evidence supports a long AND a short with two channels each way cannot pick a
+side, and the quorum refuses it. This is a hazard the new rule makes
+reachable: a same-size opposing open on a held coin FLIPS the position and
+clears its stop and take-profit (`src/ledger.rs:110-131`), so the position
+would close without the Queen asking and without any protection. A second
+guard now refuses it at the venue level: `physical_validate` returns
+`RejectReason::OpposingSide` for an `Open` or `Add` on a coin already held on
+the other side. To turn a long into a short the Queen must close and then
+open, in two actions. The Queen's prompt now says so too.
+
+**The live result.** The engine was rebuilt and restarted on the new build at
+18:26 UTC. The first post-restart cycle (decision 117) was a QUEEN-level
+hold — the Queen found no two-channel agreement in her 20-name sweep and
+proposed nothing, so the code gate was never consulted. The code vetoes in the
+journal now read `"fewer than two channels agree"` and `"the channels oppose
+the side"`; the old texts (`"no channel agreement"`, `"evidence opposes the
+side"`) are gone from the binary.
+
+**The live coin-cycles the new rule newly allows.** Replaying the recorded
+memos over the full live history (192 coin-cycles) finds **13 coin-cycles the
+new rule allows and the old rule refused**, and none the other way. Two real
+ones, run through the actual `sizing` code:
+
+- **ZECUSDT, decision 11 (a long).** `trend = +1`, funding `+1` (inverting to
+  `-1`, favouring shorts) with `oi_delta_sign = 0`, and `news_sentiment = +1`.
+  The old sum was `+1 - 1 + 1 = +1` — one net signal, refused as too weak. The
+  count is **two channels for the long** (price structure and flow) against
+  one (positioning), so the long is now `Allow`. This is the case the plan was
+  written for: the long's price-structure vote was cancelled by the
+  positioning vote.
+- **ETHUSDT, decision 5 (a short).** `trend = -1`, funding `+1` (inverting to
+  `-1`, favouring shorts), `oi_delta_sign = 0`, `news_sentiment = +1`. The old
+  sum was `-1 - 1 + 1 = -1` on the trend reading and `0` on the setup reading —
+  **a short refused on both readings**. The count is **two channels for the
+  short** (price structure and positioning), so the short is now `Allow`. The
+  long side has one agreement and one opposition, so it stays `TooWeak`.
+
+**The first new-build worker coin, JCTUSDT, shows why the gain is measured in
+coin-cycles and not in fills.** Its evidence is `trend = -1`, `setup = 0`,
+funding `+1` (which inverts to `-1` for longs) with open interest rising, and
+`news_sentiment = 0`. The positioning channel's two keys cancel to zero, so it
+casts no vote, and the silent flow channel casts none either. The price
+structure alone votes short: **one agreement, so the short is still `TooWeak`
+and the long is `OpposesSide`** — under the new rule exactly as under the old.
+This is the honest shape of the change. The rule is now symmetric and no
+longer subtracts an opposing channel, but a coin needs two channels that
+actually agree before the quorum allows it, and the channel that would have
+completed JCTUSDT's short (a bearish news or a clean positioning read) said
+nothing.
+
+**Cycles to observe:** the Queen reviews hourly (`review_secs = 3600`) and
+proposes an open in roughly 6% of cycles, so a fill is not expected quickly.
+The live check is that the code vetoes say the new thing and that a trade
+appears when two channels genuinely agree — not that the engine suddenly
+becomes busy. The measured gain is 13 more coin-cycles out of 175, and 8 of 18
+real proposals allowed both before and after.
+
 ## Test evidence
 
-`cargo test` → 296/296, 0 failed (2 ignored: the live-RSS and live-provider checks).
+`cargo test` → 303/303, 0 failed (0 ignored on this run).
 `cargo clippy --all-targets -- -D warnings` clean.
 `cd dashboard && pnpm build` → `tsc --noEmit` + vite clean.
 `docker compose build` → engine, web, backup. Full stack verified on
 `WEB_HTTP_PORT=18080` (dashboard 200, `/health` ok, `/snapshot`, SSE).
+
+The quorum change adds 7 tests to `tests/sizing.rs` (33 in the file) and 3 to
+`tests/loop.rs` (29 in the file), and 2 to `tests/validate_physical.rs` (19 in
+the file). Five `tests/loop.rs` tests that asserted the OLD reading rule were
+removed: the reversion threshold, the judge's fallback reading, the
+no-thesis fallback, the "trend long on the same evidence" case, and the
+"refusal names the reading" case. None of them tested behaviour that survives
+— they tested the arbitration that the change removes.
