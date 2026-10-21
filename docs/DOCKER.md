@@ -222,6 +222,35 @@ want a quiet host.
 - Caddy only proxies `GET /health`, `/snapshot`, `/events` to the engine; the
   dashboard is static.
 
+## TrueNAS SCALE
+
+`docker-compose-truenas.yml` runs the same three containers on a NAS, where
+the host already owns 80/443 for the TrueNAS web UI.
+
+```sh
+docker compose -f docker-compose-truenas.yml up -d --build
+```
+
+Open `http://<nas-ip>:8080/`. The dashboard is published on 8080/8443 rather
+than 80/443, and those ports come from `TN_WEB_HTTP_PORT` /
+`TN_WEB_HTTPS_PORT` — their own names, because the repo's `.env` sets
+`WEB_HTTPS_PORT=443` for a normal host and that port is already taken on a
+NAS. Reading the repo's `.env` there would fail the stack with "port is
+already allocated".
+
+Two more variables move the paths off the repo directory, which is what the
+TrueNAS UI's "Install via YAML" needs: it copies the compose file into a
+rendered directory, so relative paths resolve against that directory instead
+of the repo.
+
+| Variable | Default | What it is |
+|---|---|---|
+| `AUTOBEES_BUILD_CONTEXT` | `.` | the repo directory, used as the build context |
+| `AUTOBEES_DATA_HOST` | `./data` | the host dataset the engine writes to |
+
+The TrueNAS UI also runs `docker compose pull` on "Pull Images", which fails
+for locally built images — hence `pull_policy: never` on all three services.
+
 ## Verified
 
 ```sh
