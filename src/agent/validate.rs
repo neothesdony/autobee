@@ -119,6 +119,9 @@ pub enum RejectReason {
     BelowMinNotional,
     InsufficientMargin,
     ReduceOnlyExceedsPosition,
+    /// The coin is already held on the other side. Opening it the other way
+    /// would flip the position and clear its protection.
+    OpposingSide,
     BadIntent,
 }
 
@@ -131,6 +134,7 @@ impl RejectReason {
             Self::BelowMinNotional => "below_min_notional",
             Self::InsufficientMargin => "insufficient_margin",
             Self::ReduceOnlyExceedsPosition => "reduce_only_exceeds_position",
+            Self::OpposingSide => "opposing_side",
             Self::BadIntent => "bad_intent",
         }
     }
@@ -162,6 +166,23 @@ pub fn physical_validate(
     }
 
     if matches!(intent.action, Action::Open | Action::Add) {
+        // A coin already held on the other side cannot be opened the other
+        // way. A same-size opposing open FLIPS the position and clears its
+        // stop and take-profit: the position closes without the Queen
+        // asking and without any protection. To turn a long into a short the
+        // Queen must close and then open, in two actions.
+        //
+        // The venue is the only place that knows which way the book is held.
+        // `position_side` is None for a coin that is not held, so the guard
+        // fires only for a coin that is genuinely held on the other side.
+        if venue.position_qty(&coin) > Decimal::ZERO {
+            if let Some(side) = venue.position_side(&coin) {
+                if intent.side.is_some_and(|wanted| wanted != side) {
+                    return Err(RejectReason::OpposingSide);
+                }
+            }
+        }
+
         let notional = intent.size_usd.ok_or(RejectReason::BadIntent)?;
         if notional <= Decimal::ZERO {
             return Err(RejectReason::BadIntent);
