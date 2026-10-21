@@ -15,7 +15,7 @@ use crate::agent::sizing;
 use crate::agent::guard::Guard;
 use crate::agent::memory::{Memory, Playbook, Thesis};
 use crate::agent::metrics;
-use crate::agent::perception::{Judge, perceive, reversion_probability};
+use crate::agent::perception::{Judge, perceive};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
@@ -647,20 +647,16 @@ impl QueenLoop {
                     // Queen's own number stands.
                     if self.workers.is_some() {
                         // The price-structure channel reports two readings:
-                        // the direction and the setup. Which one applies
-                        // depends on the trade: a reversion trade wins on the
-                        // setup, a continuation trade on the direction. The
-                        // judge answers that one question and the code
-                        // thresholds it; a failed judgment keeps the
-                        // direction reading, the safe default.
-                        let reversion = match &self.judge {
-                            Some(judge) => reversion_probability(judge.as_ref(), &intent.thesis).await,
-                            None => None,
-                        };
-                        let reading = match reversion {
-                            Some(p) if p >= REVERSION_THRESHOLD => "setup",
-                            _ => "trend",
-                        };
+                        // the direction and the setup. They are complementary
+                        // per side, not competing readings: a long is
+                        // supported by a rising trend OR by a washed-out
+                        // setup, a short by a falling trend OR by an
+                        // overbought setup. So the channel votes for a side
+                        // when either reading supports it, and the quorum
+                        // counts the channels that agree with the side. No
+                        // judge call is needed here, and none is made: a
+                        // judgement that chose the scoring key was choosing
+                        // the rule, and it was measured unreliable.
                         let report = sizing::evidence_report(&coin, &memos);
                         if !report.sensed {
                             // The code refused this trade, so it is a code
@@ -692,9 +688,7 @@ impl QueenLoop {
                             sizing::Verdict::OpposesSide => {
                                 self.record_code_veto(
                                     &coin,
-                                    &format!(
-                                        "evidence veto: evidence opposes the side ({reading} reading)"
-                                    ),
+                                    "evidence veto: the channels oppose the side",
                                     decision_id,
                                 );
                                 continue;
@@ -702,9 +696,7 @@ impl QueenLoop {
                             sizing::Verdict::TooWeak => {
                                 self.record_code_veto(
                                     &coin,
-                                    &format!(
-                                        "evidence veto: no channel agreement ({reading} reading)"
-                                    ),
+                                    "evidence veto: fewer than two channels agree",
                                     decision_id,
                                 );
                                 continue;
@@ -1750,11 +1742,6 @@ fn to_order(intent: &QueenIntent, ledger: &Ledger, marks: &HashMap<String, Decim
         reduce_only: reduction,
     }
 }
-
-/// The probability at or above which the judge sees a clear majority for
-/// reversion, and the trade is scored on the price structure's SETUP
-/// reading. Below it, the trade is scored on the direction reading.
-const REVERSION_THRESHOLD: f64 = 0.5;
 
 #[cfg(test)]
 mod tests {
