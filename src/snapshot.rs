@@ -23,6 +23,9 @@ pub struct Snapshot {
     pub dry_run: bool,
     pub provider: String,
     pub model: String,
+    /// The reasoning level the deep model is asked for, as configured.
+    /// Empty means the provider applies the model's own default.
+    pub reasoning_effort: String,
     pub perception_provider: String,
     pub started_at: i64,
     pub uptime_secs: u64,

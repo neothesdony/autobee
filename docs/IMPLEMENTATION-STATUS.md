@@ -26,6 +26,7 @@ against the code. Updated after the gap-fix pass.
 - **`leverageBracket` is signed.** Paper uses the venue default (20x); live fetches it with the Queen's keys in the executor.
 - **`AGENT_PROVIDER`** selects `laya` (default), `jev`/`typesafe`, `other`, or `none` for perception; `AGENT_DEEP_PROVIDER` selects the OpenAI-compatible brain.
 - **Deep tool loop** sends the system prompt, a wake user turn, and the OpenAI tool schemas on every request; provider errors include the response body. The deep timeout defaults to 45s because a cycle makes several reasoning calls.
+- **Reasoning level** is set with `REASONING_EFFORT` (`none`, `low`, `medium`, `high`; unset = the provider's own default). It rides on the request as the OpenAI-compatible `reasoning_effort` field, not in the model name, so a level change never changes which model answers. A level the model does not support resolves to that model's default rather than failing; a misspelt level refuses to boot.
 - **Orders are not a model tool.** The Queen returns validated `actions`; giving the model a direct `order` tool would bypass `check_decision` + `physical_validate`.
 - **Paper account survives restarts.** Every successful fill snapshots the ledger to SQLite (`meta` key `ledger:paper`); boot restores cash, margin, positions, and stops when `AUTOBEES_START_CASH` matches. Live mode is not locally restored until venue reconciliation exists.
 - **Evolution**: the cadence marks a proposal due and the `playbook_write` tool stores a candidate; the promotion gate is code-owned and tested, but a full automatic propose→shadow→promote cycle still needs a model-authored body.
@@ -345,11 +346,11 @@ existing database keeps its old shape. Three idempotent migrations run on
 open: the `confidence` column is added, the old `hold`-kinded evidence vetoes
 are reclassified to `code_veto`, and a thesis that predates the column
 recovers its stated confidence from the decision that opened it. The live
-database now reads BCHUSDT 0.58 and DASHUSDT 0.6.
+database now reads BCHUSDT 0.58 and DASHUSDT 0.60.
 
 ## Test evidence
 
-`cargo test` → 271/271 (+1 ignored live-RSS test, run with `--ignored`).
+`cargo test` → 296/296, 0 failed (2 ignored: the live-RSS and live-provider checks).
 `cargo clippy --all-targets -- -D warnings` clean.
 `cd dashboard && pnpm build` → `tsc --noEmit` + vite clean.
 `docker compose build` → engine, web, backup. Full stack verified on

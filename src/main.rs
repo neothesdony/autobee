@@ -126,6 +126,11 @@ async fn main() -> anyhow::Result<()> {
         snap.dry_run = cfg.dry_run;
         snap.provider.clone_from(&cfg.agent_deep_provider);
         snap.model.clone_from(&cfg.agent_deep_model);
+        snap.reasoning_effort = cfg
+            .reasoning_effort
+            .wire_value()
+            .unwrap_or_default()
+            .to_string();
         snap.perception_provider.clone_from(&cfg.agent_provider);
         snap.review_min = cfg.agent_review_min;
         snap.watchlist = watchlist;
@@ -146,6 +151,7 @@ async fn main() -> anyhow::Result<()> {
                 "agent_provider": cfg.agent_provider,
                 "deep_provider": cfg.agent_deep_provider,
                 "deep_model": cfg.agent_deep_model,
+                "reasoning_effort": cfg.reasoning_effort.wire_value(),
                 "max_positions": cfg.agent_max_positions,
                 "max_steps": cfg.agent_max_steps,
                 "start_cash": start_cash.to_string(),

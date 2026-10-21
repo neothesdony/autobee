@@ -92,6 +92,28 @@ Set `AGENT_DEEP_API_KEY` for hosted providers. `AGENT_DEEP_TIMEOUT_MS` defaults
 to 45000 because the tool loop makes several reasoning calls per cycle. The daily cap (`AGENT_DAILY_USD_CAP`) trips only when
 `AGENT_USD_PER_MTOK_IN` / `AGENT_USD_PER_MTOK_OUT` are set; `0` means price unknown and leaves it inert.
 
+**Reasoning** (`REASONING_EFFORT`) is how much internal reasoning a deep call
+may buy. It is the OpenAI-compatible `reasoning_effort` request field, so the
+same spelling means the same thing on every provider:
+
+| Value | Meaning |
+|---|---|
+| unset | the provider applies the model's own default |
+| `none` | the cheapest thinking level, or no thinking at all |
+| `low` | shallow reasoning |
+| `medium` | the middle |
+| `high` | the deepest reasoning the model offers |
+
+A level the model does not support resolves to that model's default rather
+than failing, so check what your model takes with
+`POST /api/show` (Ollama) and pick from its `thinking.values`. A higher level
+buys more tokens per call, which the daily cap then charges for.
+
+```sh
+# how much thinking the Queen gets per cycle
+REASONING_EFFORT=medium
+```
+
 ## Live switch
 
 Live requires all four acks and real keys. There is no notional or leverage

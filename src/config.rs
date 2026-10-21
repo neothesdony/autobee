@@ -22,6 +22,58 @@ pub enum ConfigError {
 /// fallback in `spawn_worker` cannot drift from the configured value.
 pub const WORKER_DEADLINE_MS: u64 = 60_000;
 
+/// How much internal reasoning a deep-model call may buy.
+///
+/// This is the OpenAI-compatible `reasoning_effort` request parameter, so the
+/// same spelling travels to every provider the engine talks to. `Provider`
+/// leaves the field out of the request entirely: the model then applies
+/// whatever default it shipped with, which is what an unconfigured engine
+/// does today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReasoningEffort {
+    /// Omit the parameter: the provider applies the model's own default.
+    #[default]
+    Provider,
+    /// The cheapest thinking level, or no thinking at all on the providers
+    /// whose models can switch it off.
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+impl ReasoningEffort {
+    /// The wire value, or `None` when the parameter must be omitted so the
+    /// provider applies its own default.
+    pub const fn wire_value(self) -> Option<&'static str> {
+        match self {
+            Self::Provider => None,
+            Self::None => Some("none"),
+            Self::Low => Some("low"),
+            Self::Medium => Some("medium"),
+            Self::High => Some("high"),
+        }
+    }
+}
+
+/// The levels `REASONING_EFFORT` accepts.
+///
+/// The names are the OpenAI-compatible parameter values, so a level means the
+/// same thing to Ollama, OpenRouter and any other provider behind the same
+/// `/chat/completions` shape. The comparison is case-insensitive.
+fn parse_reasoning_effort(raw: &str) -> Result<ReasoningEffort, ConfigError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "none" => Ok(ReasoningEffort::None),
+        "low" => Ok(ReasoningEffort::Low),
+        "medium" => Ok(ReasoningEffort::Medium),
+        "high" => Ok(ReasoningEffort::High),
+        other => Err(ConfigError::Invalid {
+            key: "REASONING_EFFORT",
+            value: format!("{other} (expected one of: none, low, medium, high)"),
+        }),
+    }
+}
+
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Config {
@@ -31,6 +83,8 @@ pub struct Config {
     pub agent_provider: String,
     pub agent_deep_provider: String,
     pub agent_deep_model: String,
+    /// How much reasoning the deep model may spend on a call.
+    pub reasoning_effort: ReasoningEffort,
     pub agent_daily_usd_cap: Decimal,
     pub agent_max_steps: u32,
     pub agent_max_positions: usize,
@@ -164,6 +218,10 @@ impl Config {
             agent_provider: get_or("AGENT_PROVIDER", "laya"),
             agent_deep_provider: deep_provider,
             agent_deep_model: get_or("AGENT_DEEP_MODEL", "deepseek-v4.1-flash"),
+            reasoning_effort: match get("REASONING_EFFORT") {
+                Some(raw) => parse_reasoning_effort(&raw)?,
+                None => ReasoningEffort::default(),
+            },
             agent_daily_usd_cap: parse_or("AGENT_DAILY_USD_CAP", Decimal::from(2))?,
             agent_max_steps: parse_or("AGENT_MAX_STEPS", 10)?,
             agent_max_positions: parse_or("AGENT_MAX_POSITIONS", 10)?,
@@ -265,7 +323,7 @@ fn deep_preset(provider: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::capped_watchlist;
+    use super::{ReasoningEffort, capped_watchlist, parse_reasoning_effort};
 
     fn list(items: &[&str]) -> Vec<String> {
         items.iter().map(ToString::to_string).collect()
@@ -296,5 +354,59 @@ mod tests {
             ),
             list(&["BTCUSDT", "ETHUSDT", "QUSDT"])
         );
+    }
+
+    #[test]
+    fn the_effort_levels_parse_to_their_wire_values() {
+        assert_eq!(
+            parse_reasoning_effort("none")
+                .expect("none parses")
+                .wire_value(),
+            Some("none")
+        );
+        assert_eq!(
+            parse_reasoning_effort("low")
+                .expect("low parses")
+                .wire_value(),
+            Some("low")
+        );
+        assert_eq!(
+            parse_reasoning_effort("medium")
+                .expect("medium parses")
+                .wire_value(),
+            Some("medium")
+        );
+        assert_eq!(
+            parse_reasoning_effort("high")
+                .expect("high parses")
+                .wire_value(),
+            Some("high")
+        );
+    }
+
+    #[test]
+    fn the_effort_level_ignores_case_and_surrounding_space() {
+        assert_eq!(
+            parse_reasoning_effort("  HIGH  ").expect("high parses"),
+            ReasoningEffort::High
+        );
+    }
+
+    #[test]
+    fn the_provider_default_omits_the_field() {
+        // The default must leave the parameter out of the request so the
+        // provider applies the model's own default.
+        assert_eq!(ReasoningEffort::default().wire_value(), None);
+        assert_eq!(ReasoningEffort::Provider.wire_value(), None);
+    }
+
+    #[test]
+    fn an_unknown_effort_level_is_refused_with_the_allowed_ones() {
+        let err = parse_reasoning_effort("ultra").expect_err("ultra is not a level");
+        let message = err.to_string();
+        assert!(message.contains("REASONING_EFFORT"), "{message}");
+        for level in ["none", "low", "medium", "high"] {
+            assert!(message.contains(level), "{message} must name {level}");
+        }
     }
 }

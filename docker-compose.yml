@@ -57,6 +57,9 @@ services:
       AGENT_PROVIDER_TIMEOUT_MS: ${AGENT_PROVIDER_TIMEOUT_MS:-2000}
       AGENT_DEEP_PROVIDER: ${AGENT_DEEP_PROVIDER:-ollama}
       AGENT_DEEP_MODEL: ${AGENT_DEEP_MODEL:-deepseek-v4.1-flash}
+      # How much reasoning the deep model may buy per call. Blank = the
+      # provider applies the model's own default.
+      REASONING_EFFORT: ${REASONING_EFFORT:-}
       AGENT_DEEP_API_BASE: ${AGENT_DEEP_API_BASE:-http://host.docker.internal:11434/v1}
       AGENT_DEEP_API_KEY: ${AGENT_DEEP_API_KEY:-}
       AGENT_DEEP_TIMEOUT_MS: ${AGENT_DEEP_TIMEOUT_MS:-45000}

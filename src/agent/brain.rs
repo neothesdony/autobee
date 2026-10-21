@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::agent::tools::{ToolCtx, ToolName, call_named};
 use crate::agent::types::QueenDecision;
 use crate::archive::Archive;
+use crate::config::ReasoningEffort;
 
 #[derive(Debug, Clone)]
 pub struct Budget {
@@ -64,6 +65,7 @@ pub struct HttpChat {
     api_key: Option<String>,
     timeout: std::time::Duration,
     trace: Option<Arc<Archive>>,
+    reasoning_effort: ReasoningEffort,
 }
 
 impl HttpChat {
@@ -74,12 +76,23 @@ impl HttpChat {
             api_key,
             timeout: std::time::Duration::from_millis(timeout_ms.max(100)),
             trace: None,
+            reasoning_effort: ReasoningEffort::default(),
         }
     }
 
     #[must_use]
     pub fn with_trace(mut self, archive: Arc<Archive>) -> Self {
         self.trace = Some(archive);
+        self
+    }
+
+    /// Set how much reasoning the model may spend on each call.
+    ///
+    /// This rides on the request rather than the model name, so switching
+    /// levels never changes which model answers.
+    #[must_use]
+    pub fn with_reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
+        self.reasoning_effort = effort;
         self
     }
 }
@@ -97,6 +110,12 @@ impl ChatTransport for HttpChat {
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.to_vec());
             body["tool_choice"] = Value::String("auto".into());
+        }
+        // The reasoning knob is a request field, not a model name. Leaving it
+        // out lets the provider apply the model's own default, which is the
+        // behaviour of an engine that never set the knob.
+        if let Some(effort) = self.reasoning_effort.wire_value() {
+            body["reasoning_effort"] = Value::String(effort.into());
         }
 
         let mut request = self
@@ -150,23 +169,32 @@ impl ChatTransport for HttpChat {
             .unwrap_or_default();
 
         if let Some(archive) = &self.trace {
+            // The trace records what the request carried. A level that was
+            // left out is not a missing value: it means the provider applied
+            // the model's own default, and the trace must say so rather than
+            // leave a null that reads as "unset".
+            let mut trace = serde_json::json!({
+                "model": model,
+                "messages": wire,
+                "response": {
+                    "content": content,
+                    "tool_calls": tool_calls.iter().map(|call| serde_json::json!({
+                        "id": call.id,
+                        "name": call.name,
+                        "arguments": call.arguments,
+                    })).collect::<Vec<_>>(),
+                }
+            });
+            trace["reasoning_effort"] = match self.reasoning_effort.wire_value() {
+                Some(value) => Value::String(value.into()),
+                None => Value::String("provider default".into()),
+            };
             archive.write_json(
                 &format!(
                     "traces/{}.json",
                     chrono::Utc::now().format("%Y%m%d-%H%M%S-%6f")
                 ),
-                &serde_json::json!({
-                    "model": model,
-                    "messages": wire,
-                    "response": {
-                        "content": content,
-                        "tool_calls": tool_calls.iter().map(|call| serde_json::json!({
-                            "id": call.id,
-                            "name": call.name,
-                            "arguments": call.arguments,
-                        })).collect::<Vec<_>>(),
-                    }
-                }),
+                &trace,
             );
         }
 

@@ -44,6 +44,7 @@ function QueenCard({ snapshot }: { snapshot: Snapshot | null }) {
         </Chip>
         <Chip tone="violet">{s?.provider || "no brain"}</Chip>
         <Chip>{s?.model || "—"}</Chip>
+        {s?.reasoning_effort ? <Chip>think {s.reasoning_effort}</Chip> : null}
         <Chip>playbook v{s?.playbook_version ?? 0}</Chip>
       </div>
     </Card>

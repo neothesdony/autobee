@@ -75,6 +75,7 @@ export interface Snapshot {
   dry_run: boolean;
   provider: string;
   model: string;
+  reasoning_effort: string;
   perception_provider: string;
   started_at: number;
   uptime_secs: number;

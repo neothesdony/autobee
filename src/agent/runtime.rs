@@ -244,7 +244,8 @@ pub fn init(
         cfg.deep_api_base.clone(),
         cfg.deep_api_key.clone(),
         cfg.deep_timeout_ms,
-    );
+    )
+    .with_reasoning_effort(cfg.reasoning_effort);
     if cfg.agent_trace {
         if let Some(archive) = &archive {
             chat = chat.with_trace(archive.clone());

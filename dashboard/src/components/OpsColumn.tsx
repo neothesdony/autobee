@@ -59,7 +59,8 @@ function SpendCard({ snapshot }: { snapshot: Snapshot | null }) {
           ["cap", cap > 0 ? usd(cap, 0) : "none"],
           ["tokens", compact(tokens)],
           ["provider", s?.provider || "—"],
-          ["model", s?.model || "—"]
+          ["model", s?.model || "—"],
+          ["reasoning", s?.reasoning_effort || "provider default"]
         ]}
       />
     </Card>
