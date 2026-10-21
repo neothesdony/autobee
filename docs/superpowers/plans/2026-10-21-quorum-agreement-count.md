@@ -66,6 +66,7 @@ The judge is asked: *"Does this trade win if price REVERTS toward a level it has
 
 - **Never commit a secret.** `.env` is gitignored; no key or secret value may appear in any file, log, or commit message.
 - **The Queen owns judgment; code owns mechanics.** The quorum is a code-owned risk layer. This plan changes its arithmetic, not its existence.
+- **The design in Task 1 is pre-verified.** The prescribed `sizing.rs` API, its per-side vote semantics, and every test fixture in this plan were compiled and run as a standalone prototype before the plan was written. All of them pass, and the prototype is clippy-clean under the repo's lint set. **Three fixture errors were found and fixed this way** — the sign convention on `news_sentiment` (it is signed directly, so −1 is bearish and supports a SHORT), the vote ordering (`long_votes` comes out as positioning, flow, then price-structure, because price-structure is handled apart), and the `balanced` case (it needs positioning long AND flow short, not two longs). If a fixture here does not behave as written, the implementation is wrong, not the fixture.
 - **`src/agent/sizing.rs` is the only place quorum arithmetic lives.** `src/agent/loop.rs` reads a verdict; it does not recompute a count.
 - **The worker supplies numbers; the code does the arithmetic.** Do not ask the LLM to invert a sign, to choose which of two readings to report, or to count its own channels.
 - **Never let a judge's label choose a rule, a size, or a side directly.** The reversion Noul is removed rather than reworded, because the reworded judge was choosing the scoring key — the anti-pattern this constraint names.
@@ -177,7 +178,9 @@ fn the_price_structure_channel_votes_once_per_side() {
     // channel's two keys cancel and it casts no vote. price-structure
     // supports a long (rising trend) and a short (overbought setup);
     // flow supports a long.
-    assert_eq!(report.long_votes, vec!["price-structure", "flow"]);
+    // The channels are collected in CHANNEL_KEYS order (positioning, flow)
+    // and price-structure is appended last, because it is handled apart.
+    assert_eq!(report.long_votes, vec!["flow", "price-structure"]);
     assert_eq!(report.short_votes, vec!["price-structure"]);
     assert_eq!(report.agreements(Side::Long), 2);
     assert_eq!(report.agreements(Side::Short), 1);
@@ -191,17 +194,22 @@ Replace `a_conflicted_quorum_netting_one_signal_is_refused_both_ways` (line 253)
 ```rust
 /// Two channels for the side and one against it is two-channel agreement.
 /// The opposing channel does not destroy an agreeing one.
+///
+/// The sign convention matters here: `news_sentiment` is signed directly, so
+/// -1 is BEARISH and supports a SHORT. A flow channel of -1 is therefore the
+/// one that opposes this long.
 #[test]
 fn an_opposing_channel_does_not_destroy_an_agreeing_one() {
     let bullish = [
         memo("price-structure", &[("trend", 1.0)]),
-        memo("positioning", &[("oi_delta_sign", -1.0)]),
-        memo("flow", &[("news_sentiment", 1.0)]),
+        // funding -1 (raw) inverts to +1, which favours longs.
+        memo("positioning", &[("funding_sign", -1.0), ("oi_delta_sign", 0.0)]),
+        memo("flow", &[("news_sentiment", -1.0)]),
     ];
     let bearish = [
         memo("price-structure", &[("trend", -1.0)]),
-        memo("positioning", &[("oi_delta_sign", 1.0)]),
-        memo("flow", &[("news_sentiment", -1.0)]),
+        memo("positioning", &[("funding_sign", 1.0), ("oi_delta_sign", 0.0)]),
+        memo("flow", &[("news_sentiment", 1.0)]),
     ];
     let up = evidence_report("BTCUSDT", &bullish);
     let down = evidence_report("BTCUSDT", &bearish);
@@ -209,7 +217,9 @@ fn an_opposing_channel_does_not_destroy_an_agreeing_one() {
     assert_eq!(up.agreements(Side::Long), 2);
     assert_eq!(up.oppositions(Side::Long), 1);
     assert_eq!(verdict(&up, Side::Long), Verdict::Allow);
-    assert_eq!(verdict(&up, Side::Short), Verdict::OpposesSide);
+    // The short side has one agreement and two oppositions: not a quorum,
+    // and not "nothing agrees" either, so it is too weak.
+    assert_eq!(verdict(&up, Side::Short), Verdict::TooWeak);
 
     // The mirror symmetry the plan demands.
     assert_eq!(verdict(&up, Side::Long), verdict(&down, Side::Short));
@@ -226,15 +236,14 @@ Replace `a_conflicted_quorum_that_nets_toward_the_side_is_allowed` (line 295) wi
 fn a_quorum_with_two_agreeing_and_one_opposing_is_allowed() {
     let memos = [
         memo("price-structure", &[("trend", 1.0)]),
-        memo("positioning", &[("funding_sign", 1.0), ("oi_delta_sign", 1.0)]),
-        memo("flow", &[("news_sentiment", 1.0)]),
+        memo("positioning", &[("funding_sign", -1.0), ("oi_delta_sign", 0.0)]),
+        memo("flow", &[("news_sentiment", -1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
 
     assert_eq!(report.agreements(Side::Long), 2);
     assert_eq!(report.oppositions(Side::Long), 1);
     assert_eq!(verdict(&report, Side::Long), Verdict::Allow);
-    assert_eq!(verdict(&report, Side::Short), Verdict::OpposesSide);
 }
 ```
 
@@ -319,15 +328,18 @@ fn a_coin_that_supports_both_sides_is_balanced() {
     let memos = [
         memo("price-structure", &[("trend", 1.0), ("setup", -1.0)]),
         memo("positioning", &[("funding_sign", -1.0)]),
-        memo("flow", &[("news_sentiment", 1.0)]),
+        memo("flow", &[("news_sentiment", -1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
 
-    // price-structure supports both sides; positioning supports a long
-    // (negative funding favours longs); flow supports a long.
+    // The price-structure channel supports BOTH sides (a rising trend
+    // supports a long, an overbought setup supports a short), positioning
+    // supports a long, and flow supports a short: two channels each way.
     assert!(report.balanced(), "the evidence cannot pick a side");
-    assert_eq!(report.agreements(Side::Long), 3);
-    assert_eq!(report.agreements(Side::Short), 1);
+    assert_eq!(report.agreements(Side::Long), 2);
+    assert_eq!(report.agreements(Side::Short), 2);
+    assert_eq!(verdict(&report, Side::Long), Verdict::TooWeak);
+    assert_eq!(verdict(&report, Side::Short), Verdict::TooWeak);
 }
 ```
 
@@ -603,8 +615,8 @@ fn missing_memo_is_neutral() {
 
     let report = evidence_report("BTCUSDT", &[missing]);
 
-    assert!(report.long_votes.is_empty());
-    assert!(report.short_votes.is_empty());
+    assert_eq!(report.long_votes, Vec::<&str>::new());
+    assert_eq!(report.short_votes, Vec::<&str>::new());
     assert!(!report.covered);
     assert!(report.sensed, "the coin was sensed; the worker failed");
 }
@@ -676,8 +688,8 @@ fn neutral_evidence_is_covered_but_zero() {
 
     let report = evidence_report("BTCUSDT", &memos);
 
-    assert!(report.long_votes.is_empty());
-    assert!(report.short_votes.is_empty());
+    assert_eq!(report.long_votes, Vec::<&str>::new());
+    assert_eq!(report.short_votes, Vec::<&str>::new());
     assert!(report.covered);
 }
 ```
@@ -740,8 +752,8 @@ fn positive_funding_scores_as_favourable_to_shorts() {
 fn zero_funding_contributes_nothing() {
     let memos = [memo("positioning", &[("funding_sign", 0.0)])];
     let report = evidence_report("BTCUSDT", &memos);
-    assert!(report.long_votes.is_empty());
-    assert!(report.short_votes.is_empty());
+    assert_eq!(report.long_votes, Vec::<&str>::new());
+    assert_eq!(report.short_votes, Vec::<&str>::new());
 }
 ```
 
@@ -797,7 +809,7 @@ fn a_channel_votes_once_however_many_keys_it_speaks() {
     // positioning channel casts no vote. Only price-structure voted, and
     // it voted for a long.
     assert_eq!(report.long_votes, vec!["price-structure"]);
-    assert!(report.short_votes.is_empty());
+    assert_eq!(report.short_votes, Vec::<&str>::new());
     assert_eq!(report.agreements(Side::Long), 1);
 }
 ```
@@ -828,7 +840,7 @@ fn a_channel_with_conflicting_keys_still_casts_one_vote() {
     ];
     let report = evidence_report("BTCUSDT", &agreeing);
     // funding -1 -> +1, oi +1 -> +1: both positive, so one +1 vote.
-    assert_eq!(report.long_votes, vec!["price-structure", "positioning"]);
+    assert_eq!(report.long_votes, vec!["positioning", "price-structure"]);
 }
 ```
 
@@ -846,7 +858,7 @@ fn a_channel_that_reports_zero_contributes_nothing() {
 
     // price-structure is flat (no vote), positioning supports a short.
     assert_eq!(report.short_votes, vec!["positioning"]);
-    assert!(report.long_votes.is_empty());
+    assert_eq!(report.long_votes, Vec::<&str>::new());
     assert!(report.covered, "a channel did speak");
 }
 ```
@@ -868,8 +880,8 @@ fn a_channel_that_reports_nothing_is_not_a_vote() {
     // price-structure and positioning support a long; flow is silent. The
     // silent channel must not dilute the agreement, and must not count as
     // a vote.
-    assert_eq!(report.long_votes, vec!["price-structure", "positioning"]);
-    assert!(report.short_votes.is_empty());
+    assert_eq!(report.long_votes, vec!["positioning", "price-structure"]);
+    assert_eq!(report.short_votes, Vec::<&str>::new());
 }
 ```
 
@@ -911,8 +923,8 @@ fn the_setup_sign_uses_the_sign_not_the_value() {
 fn a_neutral_setup_contributes_nothing() {
     let memos = [memo("price-structure", &[("setup", 0.0)])];
     let report = evidence_report("BTCUSDT", &memos);
-    assert!(report.long_votes.is_empty());
-    assert!(report.short_votes.is_empty());
+    assert_eq!(report.long_votes, Vec::<&str>::new());
+    assert_eq!(report.short_votes, Vec::<&str>::new());
 }
 ```
 
@@ -954,9 +966,10 @@ In `tests/loop.rs`, add. The file's helpers are: `build(memory, maker, exec, ena
 Add a worker service that returns the two agreeing channels and one opposing one:
 
 ```rust
-/// price-structure supports a long (rising trend), the positioning
-/// channel's keys cancel, and the flow channel is bearish. Two channels
-/// support the long and one opposes it.
+/// price-structure supports a long (a rising trend), positioning supports a
+/// long (negative funding favours longs), and the flow channel is bearish —
+/// news_sentiment is signed directly, so -1 is bearish and supports a SHORT,
+/// which is what opposes this long. Two channels agree, one opposes.
 struct TwoAgreeOneOpposes;
 
 #[async_trait]
@@ -968,11 +981,10 @@ impl autobees::agent::workers::WorkerService for TwoAgreeOneOpposes {
     ) -> autobees::agent::workers::WorkerMemo {
         let numbers = match spec.name.as_str() {
             "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
-            // funding +1 -> -1 and oi +1 -> +1: the keys cancel, so the
-            // positioning channel casts no vote.
+            // funding -1 (raw) inverts to +1, which favours longs.
             "positioning" => std::collections::HashMap::from([
-                ("funding_sign".to_string(), 1.0),
-                ("oi_delta_sign".to_string(), 1.0),
+                ("funding_sign".to_string(), -1.0),
+                ("oi_delta_sign".to_string(), 0.0),
             ]),
             _ => std::collections::HashMap::from([("news_sentiment".to_string(), -1.0)]),
         };
