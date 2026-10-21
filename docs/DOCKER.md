@@ -92,6 +92,12 @@ Set `AGENT_DEEP_API_KEY` for hosted providers. `AGENT_DEEP_TIMEOUT_MS` defaults
 to 45000 because the tool loop makes several reasoning calls per cycle. The daily cap (`AGENT_DAILY_USD_CAP`) trips only when
 `AGENT_USD_PER_MTOK_IN` / `AGENT_USD_PER_MTOK_OUT` are set; `0` means price unknown and leaves it inert.
 
+**Temperature** (`AGENT_DEEP_TEMPERATURE`) is the sampling temperature for
+every deep call. It defaults to `0.2`, low on purpose: a trading decision is
+sampled once, and a higher value lets the same market read turn into a
+different decision on the next cycle. `0.0` is deterministic and `2.0` is the
+provider maximum; values outside `0.0-2.0` refuse to boot.
+
 **Reasoning** (`REASONING_EFFORT`) is how much internal reasoning a deep call
 may buy. It is the OpenAI-compatible `reasoning_effort` request field, so the
 same spelling means the same thing on every provider:

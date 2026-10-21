@@ -66,6 +66,7 @@ pub struct HttpChat {
     timeout: std::time::Duration,
     trace: Option<Arc<Archive>>,
     reasoning_effort: ReasoningEffort,
+    temperature: Option<f64>,
 }
 
 impl HttpChat {
@@ -77,6 +78,7 @@ impl HttpChat {
             timeout: std::time::Duration::from_millis(timeout_ms.max(100)),
             trace: None,
             reasoning_effort: ReasoningEffort::default(),
+            temperature: None,
         }
     }
 
@@ -93,6 +95,17 @@ impl HttpChat {
     #[must_use]
     pub fn with_reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
         self.reasoning_effort = effort;
+        self
+    }
+
+    /// Set the sampling temperature every deep-model call carries.
+    ///
+    /// Low values keep the same market read from drifting into a different
+    /// decision on the next cycle. A client built without this leaves the
+    /// field out, so the provider applies the model's own default.
+    #[must_use]
+    pub fn with_temperature(mut self, temperature: f64) -> Self {
+        self.temperature = Some(temperature);
         self
     }
 }
@@ -116,6 +129,9 @@ impl ChatTransport for HttpChat {
         // behaviour of an engine that never set the knob.
         if let Some(effort) = self.reasoning_effort.wire_value() {
             body["reasoning_effort"] = Value::String(effort.into());
+        }
+        if let Some(temperature) = self.temperature {
+            body["temperature"] = serde_json::json!(temperature);
         }
 
         let mut request = self
@@ -187,6 +203,10 @@ impl ChatTransport for HttpChat {
             });
             trace["reasoning_effort"] = match self.reasoning_effort.wire_value() {
                 Some(value) => Value::String(value.into()),
+                None => Value::String("provider default".into()),
+            };
+            trace["temperature"] = match self.temperature {
+                Some(value) => serde_json::json!(value),
                 None => Value::String("provider default".into()),
             };
             archive.write_json(

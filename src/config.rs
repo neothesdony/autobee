@@ -56,6 +56,38 @@ impl ReasoningEffort {
     }
 }
 
+/// The default sampling temperature for the deep brain.
+///
+/// Trading decisions are made once, not sampled for variety, so the engine
+/// ships a low value near the deterministic end of the scale. The provider
+/// still receives it explicitly: a model's own default is often 1.0, which is
+/// far too loose for a decision that spends money.
+const DEFAULT_DEEP_TEMPERATURE: f64 = 0.2;
+
+/// The range the OpenAI-compatible `temperature` field accepts.
+const DEEP_TEMPERATURE_RANGE: std::ops::RangeInclusive<f64> = 0.0..=2.0;
+
+/// Parse `AGENT_DEEP_TEMPERATURE`, refusing values outside the provider range.
+///
+/// A `NaN` or infinity fails the range check too, so a malformed value cannot
+/// reach the request body.
+fn parse_deep_temperature(raw: &str) -> Result<f64, ConfigError> {
+    let value: f64 =
+        raw.trim()
+            .parse()
+            .map_err(|e: std::num::ParseFloatError| ConfigError::Invalid {
+                key: "AGENT_DEEP_TEMPERATURE",
+                value: e.to_string(),
+            })?;
+    if !DEEP_TEMPERATURE_RANGE.contains(&value) {
+        return Err(ConfigError::Invalid {
+            key: "AGENT_DEEP_TEMPERATURE",
+            value: format!("{raw} (expected 0.0 to 2.0)"),
+        });
+    }
+    Ok(value)
+}
+
 /// The levels `REASONING_EFFORT` accepts.
 ///
 /// The names are the OpenAI-compatible parameter values, so a level means the
@@ -83,6 +115,8 @@ pub struct Config {
     pub agent_provider: String,
     pub agent_deep_provider: String,
     pub agent_deep_model: String,
+    /// Sampling temperature for every deep-model call.
+    pub agent_deep_temperature: f64,
     /// How much reasoning the deep model may spend on a call.
     pub reasoning_effort: ReasoningEffort,
     pub agent_daily_usd_cap: Decimal,
@@ -218,6 +252,10 @@ impl Config {
             agent_provider: get_or("AGENT_PROVIDER", "laya"),
             agent_deep_provider: deep_provider,
             agent_deep_model: get_or("AGENT_DEEP_MODEL", "deepseek-v4.1-flash"),
+            agent_deep_temperature: match get("AGENT_DEEP_TEMPERATURE") {
+                Some(raw) => parse_deep_temperature(&raw)?,
+                None => DEFAULT_DEEP_TEMPERATURE,
+            },
             reasoning_effort: match get("REASONING_EFFORT") {
                 Some(raw) => parse_reasoning_effort(&raw)?,
                 None => ReasoningEffort::default(),
@@ -323,7 +361,9 @@ fn deep_preset(provider: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReasoningEffort, capped_watchlist, parse_reasoning_effort};
+    use super::{
+        ReasoningEffort, capped_watchlist, parse_deep_temperature, parse_reasoning_effort,
+    };
 
     fn list(items: &[&str]) -> Vec<String> {
         items.iter().map(ToString::to_string).collect()
@@ -408,5 +448,28 @@ mod tests {
         for level in ["none", "low", "medium", "high"] {
             assert!(message.contains(level), "{message} must name {level}");
         }
+    }
+
+    #[test]
+    fn a_low_temperature_parses() {
+        assert!((parse_deep_temperature("0.2").expect("0.2 parses") - 0.2).abs() < f64::EPSILON);
+        assert!((parse_deep_temperature(" 0.1 ").expect("0.1 parses") - 0.1).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_temperature_outside_the_provider_range_is_refused() {
+        for raw in ["-0.1", "2.1", "NaN", "infinity"] {
+            let err = parse_deep_temperature(raw).expect_err("out of range");
+            let message = err.to_string();
+            assert!(message.contains("AGENT_DEEP_TEMPERATURE"), "{message}");
+            assert!(message.contains("0.0 to 2.0"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_non_numeric_temperature_is_refused() {
+        let err = parse_deep_temperature("warm").expect_err("warm is not a number");
+        let message = err.to_string();
+        assert!(message.contains("AGENT_DEEP_TEMPERATURE"), "{message}");
     }
 }

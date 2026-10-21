@@ -57,6 +57,9 @@ services:
       AGENT_PROVIDER_TIMEOUT_MS: ${AGENT_PROVIDER_TIMEOUT_MS:-2000}
       AGENT_DEEP_PROVIDER: ${AGENT_DEEP_PROVIDER:-ollama}
       AGENT_DEEP_MODEL: ${AGENT_DEEP_MODEL:-deepseek-v4.1-flash}
+      # Low sampling temperature: the Queen samples each decision once, so
+      # 0.1-0.3 keeps a market read from drifting between cycles.
+      AGENT_DEEP_TEMPERATURE: ${AGENT_DEEP_TEMPERATURE:-0.2}
       # How much reasoning the deep model may buy per call. Blank = the
       # provider applies the model's own default.
       REASONING_EFFORT: ${REASONING_EFFORT:-}

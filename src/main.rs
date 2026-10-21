@@ -151,6 +151,7 @@ async fn main() -> anyhow::Result<()> {
                 "agent_provider": cfg.agent_provider,
                 "deep_provider": cfg.agent_deep_provider,
                 "deep_model": cfg.agent_deep_model,
+                "deep_temperature": cfg.agent_deep_temperature,
                 "reasoning_effort": cfg.reasoning_effort.wire_value(),
                 "max_positions": cfg.agent_max_positions,
                 "max_steps": cfg.agent_max_steps,

@@ -6,3 +6,6 @@ node_modules/
 dashboard/dist/
 .codegraph/
 /data/
+# SSH keys. `intel` is an OpenSSH private key and must never be committed.
+/intel
+/intel.pub
