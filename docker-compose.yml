@@ -107,7 +107,7 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
       NEWS_RSS_ENABLED: ${NEWS_RSS_ENABLED:-true}
       NEWS_RSS_TTL_MINUTES: ${NEWS_RSS_TTL_MINUTES:-45}
-      NEWS_RSS_FEEDS: ${NEWS_RSS_FEEDS:-https://cointelegraph.com/rss,https://decrypt.co/rss,https://www.coindesk.com/arc/outboundfeeds/rss}
+      NEWS_RSS_FEEDS: ${NEWS_RSS_FEEDS:-https://www.coindesk.com/arc/outboundfeeds/rss,https://www.theblock.co/rss.xml,https://decrypt.co/rss,https://coingape.com/feed/,https://cryptobriefing.com/feed/,https://www.newsbtc.com/feed/,https://ambcrypto.com/feed/,https://cryptopotato.com/feed/,https://beincrypto.com/feed/,https://u.today/rss,https://cointelegraph.com/rss}
 
       # Paper needs no keys. Live needs all four acks (see docs/DOCKER.md).
       QUEEN_BINANCE_API_KEY: ${QUEEN_BINANCE_API_KEY:-}

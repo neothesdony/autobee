@@ -321,7 +321,19 @@ impl Config {
             news_rss_ttl_minutes: parse_or("NEWS_RSS_TTL_MINUTES", 45)?,
             news_rss_feeds: get_or(
                 "NEWS_RSS_FEEDS",
-                "https://cointelegraph.com/rss,https://decrypt.co/rss,https://www.coindesk.com/arc/outboundfeeds/rss",
+                concat!(
+                    "https://www.coindesk.com/arc/outboundfeeds/rss,",
+                    "https://www.theblock.co/rss.xml,",
+                    "https://decrypt.co/rss,",
+                    "https://coingape.com/feed/,",
+                    "https://cryptobriefing.com/feed/,",
+                    "https://www.newsbtc.com/feed/,",
+                    "https://ambcrypto.com/feed/,",
+                    "https://cryptopotato.com/feed/,",
+                    "https://beincrypto.com/feed/,",
+                    "https://u.today/rss,",
+                    "https://cointelegraph.com/rss",
+                ),
             )
             .split(',')
             .map(str::trim)

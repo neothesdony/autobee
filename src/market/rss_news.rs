@@ -292,10 +292,10 @@ const FEED_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long the whole fetch may take, across every feed.
 ///
-/// The feeds are fetched one after another, so a per-feed timeout alone
-/// still allows N feeds to take N times as long. A worker calls this from
-/// inside its own deadline, so the aggregate must be bounded too: three
-/// slow feeds at ten seconds each would outlive the worker that asked.
+/// The feeds are fetched at the same time, so the cost is the slowest feed
+/// rather than their sum and this bound sits just above `FEED_TIMEOUT`. It
+/// stays as a hard ceiling: a worker calls the fetch from inside its own
+/// deadline, and a feed that ignores its own timeout must not outlive it.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// RSS-backed news with a TTL cache and a 15-minute breaker, like beebots.
@@ -352,27 +352,41 @@ impl RssNews {
         }
 
         let now = now_secs();
+        let started = Instant::now();
         let mut out = Vec::new();
-        // The feeds are fetched one after another, so the per-feed timeout
-        // alone would let N feeds take N times as long. The whole fetch is
-        // bounded: a worker calls this from inside its own deadline.
-        let fetch = async {
-            for url in &self.feeds {
-                let Ok(response) = self.client.get(url).send().await else {
-                    continue;
+
+        // The feeds are fetched at the same time. One after another, every
+        // feed queued behind the slowest one before it, so the aggregate
+        // bound cut off whichever feeds sat at the end of the list — the
+        // ones added to widen coverage were the first to be dropped. Run
+        // together, the fetch costs the slowest feed, not their sum.
+        let mut set = tokio::task::JoinSet::new();
+        for url in &self.feeds {
+            let client = self.client.clone();
+            let url = url.clone();
+            set.spawn(async move {
+                let Ok(response) = client.get(url).send().await else {
+                    return Vec::new();
                 };
                 if !response.status().is_success() {
-                    continue;
+                    return Vec::new();
                 }
                 let body = response.bytes().await.unwrap_or_default();
-                out.extend(parse_feed(&body, now));
-            }
-        };
-        if tokio::time::timeout(FETCH_TIMEOUT, fetch).await.is_err() {
-            // Some feeds are slow. Take what arrived rather than nothing,
-            // but do not keep the worker waiting past the bound.
-            tracing::warn!("news fetch exceeded {FETCH_TIMEOUT:?}; using what arrived");
+                parse_feed(&body, now)
+            });
         }
+        while let Some(joined) = set.join_next().await {
+            if let Ok(items) = joined {
+                out.extend(items);
+            }
+            if started.elapsed() >= FETCH_TIMEOUT {
+                // Some feeds are slow. Take what arrived rather than nothing,
+                // but do not keep the worker waiting past the bound.
+                tracing::warn!("news fetch exceeded {FETCH_TIMEOUT:?}; using what arrived");
+                break;
+            }
+        }
+        set.abort_all();
 
         if out.is_empty() {
             *self
