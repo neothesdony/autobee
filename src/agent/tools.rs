@@ -97,7 +97,9 @@ impl ToolName {
             Self::News => {
                 "Read recent crypto headlines and a keyword sentiment/reading; omit coin for macro."
             }
-            Self::Universe => "List tradable perpetual instruments and their venue rules.",
+            Self::Universe => {
+                "List tradable perpetual instruments and their venue rules, highest 24h quote volume first."
+            }
             Self::Positions => "Read the Queen's open positions from the ledger.",
             Self::Equity => "Read current equity and free collateral.",
             Self::History | Self::JournalRead => "Read recent journal entries.",
@@ -403,7 +405,28 @@ async fn call_inner(
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
             instruments.retain(|instrument| is_usdt_pair(&instrument.symbol));
             if ctx.universe_max > 0 {
-                instruments.truncate(ctx.universe_max);
+                // Rank by 24h quote volume, the same ordering the auto-watchlist
+                // uses. `exchangeInfo` order is venue-internal, not the liquid
+                // set: truncating it hides the high-volume movers.
+                let volumes = market.quote_volumes().await.unwrap_or_default();
+                if volumes.is_empty() {
+                    // A provider that cannot supply volumes keeps the old order.
+                    instruments.truncate(ctx.universe_max);
+                } else {
+                    let ranked = crate::agent::runtime::top_by_volume(
+                        &instruments,
+                        &volumes,
+                        ctx.universe_max,
+                    );
+                    let by_symbol: HashMap<_, _> = instruments
+                        .drain(..)
+                        .map(|instrument| (instrument.symbol.clone(), instrument))
+                        .collect();
+                    instruments = ranked
+                        .into_iter()
+                        .filter_map(|symbol| by_symbol.get(&symbol).cloned())
+                        .collect();
+                }
             }
             if let Some(archive) = ctx.archive {
                 archive.append_market("instruments", &json!({"instruments": &instruments}));
