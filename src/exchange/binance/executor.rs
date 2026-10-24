@@ -1,10 +1,20 @@
 use async_trait::async_trait;
 use rust_decimal::Decimal;
 use serde_json::Value;
+use std::time::Duration;
 
 use crate::exchange::binance::parse::{parse_brackets, parse_exchange_info};
 use crate::exchange::binance::sign::signed_query;
 use crate::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side};
+
+/// Every authenticated call, order included, gives up after this long.
+///
+/// The order path holds the engine's execution lock while the venue thinks,
+/// and the exit guard needs that same lock to close a breached stop. A client
+/// with no deadline at all would let one stuck connection own the stop-loss.
+/// Ten seconds is far above an order acknowledgement and far below a position
+/// waiting through a hung socket.
+const ORDER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Binance USDⓈ-M executor. Isolated margin and leverage are prepared per
 /// symbol before the order; the order itself is a market order by quote size.
@@ -24,12 +34,24 @@ impl BinanceExecutor {
         margin_mode: impl Into<String>,
     ) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: Self::build_client(),
             base: base.into(),
             api_key: api_key.into(),
             api_secret: api_secret.into(),
             margin_mode: margin_mode.into(),
         }
+    }
+
+    /// Build the order client with a deadline. A builder failure is
+    /// practically impossible (there is no TLS backend to initialise), and
+    /// falling back to a client without a deadline would silently hand the
+    /// stop-loss back to a hung socket, so construction fails loudly instead.
+    fn build_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(ORDER_TIMEOUT)
+            .build()
+            .expect("executor client with a request deadline")
     }
 
     async fn get_public(&self, path: &str) -> Result<Value, ExchangeError> {

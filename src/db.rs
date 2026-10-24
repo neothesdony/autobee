@@ -89,7 +89,8 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
             ts         INTEGER NOT NULL,
             coin       TEXT NOT NULL,
             edge_class TEXT NOT NULL,
-            pnl        TEXT NOT NULL
+            pnl        TEXT NOT NULL,
+            partial    INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS decisions (
@@ -109,6 +110,17 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
         "queen_thesis",
         "confidence",
         "REAL NOT NULL DEFAULT 0",
+    )?;
+
+    // A trim realises PnL but is not a full close. `closed_count` drives the
+    // evolution cadence and must keep counting full closes only, while edge
+    // attribution needs the trim's realised PnL. The old table has no way to
+    // tell them apart, so an existing database grows the column here.
+    add_column_if_missing(
+        conn,
+        "queen_trades",
+        "partial",
+        "INTEGER NOT NULL DEFAULT 0",
     )?;
 
     // The evidence gate used to journal its refusals as `hold`, the same kind

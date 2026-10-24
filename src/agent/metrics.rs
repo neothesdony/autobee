@@ -11,6 +11,10 @@ pub struct ClosedTrade {
     pub edge_class: EdgeClass,
     pub pnl: Decimal,
     pub ts: i64,
+    /// A trim realises PnL but leaves the position open. It belongs in edge
+    /// attribution; it is not a closed trade, and the board has to say so.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone, Default)]

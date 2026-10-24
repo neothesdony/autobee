@@ -42,6 +42,8 @@ export interface ClosedTrade {
   edge_class: string;
   pnl: string;
   ts: number;
+  /** A trims row realises PnL but leaves the position open. */
+  partial?: boolean;
 }
 
 export interface Headline {

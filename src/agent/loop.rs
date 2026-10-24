@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -11,17 +11,17 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::channels;
 use crate::agent::evolution;
-use crate::agent::sizing;
 use crate::agent::guard::Guard;
 use crate::agent::memory::{Memory, Playbook, Thesis};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, perceive};
+use crate::agent::sizing;
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
 use crate::agent::types::{Action, QueenDecision, QueenIntent};
 use crate::agent::validate::{
-    MarginView, VenueView, check_decision, partition_actions, physical_validate,
+    MarginView, RejectReason, VenueView, check_decision, partition_actions, physical_validate,
 };
 use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use crate::archive::Archive;
@@ -60,13 +60,11 @@ pub struct LoopConfig {
     pub max_positions: usize,
     pub review_secs: u64,
     pub tick_secs: u64,
-    pub context_tokens: usize,
     pub trigger_candle: String,
     pub move_atr: f64,
     pub stop_proximity_atr: f64,
     pub evolve_trades: usize,
     pub shadow_trades: usize,
-    pub self_edit: bool,
     pub supersede_brier: f64,
     /// Closed trades needed before the evolution path opens at all. Without
     /// it, a Queen that trades rarely never reaches a multiple of
@@ -92,13 +90,11 @@ impl Default for LoopConfig {
             max_positions: 10,
             review_secs: 3600,
             tick_secs: 10,
-            context_tokens: 4000,
             trigger_candle: "15m".into(),
             move_atr: 1.0,
             stop_proximity_atr: 0.3,
             evolve_trades: 50,
             shadow_trades: 25,
-            self_edit: false,
             supersede_brier: 0.35,
             evolve_min_trades: 10,
             supersede_min_samples: 5,
@@ -131,11 +127,21 @@ pub struct QueenLoop {
     pub maker: Box<dyn DecisionMaker>,
     pub last_evolved: AtomicU64,
     pub peak_equity: std::sync::Mutex<Decimal>,
+    /// Whether the high-water mark has ever reached the database. The first
+    /// sample is written even when it equals the starting floor, because an
+    /// unpersisted floor would be reseeded from `start_cash` on restart.
+    pub peak_persisted: AtomicBool,
     pub funding: Arc<RwLock<HashMap<String, Decimal>>>,
     pub spend: Option<Arc<SpendTracker>>,
     pub shadow: tokio::sync::Mutex<Option<evolution::ShadowWindow>>,
+    /// Serialises order execution with the background exit guard. The model
+    /// turn is deliberately not under this lock.
+    pub exec_lock: tokio::sync::Mutex<()>,
     pub started_at: i64,
     pub last_review_at: AtomicI64,
+    /// The last scheduled review, not the last cycle. Event-driven cycles must
+    /// not move it, and the dashboard's next-review ETA reads it.
+    pub last_scheduled_review_at: AtomicI64,
     pub market_updated_at: AtomicI64,
     /// Monotonic decision-cycle counter; drives the fan-out coin rotation.
     pub cycle_count: AtomicU64,
@@ -155,6 +161,16 @@ impl QueenLoop {
             .flatten()
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0);
+        // A drawdown is measured from the account's high-water mark. The
+        // starting equity is the floor, and the persisted peak lets a restart
+        // keep the history instead of pretending it is flat again.
+        let stored_peak = memory
+            .meta("metrics:peak_equity")
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse::<Decimal>().ok());
+        let peak_persisted = stored_peak.is_some();
+        let peak_equity = stored_peak.unwrap_or(cfg.start_cash).max(cfg.start_cash);
         let snapshot = Snapshot {
             agent_enabled: cfg.agent_enabled,
             started_at: now,
@@ -178,12 +194,15 @@ impl QueenLoop {
             cfg,
             maker,
             last_evolved: AtomicU64::new(last_evolved),
-            peak_equity: std::sync::Mutex::new(Decimal::ZERO),
+            peak_equity: std::sync::Mutex::new(peak_equity),
+            peak_persisted: AtomicBool::new(peak_persisted),
             funding: Arc::new(RwLock::new(HashMap::new())),
             spend: None,
             shadow: tokio::sync::Mutex::new(None),
+            exec_lock: tokio::sync::Mutex::new(()),
             started_at: now,
             last_review_at: AtomicI64::new(now),
+            last_scheduled_review_at: AtomicI64::new(now),
             market_updated_at: AtomicI64::new(0),
             cycle_count: AtomicU64::new(0),
         }
@@ -261,6 +280,7 @@ impl QueenLoop {
         let Some(guard) = &self.guard else {
             return 0;
         };
+        let _exec = self.exec_lock.lock().await;
         let marks = self.marks.read().await.clone();
         let ledger = self.ledger.read().await.clone();
         let fills = guard.run(&ledger, &marks).await;
@@ -269,7 +289,14 @@ impl QueenLoop {
             // The position may already be gone: a previous fill in this same
             // tick, or a close the Queen placed moments ago. Re-closing it
             // would double-count the PnL and re-fire the guard.
-            let Some(pos) = self.ledger.read().await.positions.get(&fill.symbol).cloned() else {
+            let Some(pos) = self
+                .ledger
+                .read()
+                .await
+                .positions
+                .get(&fill.symbol)
+                .cloned()
+            else {
                 continue;
             };
             // The order carries the exact position quantity, so the fill
@@ -330,8 +357,27 @@ impl QueenLoop {
             }
             if applied.is_ok() && self.cfg.mode == "paper" {
                 let ledger = self.ledger.read().await.clone();
-                if let Err(err) = self.memory.save_ledger("paper", self.cfg.start_cash, &ledger) {
+                if let Err(err) = self
+                    .memory
+                    .save_ledger("paper", self.cfg.start_cash, &ledger)
+                {
                     tracing::warn!("paper ledger snapshot not saved: {err}");
+                }
+            }
+            if applied.is_ok() {
+                if let Some(archive) = &self.archive {
+                    archive.append_daily(
+                        "fills",
+                        &serde_json::json!({
+                            "symbol": fill.symbol,
+                            "side": fill.side,
+                            "qty": fill.qty.to_string(),
+                            "price": fill.price.to_string(),
+                            "leverage": fill.leverage,
+                            "exit": "guard",
+                            "ts": chrono::Utc::now().to_rfc3339(),
+                        }),
+                    );
                 }
             }
             let _ = self.memory.append_journal(
@@ -375,6 +421,10 @@ impl QueenLoop {
         }
 
         let marks = self.marks.read().await.clone();
+        // The caller's margin describes the account at the start of the turn.
+        // Keep the matching ledger reading next to it: the execution phase
+        // measures what the guard did during the turn as a delta against this.
+        let margin_at_start = self.ledger.read().await.free_margin(&marks);
 
         let perception = match &self.judge {
             Some(judge) => {
@@ -465,7 +515,13 @@ impl QueenLoop {
                 judge: self.judge.as_deref(),
             };
             let specs = fanout_specs(&ledger_snapshot, &self.cfg.watchlist, round as usize);
-            channels::collect(workers.as_ref(), &specs, self.cfg.workers_per_decision, &ctx).await
+            channels::collect(
+                workers.as_ref(),
+                &specs,
+                self.cfg.workers_per_decision,
+                &ctx,
+            )
+            .await
         } else {
             Vec::new()
         };
@@ -537,6 +593,11 @@ impl QueenLoop {
         // feeds the edge-attribution metric that retires never-paying
         // edges, so a judge's guess is worse than the Queen's own words.
 
+        // The decision turn can take minutes. Whatever the model reasoned
+        // about, validation and sizing must use the book and the marks as
+        // they are now, not the snapshot taken before the turn.
+        let marks = self.marks.read().await.clone();
+
         // An action the engine cannot read is dropped, and the ones around
         // it are kept. The decision is only refused when nothing survives,
         // or when a surviving action breaks a rule.
@@ -561,6 +622,13 @@ impl QueenLoop {
                     &serde_json::json!({"kind": "schema", "reasons": reasons}),
                 );
             }
+            // A refused decision is still a wake the board has to see.
+            self.bus
+                .publish("thought", serde_json::json!({ "rationale": text }));
+            self.refresh_snapshot().await;
+            self.snapshot.write().await.last_thought = Some(text.clone());
+            self.archive_equity().await;
+            self.archive_metrics().await;
             return QueenDecision::hold(text);
         }
 
@@ -590,162 +658,269 @@ impl QueenLoop {
             return decision;
         }
 
-        let mut remaining = margin;
-        let (mut open_count, sizes, sides, qtys) = {
-            let ledger = self.ledger.read().await;
-            (
-                ledger.positions.len(),
-                ledger
-                    .positions
-                    .iter()
-                    .map(|(symbol, pos)| (symbol.clone(), pos.qty.abs() * pos.entry))
-                    .collect::<HashMap<_, _>>(),
-                ledger
-                    .positions
-                    .iter()
-                    .map(|(symbol, pos)| (symbol.clone(), pos.side))
-                    .collect::<HashMap<_, _>>(),
-                ledger
-                    .positions
-                    .iter()
-                    .map(|(symbol, pos)| (symbol.clone(), pos.qty.abs()))
-                    .collect::<HashMap<_, _>>(),
-            )
-        };
-        let venue_view = LedgerVenue {
-            inner: venue,
-            positions: sizes,
-            sides,
-            qtys,
-            marks: marks.clone(),
-        };
+        // The execution phase is a scope of its own: the guard must be free
+        // again before the snapshot/news refresh below, which can await.
+        {
+            // Nothing fills while the guard is closing: the guard runs on its
+            // own task, and a fill applied to a book another task is mutating
+            // could double-close or invent a position. The model turn is not
+            // under this lock, which is the point — the guard must work while
+            // the model thinks.
+            let _exec = self.exec_lock.lock().await;
+            // The book and the marks moved while this block waited for the
+            // lock. `margin` is the caller's reading from the start of the
+            // turn, so apply the guard's delta instead of trusting either
+            // number alone: a stale figure that is too high spends money a
+            // drawdown already took (the paper venue does not check funds) and
+            // one that is too low refuses a trade the guard's close just
+            // funded. Reading the ledger here keeps the caller's figure only
+            // as the baseline it is.
+            let marks = self.marks.read().await.clone();
+            let margin_now = self.ledger.read().await.free_margin(&marks);
+            let mut remaining = margin + (margin_now - margin_at_start);
+            for planned in &decision.actions {
+                // The book changes as this loop executes. Rebuild the venue view
+                // from the live ledger for every action, or the second close of a
+                // coin validates against the position the first close removed.
+                let (open_count, sizes, sides, qtys) = {
+                    let ledger = self.ledger.read().await;
+                    (
+                        ledger.positions.len(),
+                        ledger
+                            .positions
+                            .iter()
+                            .map(|(symbol, pos)| (symbol.clone(), pos.qty.abs() * pos.entry))
+                            .collect::<HashMap<_, _>>(),
+                        ledger
+                            .positions
+                            .iter()
+                            .map(|(symbol, pos)| (symbol.clone(), pos.side))
+                            .collect::<HashMap<_, _>>(),
+                        ledger
+                            .positions
+                            .iter()
+                            .map(|(symbol, pos)| (symbol.clone(), pos.qty.abs()))
+                            .collect::<HashMap<_, _>>(),
+                    )
+                };
+                let venue_view = LedgerVenue {
+                    inner: venue,
+                    positions: sizes,
+                    sides,
+                    qtys,
+                    marks: marks.clone(),
+                };
 
-        for planned in &decision.actions {
-            let mut intent = planned.clone();
-            // Quorum sizing: new risk follows channel agreement. Closes and
-            // trims are never clamped.
-            //
-            // The fan-out senses one coin per cycle, so a coin that was not
-            // sensed this cycle has no memos at all. "Uncovered" is not the
-            // same as "neutral": opening new risk on a coin with no evidence
-            // at all would size it at the Queen's full number, while the same
-            // coin on a sensed cycle is sized down. That makes the size of a
-            // trade depend on which coin happened to be rotated this cycle.
-            // New risk therefore requires evidence, and an unsensed coin is
-            // held rather than sized up.
-            //
-            // A coin that WAS sensed but whose every channel failed is also
-            // held: there is no evidence to size it on, and the Queen's full
-            // number is the largest size there is.
-            //
-            // With no worker service at all there is no sensing to speak of,
-            // so the quorum does not apply.
-            if matches!(intent.action, Action::Open | Action::Add) {
-                if let Some(coin) = intent.coin.clone() {
-                    // With no worker service at all there is no sensing to
-                    // speak of, so the quorum does not apply and the
-                    // Queen's own number stands.
-                    if self.workers.is_some() {
-                        // The price-structure channel reports two readings:
-                        // the direction and the setup. They are complementary
-                        // per side, not competing readings: a long is
-                        // supported by a rising trend OR by a washed-out
-                        // setup, a short by a falling trend OR by an
-                        // overbought setup. So the channel votes for a side
-                        // when either reading supports it, and the quorum
-                        // counts the channels that agree with the side. No
-                        // judge call is needed here, and none is made: a
-                        // judgement that chose the scoring key was choosing
-                        // the rule, and it was measured unreliable.
-                        let report = sizing::evidence_report(&coin, &memos);
-                        if !report.sensed {
-                            // The code refused this trade, so it is a code
-                            // veto: the dashboard's veto card reads this
-                            // kind, and a Queen-level hold is not one.
-                            self.record_code_veto(
-                                &coin,
-                                "evidence veto: coin not sensed this cycle",
-                                decision_id,
-                            );
-                            continue;
-                        }
-                        if !report.covered {
-                            // The coin was sensed and every channel for it
-                            // failed, so there is no evidence to size the
-                            // trade on. New risk requires evidence: without
-                            // this the trade went out at the Queen's FULL
-                            // size, which is more than a coin with one weak
-                            // signal earns.
-                            self.record_code_veto(
-                                &coin,
-                                "evidence veto: no channel reported a signal",
-                                decision_id,
-                            );
-                            continue;
-                        }
-                        match sizing::verdict(&report, intent.side.unwrap_or(Side::Long)) {
-                            sizing::Verdict::Allow => {}
-                            sizing::Verdict::OpposesSide => {
+                let mut intent = planned.clone();
+                // Quorum sizing: new risk follows channel agreement. Closes and
+                // trims are never clamped.
+                //
+                // The fan-out senses one coin per cycle, so a coin that was not
+                // sensed this cycle has no memos at all. "Uncovered" is not the
+                // same as "neutral": opening new risk on a coin with no evidence
+                // at all would size it at the Queen's full number, while the same
+                // coin on a sensed cycle is sized down. That makes the size of a
+                // trade depend on which coin happened to be rotated this cycle.
+                // New risk therefore requires evidence, and an unsensed coin is
+                // held rather than sized up.
+                //
+                // A coin that WAS sensed but whose every channel failed is also
+                // held: there is no evidence to size it on, and the Queen's full
+                // number is the largest size there is.
+                //
+                // With no worker service at all there is no sensing to speak of,
+                // so the quorum does not apply.
+                if matches!(intent.action, Action::Open | Action::Add) {
+                    if let Some(coin) = intent.coin.clone() {
+                        // With no worker service at all there is no sensing to
+                        // speak of, so the quorum does not apply and the
+                        // Queen's own number stands.
+                        if self.workers.is_some() {
+                            // The price-structure channel reports two readings:
+                            // the direction and the setup. They are complementary
+                            // per side, not competing readings: a long is
+                            // supported by a rising trend OR by a washed-out
+                            // setup, a short by a falling trend OR by an
+                            // overbought setup. So the channel votes for a side
+                            // when either reading supports it, and the quorum
+                            // counts the channels that agree with the side. No
+                            // judge call is needed here, and none is made: a
+                            // judgement that chose the scoring key was choosing
+                            // the rule, and it was measured unreliable.
+                            let report = sizing::evidence_report(&coin, &memos);
+                            if !report.sensed {
+                                // The code refused this trade, so it is a code
+                                // veto: the dashboard's veto card reads this
+                                // kind, and a Queen-level hold is not one.
                                 self.record_code_veto(
                                     &coin,
-                                    "evidence veto: the channels oppose the side",
+                                    "evidence veto: coin not sensed this cycle",
                                     decision_id,
                                 );
                                 continue;
                             }
-                            sizing::Verdict::TooWeak => {
+                            if !report.covered {
+                                // The coin was sensed and every channel for it
+                                // failed, so there is no evidence to size the
+                                // trade on. New risk requires evidence: without
+                                // this the trade went out at the Queen's FULL
+                                // size, which is more than a coin with one weak
+                                // signal earns.
                                 self.record_code_veto(
                                     &coin,
-                                    "evidence veto: fewer than two channels agree",
+                                    "evidence veto: no channel reported a signal",
                                     decision_id,
                                 );
                                 continue;
                             }
-                        }
-                        if let Some(size) = intent.size_usd {
-                            intent.size_usd = Some(sizing::clamped_size(
-                                size,
-                                report.agreements(intent.side.unwrap_or(Side::Long)),
-                            ));
+                            match sizing::verdict(&report, intent.side.unwrap_or(Side::Long)) {
+                                sizing::Verdict::Allow => {}
+                                sizing::Verdict::OpposesSide => {
+                                    self.record_code_veto(
+                                        &coin,
+                                        "evidence veto: the channels oppose the side",
+                                        decision_id,
+                                    );
+                                    continue;
+                                }
+                                sizing::Verdict::TooWeak => {
+                                    self.record_code_veto(
+                                        &coin,
+                                        "evidence veto: fewer than two channels agree",
+                                        decision_id,
+                                    );
+                                    continue;
+                                }
+                            }
+                            if let Some(size) = intent.size_usd {
+                                intent.size_usd = Some(sizing::clamped_size(
+                                    size,
+                                    report.agreements(intent.side.unwrap_or(Side::Long)),
+                                ));
+                            }
                         }
                     }
                 }
-            }
 
-            let view = FixedMargin(remaining);
-            match physical_validate(
-                intent.clone(),
-                &venue_view,
-                open_count,
-                self.cfg.max_positions,
-                &view,
-            ) {
-                Ok(mut clamped) => {
-                    // A close is always the full position, sized at the
-                    // current mark. The model may omit size_usd or repeat the
-                    // position side, and entry notional drifts from market
-                    // notional as price moves.
-                    if clamped.action == Action::Close {
-                        let ledger = self.ledger.read().await;
-                        if let Some(coin) = clamped.coin.as_deref() {
-                            if let Some(pos) = ledger.positions.get(coin) {
-                                let mark = marks.get(coin).copied().unwrap_or(pos.entry);
-                                clamped.size_usd = Some(pos.qty.abs() * mark);
+                let view = FixedMargin(remaining);
+                match physical_validate(
+                    intent.clone(),
+                    &venue_view,
+                    open_count,
+                    self.cfg.max_positions,
+                    &view,
+                ) {
+                    Ok(mut clamped) => {
+                        // A close is always the full position, sized at the
+                        // current mark. The model may omit size_usd or repeat the
+                        // position side, and entry notional drifts from market
+                        // notional as price moves.
+                        if clamped.action == Action::Close {
+                            let ledger = self.ledger.read().await;
+                            if let Some(coin) = clamped.coin.as_deref() {
+                                if let Some(pos) = ledger.positions.get(coin) {
+                                    let mark = marks.get(coin).copied().unwrap_or(pos.entry);
+                                    clamped.size_usd = Some(pos.qty.abs() * mark);
+                                }
                             }
                         }
-                    }
-                    // A hold never orders. On an open position it updates the
-                    // protective levels the paper guard enforces.
-                    if clamped.action == Action::Hold {
-                        if clamped.stop_px.is_some() || clamped.take_profit_px.is_some() {
-                            let symbol = clamped.coin.clone().unwrap_or_default();
-                            let updated = self
-                                .ledger
-                                .write()
-                                .await
-                                .set_protection(&symbol, clamped.stop_px, clamped.take_profit_px);
-                            if updated {
-                                if self.cfg.mode == "paper" {
+                        // A hold never orders. On an open position it updates the
+                        // protective levels the paper guard enforces.
+                        if clamped.action == Action::Hold {
+                            if clamped.stop_px.is_some() || clamped.take_profit_px.is_some() {
+                                let symbol = clamped.coin.clone().unwrap_or_default();
+                                let updated = self.ledger.write().await.set_protection(
+                                    &symbol,
+                                    clamped.stop_px,
+                                    clamped.take_profit_px,
+                                );
+                                if updated {
+                                    if self.cfg.mode == "paper" {
+                                        let ledger = self.ledger.read().await.clone();
+                                        if let Err(err) = self.memory.save_ledger(
+                                            "paper",
+                                            self.cfg.start_cash,
+                                            &ledger,
+                                        ) {
+                                            tracing::warn!(
+                                                "paper ledger snapshot not saved: {err}"
+                                            );
+                                        }
+                                    }
+                                    let _ = self.memory.append_journal(
+                                        "protect",
+                                        Some(&symbol),
+                                        &format!(
+                                            "stop={:?} take_profit={:?}",
+                                            clamped.stop_px, clamped.take_profit_px
+                                        ),
+                                        "",
+                                        decision_id,
+                                    );
+                                }
+                            }
+                            continue;
+                        }
+
+                        let req = {
+                            let ledger = self.ledger.read().await;
+                            to_order(&clamped, &ledger, &marks)
+                        };
+                        match self.exec.place(req).await {
+                            Ok(fill) => {
+                                if fill.qty.is_zero() {
+                                    let _ = self.memory.append_journal(
+                                        "hold",
+                                        clamped.coin.as_deref(),
+                                        "zero fill; order skipped",
+                                        "",
+                                        decision_id,
+                                    );
+                                    continue;
+                                }
+                                self.marks
+                                    .write()
+                                    .await
+                                    .insert(fill.symbol.clone(), fill.price);
+                                // A reduction releases the initial margin the
+                                // position tied up. Credit it before the next
+                                // action, or a close-then-open decision at the
+                                // position cap reads as unfunded.
+                                let released =
+                                    if matches!(clamped.action, Action::Close | Action::Trim) {
+                                        let ledger = self.ledger.read().await;
+                                        ledger.positions.get(&fill.symbol).map_or(
+                                            Decimal::ZERO,
+                                            |pos| {
+                                                let lev = Decimal::try_from(pos.leverage)
+                                                    .unwrap_or(Decimal::ONE)
+                                                    .max(Decimal::ONE);
+                                                pos.entry * fill.qty.min(pos.qty.abs()) / lev
+                                            },
+                                        )
+                                    } else {
+                                        Decimal::ZERO
+                                    };
+                                let cash_before = self.ledger.read().await.cash;
+                                let applied = {
+                                    let mut ledger = self.ledger.write().await;
+                                    let applied = ledger.apply_fill(&fill);
+                                    if applied.is_ok()
+                                        && matches!(clamped.action, Action::Open | Action::Add)
+                                    {
+                                        ledger.set_protection(
+                                            &fill.symbol,
+                                            clamped.stop_px,
+                                            clamped.take_profit_px,
+                                        );
+                                    }
+                                    applied
+                                };
+                                let cash_after = self.ledger.read().await.cash;
+                                if applied.is_ok() {
+                                    remaining += released;
+                                }
+                                if applied.is_ok() && self.cfg.mode == "paper" {
                                     let ledger = self.ledger.read().await.clone();
                                     if let Err(err) = self.memory.save_ledger(
                                         "paper",
@@ -755,217 +930,201 @@ impl QueenLoop {
                                         tracing::warn!("paper ledger snapshot not saved: {err}");
                                     }
                                 }
-                                let _ = self.memory.append_journal(
-                                    "protect",
-                                    Some(&symbol),
-                                    &format!(
-                                        "stop={:?} take_profit={:?}",
-                                        clamped.stop_px, clamped.take_profit_px
-                                    ),
-                                    "",
-                                    decision_id,
-                                );
-                            }
-                        }
-                        continue;
-                    }
-
-                    let req = {
-                        let ledger = self.ledger.read().await;
-                        to_order(&clamped, &ledger, &marks)
-                    };
-                    match self.exec.place(req).await {
-                        Ok(fill) => {
-                            if fill.qty.is_zero() {
-                                let _ = self.memory.append_journal(
-                                    "hold",
-                                    clamped.coin.as_deref(),
-                                    "zero fill; order skipped",
-                                    "",
-                                    decision_id,
-                                );
-                                continue;
-                            }
-                            self.marks
-                                .write()
-                                .await
-                                .insert(fill.symbol.clone(), fill.price);
-                            let cash_before = self.ledger.read().await.cash;
-                            let applied = {
-                                let mut ledger = self.ledger.write().await;
-                                let applied = ledger.apply_fill(&fill);
-                                if applied.is_ok()
-                                    && matches!(clamped.action, Action::Open | Action::Add)
+                                if matches!(clamped.action, Action::Close | Action::Trim)
+                                    && applied.is_ok()
                                 {
-                                    ledger.set_protection(
-                                        &fill.symbol,
-                                        clamped.stop_px,
-                                        clamped.take_profit_px,
+                                    let pnl = cash_after - cash_before;
+                                    let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
+                                    let brier = metrics::brier(clamped.confidence, &[realised]);
+                                    let _ = self.memory.append_calibration(
+                                        clamped.confidence,
+                                        realised,
+                                        brier,
+                                    );
+                                    // A trim that leaves a position is a partial
+                                    // exit: its PnL belongs in edge attribution
+                                    // but must not advance the evolution cadence.
+                                    // A close always ends the thesis, even if the
+                                    // venue left dust behind.
+                                    let remaining_qty = {
+                                        let ledger = self.ledger.read().await;
+                                        clamped
+                                            .coin
+                                            .as_deref()
+                                            .and_then(|coin| ledger.positions.get(coin))
+                                            .map_or(Decimal::ZERO, |pos| pos.qty.abs())
+                                    };
+                                    let fully_closed =
+                                        clamped.action == Action::Close || remaining_qty.is_zero();
+                                    if let Some(coin) = clamped.coin.as_deref() {
+                                        if fully_closed {
+                                            let _ = self.memory.record_trade(
+                                                coin,
+                                                clamped.edge_class.as_str(),
+                                                pnl,
+                                            );
+                                        } else {
+                                            let _ = self.memory.record_partial_trade(
+                                                coin,
+                                                clamped.edge_class.as_str(),
+                                                pnl,
+                                            );
+                                        }
+                                    }
+                                    if let Some(archive) = &self.archive {
+                                        archive.append_daily(
+                                            "calibration",
+                                            &serde_json::json!({
+                                                "ts": chrono::Utc::now().to_rfc3339(),
+                                                "said": clamped.confidence,
+                                                "realised": realised,
+                                                "brier": brier,
+                                                "pnl": pnl.to_string(),
+                                            }),
+                                        );
+                                    }
+                                    if fully_closed {
+                                        if let Some(coin) = clamped.coin.as_deref() {
+                                            if let Ok(Some(thesis)) =
+                                                self.memory.thesis_by_coin(coin)
+                                            {
+                                                if let Some(archive) = &self.archive {
+                                                    archive.append_daily(
+                                                        "theses",
+                                                        &serde_json::json!({
+                                                            "event": "close",
+                                                            "coin": coin,
+                                                            "thesis": thesis.thesis,
+                                                            "invalidation": thesis.invalidation,
+                                                            "edge_class": thesis.edge_class,
+                                                        }),
+                                                    );
+                                                }
+                                            }
+                                            let _ = self.memory.close_thesis(coin);
+                                        }
+                                    }
+                                }
+                                if matches!(clamped.action, Action::Open | Action::Add) {
+                                    if let Some(coin) = clamped.coin.as_deref() {
+                                        let side = match clamped.side.unwrap_or(Side::Long) {
+                                            Side::Long => "long",
+                                            Side::Short => "short",
+                                        };
+                                        let _ = self.memory.upsert_thesis(&Thesis {
+                                            id: 0,
+                                            coin: coin.to_string(),
+                                            side: side.to_string(),
+                                            thesis: clamped.thesis.clone(),
+                                            invalidation: clamped.invalidation.clone(),
+                                            edge_class: clamped.edge_class.as_str().to_string(),
+                                            created: 0,
+                                            closed: false,
+                                            // The stated confidence rides with the
+                                            // thesis: a later stop-guard exit has
+                                            // no decision of its own, and this is
+                                            // the only number it can be scored
+                                            // against.
+                                            confidence: clamped.confidence,
+                                        });
+                                    }
+                                }
+                                if let Some(archive) = &self.archive {
+                                    archive.append_daily(
+                                        "fills",
+                                        &serde_json::json!({
+                                            "symbol": fill.symbol,
+                                            "side": fill.side,
+                                            "qty": fill.qty.to_string(),
+                                            "price": fill.price.to_string(),
+                                            "leverage": fill.leverage,
+                                            "ts": chrono::Utc::now().to_rfc3339(),
+                                        }),
+                                    );
+                                    archive.append_daily(
+                                        "theses",
+                                        &serde_json::json!({
+                                            "event": format!("{:?}", clamped.action).to_lowercase(),
+                                            "coin": clamped.coin,
+                                            "thesis": clamped.thesis,
+                                            "invalidation": clamped.invalidation,
+                                            "edge_class": clamped.edge_class,
+                                            "confidence": clamped.confidence,
+                                        }),
                                     );
                                 }
-                                applied
-                            };
-                            let cash_after = self.ledger.read().await.cash;
-                            if applied.is_ok() && self.cfg.mode == "paper" {
-                                let ledger = self.ledger.read().await.clone();
-                                if let Err(err) =
-                                    self.memory
-                                        .save_ledger("paper", self.cfg.start_cash, &ledger)
-                                {
-                                    tracing::warn!("paper ledger snapshot not saved: {err}");
+                                if matches!(clamped.action, Action::Open | Action::Add) {
+                                    let lev = Decimal::try_from(clamped.leverage.unwrap_or(1.0))
+                                        .unwrap_or(Decimal::ONE)
+                                        .max(Decimal::ONE);
+                                    remaining -= clamped.size_usd.unwrap_or(Decimal::ZERO) / lev;
                                 }
-                            }
-                            if clamped.action == Action::Open {
-                                open_count += 1;
-                            }
-                            if clamped.action == Action::Close && applied.is_ok() {
-                                let pnl = cash_after - cash_before;
-                                let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
-                                let brier = metrics::brier(clamped.confidence, &[realised]);
-                                let _ = self.memory.append_calibration(
-                                    clamped.confidence,
-                                    realised,
-                                    brier,
+                                let _ = self.memory.append_journal(
+                                    "thesis",
+                                    clamped.coin.as_deref(),
+                                    &clamped.thesis,
+                                    "",
+                                    decision_id,
                                 );
+                                self.bus.publish(
+                                    "thesis",
+                                    serde_json::json!({
+                                        "coin": clamped.coin,
+                                        "thesis": clamped.thesis,
+                                        "edge_class": clamped.edge_class,
+                                    }),
+                                );
+                            }
+                            Err(err) => {
                                 if let Some(coin) = clamped.coin.as_deref() {
-                                    let _ = self.memory.record_trade(
+                                    self.record_code_veto(
                                         coin,
-                                        clamped.edge_class.as_str(),
-                                        pnl,
+                                        &format!("exec_error: {err}"),
+                                        decision_id,
                                     );
                                 }
                                 if let Some(archive) = &self.archive {
                                     archive.append_daily(
-                                        "calibration",
+                                        "rejections",
                                         &serde_json::json!({
-                                            "ts": chrono::Utc::now().to_rfc3339(),
-                                            "said": clamped.confidence,
-                                            "realised": realised,
-                                            "brier": brier,
-                                            "pnl": pnl.to_string(),
+                                            "kind": "exec",
+                                            "coin": clamped.coin,
+                                            "reason": err.to_string(),
                                         }),
                                     );
                                 }
-                                if let Some(coin) = clamped.coin.as_deref() {
-                                    if let Ok(Some(thesis)) = self.memory.thesis_by_coin(coin) {
-                                        if let Some(archive) = &self.archive {
-                                            archive.append_daily(
-                                                "theses",
-                                                &serde_json::json!({
-                                                    "event": "close",
-                                                    "coin": coin,
-                                                    "thesis": thesis.thesis,
-                                                    "invalidation": thesis.invalidation,
-                                                    "edge_class": thesis.edge_class,
-                                                }),
-                                            );
-                                        }
-                                    }
-                                    let _ = self.memory.close_thesis(coin);
-                                }
                             }
-                            if matches!(clamped.action, Action::Open | Action::Add) {
-                                if let Some(coin) = clamped.coin.as_deref() {
-                                    let side = match clamped.side.unwrap_or(Side::Long) {
-                                        Side::Long => "long",
-                                        Side::Short => "short",
-                                    };
-                                    let _ = self.memory.upsert_thesis(&Thesis {
-                                        id: 0,
-                                        coin: coin.to_string(),
-                                        side: side.to_string(),
-                                        thesis: clamped.thesis.clone(),
-                                        invalidation: clamped.invalidation.clone(),
-                                        edge_class: clamped.edge_class.as_str().to_string(),
-                                        created: 0,
-                                        closed: false,
-                                        // The stated confidence rides with the
-                                        // thesis: a later stop-guard exit has
-                                        // no decision of its own, and this is
-                                        // the only number it can be scored
-                                        // against.
-                                        confidence: clamped.confidence,
-                                    });
-                                }
-                            }
-                            if let Some(archive) = &self.archive {
-                                archive.append_daily(
-                                    "fills",
-                                    &serde_json::json!({
-                                        "symbol": fill.symbol,
-                                        "side": fill.side,
-                                        "qty": fill.qty.to_string(),
-                                        "price": fill.price.to_string(),
-                                        "leverage": fill.leverage,
-                                        "ts": chrono::Utc::now().to_rfc3339(),
-                                    }),
+                        }
+                    }
+                    Err(reason) => {
+                        if let Some(coin) = intent.coin.as_deref() {
+                            if reason == RejectReason::NoPosition {
+                                // The guard may have closed the coin while the
+                                // model was thinking. An exit with nothing left
+                                // to exit never became an order, so it is not a
+                                // code refusal: the veto card would blame the
+                                // code for a race the guard legitimately won.
+                                let _ = self.memory.append_journal(
+                                    "hold",
+                                    Some(coin),
+                                    "exit skipped: position already closed",
+                                    "",
+                                    decision_id,
                                 );
-                                archive.append_daily(
-                                    "theses",
-                                    &serde_json::json!({
-                                        "event": format!("{:?}", clamped.action).to_lowercase(),
-                                        "coin": clamped.coin,
-                                        "thesis": clamped.thesis,
-                                        "invalidation": clamped.invalidation,
-                                        "edge_class": clamped.edge_class,
-                                        "confidence": clamped.confidence,
-                                    }),
-                                );
+                            } else {
+                                self.record_code_veto(coin, reason.code(), decision_id);
                             }
-                            let lev = Decimal::try_from(clamped.leverage.unwrap_or(1.0))
-                                .unwrap_or(Decimal::ONE)
-                                .max(Decimal::ONE);
-                            remaining -= clamped.size_usd.unwrap_or(Decimal::ZERO) / lev;
-                            let _ = self.memory.append_journal(
-                                "thesis",
-                                clamped.coin.as_deref(),
-                                &clamped.thesis,
-                                "",
-                                decision_id,
-                            );
-                            self.bus.publish(
-                                "thesis",
-                                serde_json::json!({
-                                    "coin": clamped.coin,
-                                    "thesis": clamped.thesis,
-                                    "edge_class": clamped.edge_class,
+                        }
+                        if let Some(archive) = &self.archive {
+                            archive.append_daily(
+                                "rejections",
+                                &serde_json::json!({
+                                    "kind": "physical",
+                                    "coin": intent.coin,
+                                    "reason": reason.code(),
                                 }),
                             );
                         }
-                        Err(err) => {
-                            if let Some(coin) = clamped.coin.as_deref() {
-                                self.record_code_veto(
-                                    coin,
-                                    &format!("exec_error: {err}"),
-                                    decision_id,
-                                );
-                            }
-                            if let Some(archive) = &self.archive {
-                                archive.append_daily(
-                                    "rejections",
-                                    &serde_json::json!({
-                                        "kind": "exec",
-                                        "coin": clamped.coin,
-                                        "reason": err.to_string(),
-                                    }),
-                                );
-                            }
-                        }
-                    }
-                }
-                Err(reason) => {
-                    if let Some(coin) = intent.coin.as_deref() {
-                        self.record_code_veto(coin, reason.code(), decision_id);
-                    }
-                    if let Some(archive) = &self.archive {
-                        archive.append_daily(
-                            "rejections",
-                            &serde_json::json!({
-                                "kind": "physical",
-                                "coin": intent.coin,
-                                "reason": reason.code(),
-                            }),
-                        );
                     }
                 }
             }
@@ -1008,7 +1167,9 @@ impl QueenLoop {
     }
 
     async fn propose_playbook(&self, marks: &HashMap<String, Decimal>) -> Option<String> {
-        let ledger = self.ledger.read().await;
+        // A clone, not a read guard: the guard would be held across the model
+        // turn and block every writer for its whole duration.
+        let ledger = self.ledger.read().await.clone();
         let spawned = AtomicUsize::new(0);
         let ctx = ToolCtx {
             memory: &self.memory,
@@ -1034,7 +1195,9 @@ impl QueenLoop {
         marks: &HashMap<String, Decimal>,
         playbook: &str,
     ) -> QueenDecision {
-        let ledger = self.ledger.read().await;
+        // See `propose_playbook`: never hold the ledger read guard across the
+        // model turn.
+        let ledger = self.ledger.read().await.clone();
         let spawned = AtomicUsize::new(0);
         let ctx = ToolCtx {
             memory: &self.memory,
@@ -1173,10 +1336,16 @@ impl QueenLoop {
     }
 
     async fn archive_metrics(&self) {
+        let snapshot = self.snapshot.read().await.clone();
+        let equity = snapshot.equity;
+        // Track the high-water mark even when archiving is off: the dashboard's
+        // drawdown reads the same number.
+        let peak = self.observe_peak(equity, snapshot.start_equity);
+        let drawdown = peak - equity;
+
         let Some(archive) = &self.archive else {
             return;
         };
-        let snapshot = self.snapshot.read().await.clone();
         let (samples, mean_brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
         let trades = self.memory.closed_trades(10_000).unwrap_or_default();
         let attribution = metrics::edge_attribution(&trades);
@@ -1190,18 +1359,6 @@ impl QueenLoop {
                 }),
             );
         }
-        let equity = snapshot.equity;
-        let peak = {
-            let mut peak = self
-                .peak_equity
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if equity > *peak {
-                *peak = equity;
-            }
-            *peak
-        };
-        let drawdown = peak - equity;
         archive.write_json(
             &format!("metrics/daily-{}.json", crate::archive::utc_day()),
             &serde_json::json!({
@@ -1228,6 +1385,35 @@ impl QueenLoop {
                 },
             }),
         );
+    }
+
+    /// Advance and persist the equity high-water mark. The starting cash is a
+    /// floor: before the first profitable sample the peak is the account's
+    /// opening equity, not zero.
+    fn observe_peak(&self, equity: Decimal, start: Decimal) -> Decimal {
+        let floor = if start > Decimal::ZERO {
+            start
+        } else {
+            self.cfg.start_cash
+        };
+        let mut peak = self
+            .peak_equity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = *peak;
+        *peak = (*peak).max(equity).max(floor);
+        let value = *peak;
+        drop(peak);
+        // Writing the peak is a synchronous SQLite call on a path the loop
+        // walks every cycle, so only pay for it when the number moved — or on
+        // the first sample, which must land even if it equals the floor.
+        let first = !self.peak_persisted.swap(true, Ordering::Relaxed);
+        if value != previous || first {
+            let _ = self
+                .memory
+                .set_meta("metrics:peak_equity", &value.to_string());
+        }
+        value
     }
 
     async fn archive_equity(&self) {
@@ -1335,8 +1521,17 @@ impl QueenLoop {
         }
         let last_review = self.last_review_at.load(Ordering::Relaxed);
         snap.last_cycle_at = (last_review > 0).then_some(last_review);
-        snap.next_review_at = if last_review > 0 && self.cfg.review_secs > 0 {
-            Some(last_review.saturating_add(i64::try_from(self.cfg.review_secs).unwrap_or(0)))
+        // The ETA is for the scheduled review, not the last event-driven
+        // cycle. Reading `last_review_at` here made the ETA slide forward on
+        // every candle close while the review itself never ran.
+        //
+        // The runner floors the cadence at ten seconds, so the ETA uses the
+        // same floor: a configured zero would otherwise report "paused" while
+        // reviews still fired every ten seconds.
+        let last_scheduled = self.last_scheduled_review_at.load(Ordering::Relaxed);
+        let review_secs = self.cfg.review_secs.max(10);
+        snap.next_review_at = if last_scheduled > 0 {
+            Some(last_scheduled.saturating_add(i64::try_from(review_secs).unwrap_or(0)))
         } else {
             None
         };
@@ -1401,6 +1596,47 @@ impl QueenLoop {
         );
     }
 
+    /// Run the exit guard on its own cadence so a slow model cycle cannot
+    /// postpone a stop. Only held coins' marks are refreshed; the main loop
+    /// still does the full watchlist sweep.
+    pub async fn guard_loop(self: Arc<Self>, shutdown: CancellationToken) {
+        if self.guard.is_none() {
+            // No guard to run. Idle until shutdown: the runner watches this
+            // task and must not read "nothing to do" as "the guard died".
+            shutdown.cancelled().await;
+            return;
+        }
+        let mut tick = tokio::time::interval(Duration::from_secs(self.cfg.tick_secs.max(1)));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                _ = tick.tick() => {
+                    self.refresh_position_marks().await;
+                    self.guard_tick().await;
+                }
+            }
+        }
+    }
+
+    /// Refresh only the marks the guard needs: the held coins.
+    pub async fn refresh_position_marks(&self) {
+        let Some(market) = self.market.clone() else {
+            return;
+        };
+        let symbols: Vec<String> = self.ledger.read().await.positions.keys().cloned().collect();
+        for symbol in symbols {
+            if let Ok(ticker) = market.ticker(&symbol).await {
+                self.marks
+                    .write()
+                    .await
+                    .insert(symbol, ticker.stop_reference());
+                self.market_updated_at
+                    .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Event-driven runner: review timer, candle close, ATR move, stop
     /// proximity, funding flip, and material news on a watched coin.
     pub async fn run(self: Arc<Self>, shutdown: CancellationToken) {
@@ -1410,7 +1646,11 @@ impl QueenLoop {
         tracing::info!("queen loop started (venue={})", self.venue.is_some());
         let mut tick =
             tokio::time::interval(std::time::Duration::from_secs(self.cfg.tick_secs.max(1)));
-        let mut last_review = Instant::now();
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let guard = self.clone();
+        let guard_shutdown = shutdown.clone();
+        let mut guard_task = tokio::spawn(guard.guard_loop(guard_shutdown));
+        let mut clock = LoopClock::new(Instant::now());
         let mut last_marks: HashMap<String, Decimal> = HashMap::new();
         let mut last_funding: HashMap<String, Decimal> = HashMap::new();
         let mut last_candle: HashMap<String, i64> = HashMap::new();
@@ -1419,6 +1659,15 @@ impl QueenLoop {
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => break,
+                // A dead exit guard is worse than no engine: stop the loop
+                // rather than keep trading with stops that are no longer
+                // enforced.
+                result = &mut guard_task => {
+                    if let Err(err) = result {
+                        tracing::error!("exit guard task failed: {err}");
+                    }
+                    break;
+                }
                 _ = tick.tick() => {
                     let Some(venue) = self.venue.clone() else {
                         self.bus.publish("review_due", serde_json::json!({}));
@@ -1427,17 +1676,11 @@ impl QueenLoop {
                     };
 
                     // The review timer is the one trigger the perception gate
-                    // cannot veto, so it is tracked separately from the
-                    // event-driven triggers.
-                    let review_due = last_review.elapsed()
-                        >= Duration::from_secs(self.cfg.review_secs.max(10));
+                    // cannot veto. It is kept apart from the event-driven
+                    // triggers: an event cycle must not postpone the review.
+                    let tick_now = Instant::now();
+                    let review_due = clock.review_due(tick_now, self.cfg.review_secs);
                     let mut due = review_due;
-                    tracing::debug!(
-                        "queen tick elapsed={:?} due={} review_secs={}",
-                        last_review.elapsed(),
-                        due,
-                        self.cfg.review_secs
-                    );
 
                     let positions: Vec<(String, Option<Decimal>)> = self
                         .ledger
@@ -1453,33 +1696,94 @@ impl QueenLoop {
                             watched.push(symbol.clone());
                         }
                     }
+                    let stops: HashMap<&str, Option<Decimal>> = positions
+                        .iter()
+                        .map(|(symbol, stop)| (symbol.as_str(), *stop))
+                        .collect();
 
                     if let Some(market) = self.market.clone() {
-                        for (symbol, stop) in &positions {
-                            if let Ok(ticker) = market.ticker(symbol).await {
-                                self.market_updated_at
-                                    .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
-                                // The mark drives the stop guard and the equity
-                                // curve, and the live venue triggers its
-                                // resting stops on the mark too. Paper must
-                                // judge the same price or the two diverge.
-                                let mark = ticker.stop_reference();
-                                self.marks.write().await.insert(symbol.clone(), mark);
-                                let prev = last_marks.insert(symbol.clone(), mark);
-                                if let Ok(candles) = market
-                                    .candles(symbol, &self.cfg.trigger_candle, 20)
-                                    .await
-                                {
+                        // One pass per watched symbol. Held symbols used to be
+                        // fetched twice, once for the stop/ATR data and again
+                        // for the candle-close check, which doubled the
+                        // funding and candle calls against the venue each tick.
+                        for symbol in &watched {
+                            let is_position = stops.contains_key(symbol.as_str());
+                            let stop = stops.get(symbol.as_str()).copied().flatten();
+
+                            // The mark drives the stop guard and the equity
+                            // curve, and the live venue triggers its resting
+                            // stops on the mark too. Paper must judge the same
+                            // price or the two diverge. Only a held coin needs
+                            // a ticker; the watchlist reads the candle close.
+                            //
+                            // With a guard running, its own task already
+                            // refreshes the held marks every tick so a stop is
+                            // judged on a live price while the model thinks.
+                            // Fetching the same ticker again here doubles the
+                            // venue calls and lets two writers race inside one
+                            // tick: the older price can land after the guard's.
+                            // Read what the guard wrote instead.
+                            let mut mark = None;
+                            let mut prev_mark = None;
+                            if is_position {
+                                let price = if self.guard.is_some() {
+                                    self.marks.read().await.get(symbol.as_str()).copied()
+                                } else {
+                                    match market.ticker(symbol).await {
+                                        Ok(ticker) => {
+                                            self.market_updated_at.store(
+                                                chrono::Utc::now().timestamp(),
+                                                Ordering::Relaxed,
+                                            );
+                                            let price = ticker.stop_reference();
+                                            self.marks
+                                                .write()
+                                                .await
+                                                .insert(symbol.clone(), price);
+                                            Some(price)
+                                        }
+                                        Err(_) => None,
+                                    }
+                                };
+                                if let Some(price) = price {
+                                    prev_mark = last_marks.insert(symbol.clone(), price);
+                                    mark = Some(price);
+                                }
+                            }
+
+                            if let Ok(candles) = market
+                                .candles(symbol, &self.cfg.trigger_candle, 20)
+                                .await
+                            {
+                                // Candle close: the first sample seeds the
+                                // clock, the next bar fires.
+                                if let Some(last) = candles.last() {
+                                    if let Some(prev) = last_candle.get(symbol) {
+                                        if *prev != last.open_time {
+                                            due = true;
+                                        }
+                                    }
+                                    last_candle.insert(symbol.clone(), last.open_time);
+                                    self.market_updated_at.store(
+                                        chrono::Utc::now().timestamp(),
+                                        Ordering::Relaxed,
+                                    );
+                                    self.marks
+                                        .write()
+                                        .await
+                                        .insert(symbol.clone(), last.close);
+                                }
+                                if let Some(price) = mark {
                                     let atr = triggers::atr(&candles, 14);
-                                    if let Some(prev) = prev {
-                                        if triggers::moved(prev, mark, atr, self.cfg.move_atr) {
+                                    if let Some(prev) = prev_mark {
+                                        if triggers::moved(prev, price, atr, self.cfg.move_atr) {
                                             due = true;
                                         }
                                     }
                                     if let Some(stop) = stop {
                                         if triggers::stop_near(
-                                            mark,
-                                            *stop,
+                                            price,
+                                            stop,
                                             atr,
                                             self.cfg.stop_proximity_atr,
                                         ) {
@@ -1488,47 +1792,20 @@ impl QueenLoop {
                                     }
                                 }
                             }
+
                             if let Ok(funding) = market.funding(symbol).await {
                                 self.funding
                                     .write()
                                     .await
                                     .insert(symbol.clone(), funding.rate);
                                 let prev = last_funding.insert(symbol.clone(), funding.rate);
-                                if let Some(prev) = prev {
-                                    if triggers::funding_flipped(prev, funding.rate) {
-                                        due = true;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Candle close on the watchlist (and held symbols):
-                        // the first sample seeds the clock, the next bar fires.
-                        for symbol in &watched {
-                            if let Ok(candles) = market
-                                .candles(symbol, &self.cfg.trigger_candle, 2)
-                                .await
-                            {
-                                if let Some(last) = candles.last() {
-                                    if let Some(prev) = last_candle.get(symbol) {
-                                        if *prev != last.open_time {
+                                if is_position {
+                                    if let Some(prev) = prev {
+                                        if triggers::funding_flipped(prev, funding.rate) {
                                             due = true;
                                         }
                                     }
-                                    last_candle.insert(symbol.clone(), last.open_time);
-                                    self.market_updated_at
-                                        .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
-                                    self.marks
-                                        .write()
-                                        .await
-                                        .insert(symbol.clone(), last.close);
                                 }
-                            }
-                            if let Ok(funding) = market.funding(symbol).await {
-                                self.funding
-                                    .write()
-                                    .await
-                                    .insert(symbol.clone(), funding.rate);
                             }
                         }
                     }
@@ -1553,14 +1830,25 @@ impl QueenLoop {
                         }
                     }
 
-                    // Exit authority runs before the model: a breached stop
-                    // closes even when no cycle is due.
-                    self.guard_tick().await;
+                    tracing::debug!(
+                        "queen tick elapsed={:?} review_due={} due={} review_secs={}",
+                        clock.cycle_elapsed(tick_now),
+                        review_due,
+                        due,
+                        self.cfg.review_secs
+                    );
 
+                    // Exit authority lives on its own task: a model turn can
+                    // run for minutes, and a stop breached during it must not
+                    // wait for the cycle to return.
                     if due {
-                        last_review = Instant::now();
-                        self.last_review_at
-                            .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+                        let cycle_at = chrono::Utc::now().timestamp();
+                        clock.note_cycle(Instant::now(), review_due);
+                        self.last_review_at.store(cycle_at, Ordering::Relaxed);
+                        if review_due {
+                            self.last_scheduled_review_at
+                                .store(cycle_at, Ordering::Relaxed);
+                        }
                         let marks = self.marks.read().await.clone();
                         let margin = self.ledger.read().await.free_margin(&marks);
                         self.cycle_with(venue.as_ref(), margin, review_due).await;
@@ -1572,11 +1860,46 @@ impl QueenLoop {
                 }
             }
         }
+        guard_task.abort();
+    }
+}
+
+/// The two cadences the runner keeps.
+///
+/// Every cycle moves `last_cycle`; only a scheduled review moves
+/// `last_scheduled_review`. Event-driven cycles must not postpone the review,
+/// or a busy market starves the one review the perception gate cannot veto.
+struct LoopClock {
+    last_cycle: Instant,
+    last_scheduled_review: Instant,
+}
+
+impl LoopClock {
+    fn new(now: Instant) -> Self {
+        Self {
+            last_cycle: now,
+            last_scheduled_review: now,
+        }
+    }
+
+    fn cycle_elapsed(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.last_cycle)
+    }
+
+    fn review_due(&self, now: Instant, review_secs: u64) -> bool {
+        now.saturating_duration_since(self.last_scheduled_review)
+            >= Duration::from_secs(review_secs.max(10))
+    }
+
+    fn note_cycle(&mut self, now: Instant, scheduled_review: bool) {
+        self.last_cycle = now;
+        if scheduled_review {
+            self.last_scheduled_review = now;
+        }
     }
 }
 
 struct FixedMargin(Decimal);
-
 impl MarginView for FixedMargin {
     fn remaining(&self) -> Decimal {
         self.0
@@ -1618,16 +1941,14 @@ impl VenueView for LedgerVenue<'_> {
         // this system has. The order carries the exact quantity, so the fill
         // price does not change how much leaves the book.
         self.marks.get(symbol).copied().unwrap_or_else(|| {
-            self.positions
-                .get(symbol)
-                .map_or(Decimal::ZERO, |size| {
-                    let qty = self.qtys.get(symbol).copied().unwrap_or(Decimal::ZERO);
-                    if qty.is_zero() {
-                        Decimal::ZERO
-                    } else {
-                        *size / qty
-                    }
-                })
+            self.positions.get(symbol).map_or(Decimal::ZERO, |size| {
+                let qty = self.qtys.get(symbol).copied().unwrap_or(Decimal::ZERO);
+                if qty.is_zero() {
+                    Decimal::ZERO
+                } else {
+                    *size / qty
+                }
+            })
         })
     }
     fn position_side(&self, symbol: &str) -> Option<Side> {
@@ -1642,11 +1963,7 @@ impl VenueView for LedgerVenue<'_> {
 ///
 /// A coin with no memos is uncovered, not neutral. The stop-breach guard
 /// protects every held position each tick, independent of this rotation.
-fn fanout_specs(
-    ledger: &Ledger,
-    watchlist: &[String],
-    round: usize,
-) -> Vec<WorkerSpec> {
+fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<WorkerSpec> {
     let mut rotation: Vec<String> = watchlist.to_vec();
     for pos in ledger.positions.values() {
         if !rotation.contains(&pos.symbol) {
@@ -1678,7 +1995,10 @@ fn fanout_specs(
 /// evidence must cover the trade being sized, so a coin the Queen names is
 /// sensed before the sizing gate reads it. A coin already covered is skipped
 /// so it is not paid for twice.
-fn decision_specs(decision: &QueenDecision, covered: &std::collections::HashSet<&str>) -> Vec<WorkerSpec> {
+fn decision_specs(
+    decision: &QueenDecision,
+    covered: &std::collections::HashSet<&str>,
+) -> Vec<WorkerSpec> {
     let mut specs = Vec::new();
     for intent in &decision.actions {
         let Some(coin) = intent.coin.as_deref() else {
@@ -1717,10 +2037,7 @@ fn to_order(intent: &QueenIntent, ledger: &Ledger, marks: &HashMap<String, Decim
                     pos.qty.abs()
                 } else {
                     let notional = intent.size_usd.unwrap_or(Decimal::ZERO);
-                    let mark = marks
-                        .get(&pos.symbol)
-                        .copied()
-                        .unwrap_or(pos.entry);
+                    let mark = marks.get(&pos.symbol).copied().unwrap_or(pos.entry);
                     if mark.is_zero() {
                         Decimal::ZERO
                     } else {
@@ -1755,6 +2072,142 @@ mod tests {
             .find(|c| spec.question.contains(**c))
             .expect("spec question names a known coin");
         (*coin).to_string()
+    }
+
+    /// Event-driven cycles must not move the review timer. If they do, a
+    /// market that wakes the Queen every 15 minutes can starve the one review
+    /// the perception gate is not allowed to veto.
+    #[test]
+    fn event_cycles_do_not_postpone_the_scheduled_review() {
+        let t0 = Instant::now();
+        let mut clock = LoopClock::new(t0);
+        clock.note_cycle(t0 + Duration::from_secs(30), false);
+        clock.note_cycle(t0 + Duration::from_secs(90), false);
+
+        assert!(!clock.review_due(t0 + Duration::from_secs(3_599), 3_600));
+        assert!(clock.review_due(t0 + Duration::from_secs(3_600), 3_600));
+    }
+
+    #[test]
+    fn a_scheduled_review_restarts_the_review_clock() {
+        let t0 = Instant::now();
+        let mut clock = LoopClock::new(t0);
+        clock.note_cycle(t0 + Duration::from_secs(3_600), true);
+
+        assert!(!clock.review_due(t0 + Duration::from_secs(3_700), 3_600));
+        assert!(clock.review_due(t0 + Duration::from_secs(7_200), 3_600));
+    }
+
+    struct StubExec;
+
+    #[async_trait]
+    impl Executor for StubExec {
+        async fn place(
+            &self,
+            _req: OrderReq,
+        ) -> Result<crate::exchange::types::Fill, crate::exchange::types::ExchangeError> {
+            Err(crate::exchange::types::ExchangeError::Other(
+                "unused".into(),
+            ))
+        }
+    }
+
+    struct StubMaker;
+
+    #[async_trait]
+    impl DecisionMaker for StubMaker {
+        async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+            QueenDecision::hold("stub")
+        }
+    }
+
+    /// A drawdown must be measured from the account's starting equity, not
+    /// from the highest point seen since the last restart. The peak is
+    /// persisted so a restart cannot hide a drawdown either.
+    #[tokio::test]
+    async fn drawdown_peak_is_seeded_from_start_cash_and_persisted() {
+        let memory = Arc::new(Memory::in_memory().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let archive = Arc::new(crate::archive::Archive::new(dir.path(), "paper", 1));
+        let cfg = LoopConfig {
+            start_cash: Decimal::from(500),
+            ..LoopConfig::default()
+        };
+        let queen = QueenLoop::new(
+            memory.clone(),
+            Arc::new(StubExec),
+            Box::new(StubMaker),
+            cfg.clone(),
+        )
+        .with_archive(archive);
+        *queen.ledger.write().await = Ledger {
+            cash: Decimal::from(400),
+            ..Ledger::default()
+        };
+        {
+            let mut snap = queen.snapshot.write().await;
+            snap.start_equity = Decimal::from(500);
+            snap.equity = Decimal::from(400);
+        }
+
+        queen.archive_metrics().await;
+
+        assert_eq!(
+            *queen.peak_equity.lock().unwrap(),
+            Decimal::from(500),
+            "the peak is the starting equity, not the first sample"
+        );
+        let restarted = QueenLoop::new(
+            memory,
+            Arc::new(StubExec),
+            Box::new(StubMaker),
+            LoopConfig {
+                start_cash: Decimal::from(400),
+                ..cfg
+            },
+        );
+        assert_eq!(
+            *restarted.peak_equity.lock().unwrap(),
+            Decimal::from(500),
+            "the peak survives a restart"
+        );
+    }
+
+    /// A drawdown is measured from the high-water mark, so the peak may only
+    /// move up, and the persisted number has to follow it. The meta write is
+    /// skipped when nothing changed; the value must still be the peak.
+    #[tokio::test]
+    async fn the_peak_never_regresses_and_is_persisted() {
+        let memory = Arc::new(Memory::in_memory().unwrap());
+        let queen = QueenLoop::new(
+            memory.clone(),
+            Arc::new(StubExec),
+            Box::new(StubMaker),
+            LoopConfig {
+                start_cash: Decimal::from(500),
+                ..LoopConfig::default()
+            },
+        );
+
+        for equity in [400, 650, 300] {
+            {
+                let mut snap = queen.snapshot.write().await;
+                snap.start_equity = Decimal::from(500);
+                snap.equity = Decimal::from(equity);
+            }
+            queen.archive_metrics().await;
+        }
+
+        assert_eq!(
+            *queen.peak_equity.lock().unwrap(),
+            Decimal::from(650),
+            "a lower equity must not lower the high-water mark"
+        );
+        assert_eq!(
+            memory.meta("metrics:peak_equity").unwrap().as_deref(),
+            Some("650"),
+            "the persisted peak is the peak the board reads"
+        );
     }
 
     #[test]

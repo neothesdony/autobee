@@ -711,7 +711,8 @@ impl Memory {
             out.push('\n');
         }
 
-        let (count, brier) = self.calibration_summary()?;        out.push_str(&format!(
+        let (count, brier) = self.calibration_summary()?;
+        out.push_str(&format!(
             "CALIBRATION: {count} samples, mean brier {brier:.3}\n"
         ));
 
@@ -734,15 +735,36 @@ impl Memory {
         Ok(())
     }
 
+    /// Record the realised PnL of a partial exit. The row participates in
+    /// edge attribution but not in `closed_count`, which drives evolution.
+    pub fn record_partial_trade(
+        &self,
+        coin: &str,
+        edge_class: &str,
+        pnl: Decimal,
+    ) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO queen_trades (ts, coin, edge_class, pnl, partial)
+             VALUES (?1, ?2, ?3, ?4, 1)",
+            params![now(), coin, edge_class, pnl.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn closed_count(&self) -> rusqlite::Result<i64> {
         let conn = self.guard();
-        conn.query_row("SELECT COUNT(*) FROM queen_trades", [], |row| row.get(0))
+        conn.query_row(
+            "SELECT COUNT(*) FROM queen_trades WHERE partial = 0",
+            [],
+            |row| row.get(0),
+        )
     }
 
     pub fn closed_trades(&self, limit: usize) -> rusqlite::Result<Vec<ClosedTrade>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT coin, edge_class, pnl, ts
+            "SELECT coin, edge_class, pnl, ts, partial
              FROM queen_trades ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
@@ -754,6 +776,7 @@ impl Memory {
                 edge_class: EdgeClass::parse(&edge).unwrap_or(EdgeClass::Other),
                 pnl: pnl.parse().unwrap_or(Decimal::ZERO),
                 ts: row.get(3)?,
+                partial: row.get::<_, i64>(4)? != 0,
             })
         })?;
         rows.collect()

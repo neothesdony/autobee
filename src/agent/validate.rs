@@ -123,6 +123,10 @@ pub enum RejectReason {
     /// would flip the position and clear its protection.
     OpposingSide,
     BadIntent,
+    /// The exit names a coin with no open position. The guard may have closed
+    /// it while the model was thinking, so this is a stale instruction rather
+    /// than a trade the code refused.
+    NoPosition,
 }
 
 impl RejectReason {
@@ -136,6 +140,7 @@ impl RejectReason {
             Self::ReduceOnlyExceedsPosition => "reduce_only_exceeds_position",
             Self::OpposingSide => "opposing_side",
             Self::BadIntent => "bad_intent",
+            Self::NoPosition => "no_position",
         }
     }
 }
@@ -156,7 +161,10 @@ pub fn physical_validate(
     let Some(coin) = intent.coin.clone() else {
         return Err(RejectReason::BadIntent);
     };
-    if !venue.symbol_exists(&coin) {
+    // A hold is not an order. The Queen may use it to record a macro read or
+    // to update protection on a coin the venue does not list; that is not a
+    // code refusal and must not pollute the veto card.
+    if intent.action != Action::Hold && !venue.symbol_exists(&coin) {
         return Err(RejectReason::UnknownSymbol);
     }
     // New exposure is USDT-quoted only; exits stay available for any legacy
@@ -219,7 +227,7 @@ pub fn physical_validate(
             // not allowed to become a zero-quantity no-op.
             let qty = venue.position_qty(&coin);
             if qty <= Decimal::ZERO {
-                return Err(RejectReason::BadIntent);
+                return Err(RejectReason::NoPosition);
             }
             let mark = venue.position_mark(&coin);
             if mark <= Decimal::ZERO {
@@ -255,7 +263,7 @@ pub fn physical_validate(
             }
             let qty = venue.position_qty(&coin);
             if qty <= Decimal::ZERO {
-                return Err(RejectReason::BadIntent);
+                return Err(RejectReason::NoPosition);
             }
             if size > qty * mark {
                 return Err(RejectReason::ReduceOnlyExceedsPosition);

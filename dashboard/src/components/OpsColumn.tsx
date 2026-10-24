@@ -74,6 +74,7 @@ function RecentTradesCard({ snapshot }: { snapshot: Snapshot | null }) {
               <div className="trade-row" key={`${trade.coin}-${trade.ts}-${i}`}>
                 <span className="trade-coin">{trade.coin}</span>
                 <Chip tone="violet">{trade.edge_class}</Chip>
+                {trade.partial ? <Chip tone="neutral">trim</Chip> : null}
                 <span className="dim num">{ago(trade.ts)}</span>
                 <span className={`num ${pnl >= 0 ? "good" : "bad"}`}>{signedUsd(pnl)}</span>
               </div>

@@ -358,10 +358,13 @@ AGENT_WORKERS_MAX=4
 AGENT_WORKERS_PER_DECISION=4
 AGENT_WORKER_TOKENS=2000
 AGENT_WORKER_DEADLINE_MS=20000
-AGENT_SELF_EDIT=true
 AGENT_EVOLVE_TRADES=50
 AGENT_SHADOW_TRADES=25
 ```
+
+> **Removed after this draft:** `AGENT_SELF_EDIT` is gone (the playbook path is
+> gated by calibration now, not self-direction); `AGENT_CONTEXT_TOKENS` is still
+> read by the model maker but no longer part of the loop's config.
 
 Config is parsed manually in Rust (no zod) — a missing or malformed key fails startup with an error naming the key. `AGENT_PROVIDER=typesafe` selects Jev for perception; `AGENT_DEEP_PROVIDER` selects the OpenAI-compatible chat base URL for the tool loop.
 

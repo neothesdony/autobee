@@ -358,13 +358,11 @@ pub fn init(
             max_positions: cfg.agent_max_positions,
             review_secs: cfg.agent_review_min * 60,
             tick_secs: cfg.agent_tick_secs,
-            context_tokens: cfg.agent_context_tokens,
             trigger_candle: cfg.agent_trigger_candle.clone(),
             move_atr: cfg.agent_move_atr,
             stop_proximity_atr: cfg.agent_stop_proximity_atr,
             evolve_trades: cfg.agent_evolve_trades,
             shadow_trades: cfg.agent_shadow_trades,
-            self_edit: cfg.agent_self_edit,
             supersede_brier: cfg.agent_supersede_brier,
             evolve_min_trades: cfg.agent_evolve_min_trades,
             supersede_min_samples: cfg.agent_supersede_min_samples,
@@ -447,7 +445,10 @@ mod tests {
     #[test]
     fn the_system_prompt_states_the_quorum_rule() {
         assert!(SYSTEM.contains("two of the three evidence channels"));
-        assert!(SYSTEM.contains("price structure"), "the prompt must name the price structure's two readings");
+        assert!(
+            SYSTEM.contains("price structure"),
+            "the prompt must name the price structure's two readings"
+        );
     }
 
     #[test]
