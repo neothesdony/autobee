@@ -397,6 +397,13 @@ impl RssNews {
             return Vec::new();
         }
 
+        // Newest first across every feed, not feed by feed. The snapshot
+        // shows the first few headlines and the news trigger keys on the
+        // first one, so this order decides both what the board reads and
+        // what counts as new. Sorted this way a feed that stops publishing
+        // sinks down the list instead of pinning the top of it.
+        out.sort_by_key(|headline| std::cmp::Reverse(headline.ts));
+
         *self
             .cache
             .lock()
