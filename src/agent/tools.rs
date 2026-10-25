@@ -9,7 +9,7 @@ use crate::agent::perception::Judge;
 use crate::agent::workers::{WorkerService, WorkerSpec, announce_spawn, record_memo};
 use crate::archive::Archive;
 use crate::events::EventBus;
-use crate::exchange::types::{Executor, MarketApi, OrderReq, Side, is_usdt_pair};
+use crate::exchange::types::{Executor, MarketApi, is_usdt_pair};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
 
@@ -658,32 +658,16 @@ async fn call_inner(
             Ok(ToolOutput(json!({ "memo": memo, "memo_id": memo_id })))
         }
         ToolName::Order => {
-            let executor = ctx
-                .executor
-                .ok_or_else(|| ToolError::new(ToolErrorCode::NoExecutor, "no executor"))?;
-            let req = order_arg(&args)?;
-            let fill = executor
-                .place(req)
-                .await
-                .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
-            if let Some(archive) = ctx.archive {
-                archive.append_daily(
-                    "fills",
-                    &json!({
-                        "symbol": fill.symbol,
-                        "side": fill.side,
-                        "qty": fill.qty.to_string(),
-                        "price": fill.price.to_string(),
-                        "ts": chrono::Utc::now().to_rfc3339(),
-                    }),
-                );
-            }
-            Ok(ToolOutput(json!({
-                "symbol": fill.symbol,
-                "side": fill.side,
-                "qty": fill.qty.to_string(),
-                "price": fill.price.to_string(),
-            })))
+            // Orders are not a model tool. The Queen returns `actions` and the
+            // engine runs them through check_decision + physical_validate; a
+            // model-reachable order path would bypass both, and the executor
+            // in this context is the live one. The name is kept so a
+            // hallucinated call gets an explicit refusal rather than an
+            // "unknown tool" that invites a retry.
+            Err(ToolError::new(
+                ToolErrorCode::NotAvailable,
+                "orders are not a model tool; return an action instead",
+            ))
         }
     }
 }
@@ -695,42 +679,3 @@ fn str_arg(args: &Value, key: &str) -> Result<String, ToolError> {
         .ok_or_else(|| ToolError::new(ToolErrorCode::BadArgs, format!("missing string arg: {key}")))
 }
 
-fn order_arg(args: &Value) -> Result<OrderReq, ToolError> {
-    let symbol = str_arg(args, "coin")?;
-    let side = match args.get("side").and_then(Value::as_str) {
-        Some("long") => Side::Long,
-        Some("short") => Side::Short,
-        _ => {
-            return Err(ToolError::new(
-                ToolErrorCode::BadArgs,
-                "side must be long|short",
-            ));
-        }
-    };
-    let notional = args
-        .get("notional")
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse::<Decimal>().ok())
-        .ok_or_else(|| {
-            ToolError::new(ToolErrorCode::BadArgs, "notional must be a decimal string")
-        })?;
-    Ok(OrderReq {
-        symbol,
-        side,
-        notional,
-        reduce_qty: None,
-        leverage: args.get("leverage").and_then(Value::as_f64).unwrap_or(1.0),
-        stop_px: args
-            .get("stop_px")
-            .and_then(Value::as_str)
-            .and_then(|s| s.parse().ok()),
-        take_profit_px: args
-            .get("take_profit_px")
-            .and_then(Value::as_str)
-            .and_then(|s| s.parse().ok()),
-        reduce_only: args
-            .get("reduce_only")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-    })
-}

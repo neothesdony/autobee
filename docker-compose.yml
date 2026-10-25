@@ -76,14 +76,18 @@ services:
       AGENT_USD_PER_MTOK_OUT: ${AGENT_USD_PER_MTOK_OUT:-0.60}
       AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-10}
       AGENT_MAX_POSITIONS: ${AGENT_MAX_POSITIONS:-10}
-      # The Queen rewrites its own playbook. Off by default: a process
-      # change is the highest-stakes edit in the system.
-      AGENT_SELF_EDIT: ${AGENT_SELF_EDIT:-false}
       AGENT_WATCHLIST: ${AGENT_WATCHLIST:-BTCUSDT,ETHUSDT}
       AGENT_WATCHLIST_AUTO: ${AGENT_WATCHLIST_AUTO:-false}
       AGENT_WATCHLIST_MAX: ${AGENT_WATCHLIST_MAX:-0}
       AGENT_UNIVERSE_MAX: ${AGENT_UNIVERSE_MAX:-0}
       AGENT_TICK_SECS: ${AGENT_TICK_SECS:-10}
+      # Live: how often the engine reconciles positions, size and protection
+      # with the venue. The venue is the authority; a live engine that cannot
+      # read it refuses new risk.
+      AGENT_RECONCILE_SECS: ${AGENT_RECONCILE_SECS:-300}
+      BINANCE_RPS: ${BINANCE_RPS:-20}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      CONTROL_TOKEN: ${CONTROL_TOKEN:-}
       AGENT_TRIGGER_CANDLE: ${AGENT_TRIGGER_CANDLE:-15m}
       AGENT_MOVE_ATR: ${AGENT_MOVE_ATR:-1.0}
       AGENT_STOP_PROXIMITY_ATR: ${AGENT_STOP_PROXIMITY_ATR:-0.3}

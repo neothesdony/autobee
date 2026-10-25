@@ -156,8 +156,7 @@ pub struct Config {
     pub agent_provider_base_url: Option<String>,
     pub agent_provider_api_key: Option<String>,
     pub agent_provider_model: Option<String>,
-    pub agent_provider_timeout_ms: u64,
-    pub deep_timeout_ms: u64,
+    pub agent_provider_timeout_ms: u64,    pub deep_timeout_ms: u64,
     pub archive_enabled: bool,
     pub archive_retention_days: u64,
     pub agent_trace: bool,
@@ -173,6 +172,14 @@ pub struct Config {
     pub news_rss_enabled: bool,
     pub news_rss_ttl_minutes: u64,
     pub news_rss_feeds: Vec<String>,
+    /// How often a live engine reconciles its book with the venue.
+    pub agent_reconcile_secs: u64,
+    /// Webhook for operational alerts. Blank disables them.
+    pub alert_webhook_url: Option<String>,
+    /// Bearer token for the owner control surface. Unset disables it.
+    pub control_token: Option<String>,
+    /// Shared REST ceiling, requests per second.
+    pub binance_rps: f64,
 }
 
 fn get(key: &str) -> Option<String> {
@@ -338,6 +345,10 @@ impl Config {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .collect(),
+            agent_reconcile_secs: parse_or("AGENT_RECONCILE_SECS", 300)?,
+            alert_webhook_url: get("ALERT_WEBHOOK_URL"),
+            control_token: get("CONTROL_TOKEN"),
+            binance_rps: parse_or("BINANCE_RPS", 20.0)?,
         })
     }
 }

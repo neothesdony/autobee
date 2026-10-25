@@ -67,6 +67,7 @@ pub fn close_order(pos: &Position, mark: Decimal) -> OrderReq {
         notional: pos.qty.abs() * mark,
         reduce_qty: Some(pos.qty.abs()),
         leverage: pos.leverage,
+        client_order_id: None,
         stop_px: None,
         take_profit_px: None,
         reduce_only: true,

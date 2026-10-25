@@ -17,8 +17,11 @@ pub struct EquityPoint {
 /// One screen's worth of Queen state. The dashboard reads this from
 /// `/snapshot` and receives the same shape on the `snapshot` SSE event.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Snapshot {
     pub agent_enabled: bool,
+    /// The owner's pause: no new decisions, the exit guard still runs.
+    pub paused: bool,
     pub mode: String,
     pub dry_run: bool,
     pub provider: String,

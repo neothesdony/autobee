@@ -3,16 +3,21 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::anyhow;
+use anyhow::{anyhow, Result};
 use autobees::agent::memory::Memory;
 use autobees::agent::runtime;
 use autobees::agent::validate::VenueView;
+use autobees::alerts;
 use autobees::archive::{Archive, utc_stamp};
 use autobees::config::Config;
+use autobees::events::EventBus;
 use autobees::exchange::binance::{BinanceMarket, BinanceVenue};
+use autobees::exchange::rate_limit::RateLimiter;
 use autobees::exchange::types::MarketApi;
 use autobees::exec::build_executor;
-use autobees::server::{AppState, router};
+use autobees::server::{AppState, Control, router};
+use autobees::snapshot::Snapshot;
+use std::sync::atomic::Ordering;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
@@ -21,9 +26,13 @@ async fn main() -> anyhow::Result<()> {
     let _log_guard = init_tracing();
 
     let cfg = Config::from_env()?;
+    alerts::init(cfg.alert_webhook_url.as_deref());
     if !cfg.agent_enabled {
         tracing::info!("{}", runtime::boot_line());
-        return Ok(());
+        // The kill switch used to exit the process. With `restart: always`
+        // that is a crash loop, and it takes the dashboard down with it. Idle
+        // instead, with the board up and saying why.
+        return serve_disabled(&cfg).await;
     }
 
     let db_path = std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "data/autobees.sqlite".into());
@@ -48,7 +57,10 @@ async fn main() -> anyhow::Result<()> {
         .binance_demo_api_base
         .clone()
         .unwrap_or_else(|| "https://fapi.binance.com".into());
-    let market = Arc::new(BinanceMarket::new(base));
+    // One bucket for the whole engine: the market client and the executor
+    // share the account's rate limit, so a second bucket would double it.
+    let limiter = Arc::new(RateLimiter::new(cfg.binance_rps, cfg.binance_rps * 2.0));
+    let market = Arc::new(BinanceMarket::with_limiter(base, limiter.clone()));
     let market_dyn: Arc<dyn MarketApi> = market.clone();
 
     let instruments = match market.fetch_instruments().await {
@@ -68,7 +80,7 @@ async fn main() -> anyhow::Result<()> {
         .map(|i| (i.symbol.clone(), i.lot_size))
         .collect();
 
-    let exec = build_executor(&cfg, Some(market_dyn.clone()), lot_sizes)?;
+    let exec = build_executor(&cfg, Some(market_dyn.clone()), lot_sizes, limiter)?;
     let exec: Arc<dyn autobees::exchange::types::Executor> = exec.into();
     // leverageBracket is a signed endpoint. Paper has no keys, so it falls
     // back to the venue default in `BinanceVenue`.
@@ -111,16 +123,40 @@ async fn main() -> anyhow::Result<()> {
         Some(market_dyn),
         Some(venue_dyn),
         archive.clone(),
-        watchlist.clone(),
+        watchlist,
     )
     .ok_or_else(|| anyhow!("agent not initialised"))?;
 
     let start_cash = cfg.start_cash;
     let ledger = runtime::load_boot_ledger(&runtime.queen.memory, &cfg.mode, start_cash);
     *runtime.queen.ledger.write().await = ledger;
+
+    // Live boots from the venue, not from a local snapshot: the account is
+    // the only thing that knows what is actually held, and a book that starts
+    // empty would let the engine open a second position on a coin it already
+    // holds and leave the guard blind to every existing stop.
+    let mut start_equity = start_cash;
+    if cfg.mode == "live" {
+        if let Err(err) = runtime.queen.exec.ensure_tradeable().await {
+            tracing::error!("live account is not tradeable: {err}");
+            runtime.queen.paused.store(true, Ordering::Relaxed);
+            alerts::send(format!("autobees: live account is not tradeable: {err}"));
+        } else if runtime.queen.reconcile().await {
+            start_equity = runtime.queen.ledger.read().await.cash;
+            runtime.queen.seed_peak(start_equity);
+            tracing::info!("live account reconciled: wallet {start_equity}");
+        } else {
+            tracing::error!("live boot could not read the venue account; trading paused");
+            runtime.queen.paused.store(true, Ordering::Relaxed);
+            alerts::send(
+                "autobees: live boot could not read the venue account; trading paused",
+            );
+        }
+    }
+
     {
         let mut snap = runtime.queen.snapshot.write().await;
-        snap.start_equity = start_cash;
+        snap.start_equity = start_equity;
         snap.started_at = runtime.queen.started_at;
         snap.mode.clone_from(&cfg.mode);
         snap.dry_run = cfg.dry_run;
@@ -133,13 +169,21 @@ async fn main() -> anyhow::Result<()> {
             .to_string();
         snap.perception_provider.clone_from(&cfg.agent_provider);
         snap.review_min = cfg.agent_review_min;
-        snap.watchlist = watchlist;
+        snap.watchlist.clone_from(&runtime.queen.cfg.watchlist);
         snap.max_positions = cfg.agent_max_positions;
         snap.trigger.clone_from(&cfg.agent_trigger_candle);
         snap.fee_bps = cfg.sim_fee_bps;
         snap.spend_cap = cfg.agent_daily_usd_cap;
     }
     runtime.queen.refresh_snapshot().await;
+
+    alerts::send(format!(
+        "autobees up: mode={} equity={} positions={} coins={}",
+        cfg.mode,
+        start_equity,
+        runtime.queen.ledger.read().await.positions.len(),
+        runtime.queen.cfg.watchlist.len()
+    ));
 
     if let Some(archive) = &archive {
         archive.write_json(
@@ -163,6 +207,11 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         snapshot: runtime.queen.snapshot.clone(),
         bus: runtime.queen.bus.clone(),
+        control: Some(Control {
+            paused: runtime.queen.paused.clone(),
+            flatten: runtime.queen.flatten.clone(),
+        }),
+        token: cfg.control_token.clone(),
     };
     let port = std::env::var("PORT")
         .ok()
@@ -199,9 +248,39 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The kill switch, done as an idle instead of an exit.
+///
+/// `restart: always` turns a clean exit into a restart loop, and a crash loop
+/// is indistinguishable from a broken deploy. The board stays up and says the
+/// agent is off; nothing trades and no venue call is made.
+async fn serve_disabled(cfg: &Config) -> Result<()> {
+    let snapshot = std::sync::Arc::new(tokio::sync::RwLock::new(Snapshot {
+        agent_enabled: false,
+        mode: "disabled".into(),
+        dry_run: cfg.dry_run,
+        started_at: chrono::Utc::now().timestamp(),
+        ..Snapshot::default()
+    }));
+    let state = AppState {
+        snapshot,
+        bus: EventBus::default(),
+        control: None,
+        token: cfg.control_token.clone(),
+    };
+    let port = std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(3000);
+    let listener = TcpListener::bind(("0.0.0.0", port)).await?;
+    tracing::info!("autobees listening on :{port} (agent disabled)");
+    axum::serve(listener, router(state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
 /// Ctrl-C or Docker's SIGTERM.
-async fn shutdown_signal() {
-    #[cfg(unix)]
+async fn shutdown_signal() {    #[cfg(unix)]
     {
         let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("install SIGTERM handler");

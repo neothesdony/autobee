@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use rust_decimal::Decimal;
 use serde_json::Value;
 
-use crate::exchange::types::{Candle, Funding, Instrument, Ticker};
+use crate::exchange::types::{Candle, Funding, Instrument, Side, Ticker, VenueAccount, VenuePosition};
 
 fn dec(value: &Value) -> Result<Decimal, String> {
     value
@@ -172,9 +172,250 @@ pub struct Bracket {
     pub max_leverage: f64,
 }
 
+/// The account balance fields the engine books against.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AccountBalance {
+    /// Realised cash: `totalWalletBalance`.
+    pub wallet: Decimal,
+    /// Wallet plus unrealised: `totalMarginBalance`.
+    pub equity: Decimal,
+}
+
+/// `/fapi/v2/account` → wallet balance and account equity.
+pub fn parse_account(value: &Value) -> Result<AccountBalance, String> {
+    let wallet = dec(&value["totalWalletBalance"]).map_err(|e| format!("account wallet: {e}"))?;
+    let unrealised = dec(&value["totalUnrealizedProfit"]).unwrap_or(Decimal::ZERO);
+    let equity = dec(&value["totalMarginBalance"]).unwrap_or(wallet + unrealised);
+    Ok(AccountBalance { wallet, equity })
+}
+
+/// One position row from `/fapi/v2/positionRisk`, quantity still signed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawPosition {
+    pub symbol: String,
+    /// Signed base quantity: positive long, negative short.
+    pub signed_qty: Decimal,
+    pub entry: Decimal,
+    pub leverage: f64,
+}
+
+/// `/fapi/v2/positionRisk` → the non-zero positions.
+///
+/// A flat symbol is reported with `positionAmt: "0"`, and the endpoint returns
+/// one row per symbol in the account, so the zero rows are dropped here.
+pub fn parse_position_risk(value: &Value) -> Result<Vec<RawPosition>, String> {
+    let rows = value.as_array().ok_or("positionRisk: not an array")?;
+    let mut out = Vec::new();
+    for row in rows {
+        let Some(symbol) = row["symbol"].as_str() else {
+            continue;
+        };
+        let qty = dec(&row["positionAmt"])?;
+        if qty.is_zero() {
+            continue;
+        }
+        out.push(RawPosition {
+            symbol: symbol.to_string(),
+            signed_qty: qty,
+            entry: dec(&row["entryPrice"]).unwrap_or(Decimal::ZERO),
+            leverage: row["leverage"]
+                .as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+                .or_else(|| row["leverage"].as_f64())
+                .unwrap_or(1.0),
+        });
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestingKind {
+    Stop,
+    TakeProfit,
+}
+
+/// One protective order resting on the venue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestingOrder {
+    pub symbol: String,
+    pub kind: RestingKind,
+    pub stop_px: Decimal,
+}
+
+/// `/fapi/v1/openOrders` → the protective orders that matter.
+///
+/// Everything else (a limit order someone placed by hand, a trailing stop) is
+/// ignored: the engine owns stop and take-profit only.
+pub fn parse_open_orders(value: &Value) -> Result<Vec<RestingOrder>, String> {
+    let rows = value.as_array().ok_or("openOrders: not an array")?;
+    let mut out = Vec::new();
+    for row in rows {
+        let Some(symbol) = row["symbol"].as_str() else {
+            continue;
+        };
+        let kind = match row["type"].as_str() {
+            Some("STOP_MARKET" | "STOP") => RestingKind::Stop,
+            Some("TAKE_PROFIT_MARKET" | "TAKE_PROFIT") => RestingKind::TakeProfit,
+            _ => continue,
+        };
+        let Some(stop_px) = row["stopPrice"].as_str().and_then(|s| s.parse().ok()) else {
+            continue;
+        };
+        if stop_px <= Decimal::ZERO {
+            continue;
+        }
+        out.push(RestingOrder {
+            symbol: symbol.to_string(),
+            kind,
+            stop_px,
+        });
+    }
+    Ok(out)
+}
+
+/// Assemble the venue account from the three endpoints that describe it.
+///
+/// The position list is the venue's; the protective levels are read back from
+/// the resting orders, so a restart recovers the real protection rather than
+/// an empty one. A symbol with resting protective orders and no position is an
+/// orphan: a close-all order left behind by a closed trade, which would fire
+/// against the next position opened on that symbol.
+pub fn assemble_account(
+    account: &Value,
+    risk: &Value,
+    orders: &Value,
+) -> Result<VenueAccount, String> {
+    let balance = parse_account(account)?;
+    let positions = parse_position_risk(risk)?;
+    let resting = parse_open_orders(orders)?;
+
+    let mut out = Vec::with_capacity(positions.len());
+    for raw in &positions {
+        let stop = resting
+            .iter()
+            .find(|o| o.symbol == raw.symbol && o.kind == RestingKind::Stop)
+            .map(|o| o.stop_px);
+        let take_profit = resting
+            .iter()
+            .find(|o| o.symbol == raw.symbol && o.kind == RestingKind::TakeProfit)
+            .map(|o| o.stop_px);
+        out.push(VenuePosition {
+            symbol: raw.symbol.clone(),
+            side: if raw.signed_qty.is_sign_positive() {
+                Side::Long
+            } else {
+                Side::Short
+            },
+            qty: raw.signed_qty.abs(),
+            entry: raw.entry,
+            leverage: raw.leverage,
+            stop_px: stop,
+            take_profit_px: take_profit,
+        });
+    }
+
+    let held: Vec<&str> = positions.iter().map(|p| p.symbol.as_str()).collect();
+    let mut orphan_orders: Vec<String> = resting
+        .iter()
+        .filter(|o| !held.contains(&o.symbol.as_str()))
+        .map(|o| o.symbol.clone())
+        .collect();
+    orphan_orders.sort();
+    orphan_orders.dedup();
+
+    Ok(VenueAccount {
+        wallet: balance.wallet,
+        equity: balance.equity,
+        positions: out,
+        orphan_orders,
+    })
+}
+
+/// One filled order, as the venue reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderFill {
+    pub qty: Decimal,
+    pub price: Decimal,
+    pub order_id: Option<i64>,
+    pub status: String,
+}
+
+/// `/fapi/v1/order` (or the `RESULT` body of a new order) → a fill.
+///
+/// The numbers are returned as reported; the executor is what refuses a fill
+/// with no price or no quantity, because a zero price written into the mark
+/// map would look like a collapsed market.
+pub fn parse_order_fill(value: &Value) -> Result<OrderFill, String> {
+    Ok(OrderFill {
+        qty: dec(&value["executedQty"]).unwrap_or(Decimal::ZERO),
+        price: dec(&value["avgPrice"]).unwrap_or(Decimal::ZERO),
+        order_id: value["orderId"].as_i64(),
+        status: value["status"].as_str().unwrap_or_default().to_string(),
+    })
+}
+
+/// Commission the venue charged, split by asset.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fees {
+    /// Commission already denominated in the quote asset.
+    pub quote: Decimal,
+    /// Commission paid in some other asset (BNB, for instance), which this
+    /// engine cannot convert and therefore reports rather than silently drops.
+    pub other: Vec<String>,
+}
+
+/// `/fapi/v1/userTrades` → the commission on those trades.
+pub fn parse_user_trades_fee(value: &Value, quote: &str) -> Result<Fees, String> {
+    let rows = value.as_array().ok_or("userTrades: not an array")?;
+    let mut fees = Fees::default();
+    for row in rows {
+        let amount = dec(&row["commission"]).unwrap_or(Decimal::ZERO);
+        let asset = row["commissionAsset"].as_str().unwrap_or_default();
+        if asset == quote {
+            fees.quote += amount;
+        } else if !amount.is_zero() {
+            fees.other.push(format!("{amount} {asset}"));
+        }
+    }
+    Ok(fees)
+}
+
+/// `/fapi/v1/income` → the sum of funding payments in the window.
+pub fn parse_funding_income(value: &Value) -> Result<Decimal, String> {
+    let rows = value.as_array().ok_or("income: not an array")?;
+    let mut total = Decimal::ZERO;
+    for row in rows {
+        if row["incomeType"].as_str().is_some_and(|k| k != "FUNDING_FEE") {
+            continue;
+        }
+        total += dec(&row["income"]).unwrap_or(Decimal::ZERO);
+    }
+    Ok(total)
+}
+
+/// The leverage the venue actually applied, from the set-leverage response.
+pub fn parse_leverage(value: &Value) -> Option<f64> {
+    value["leverage"]
+        .as_i64()
+        .map(|n| n as f64)
+        .or_else(|| value["leverage"].as_f64())
+}
+
+/// True when the account is in hedge (dual-side) mode.
+pub fn parse_dual_side(value: &Value) -> Result<bool, String> {
+    value["dualSidePosition"]
+        .as_bool()
+        .ok_or_else(|| "positionSide/dual: missing dualSidePosition".to_string())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_quote_volumes;
+    use super::{
+        RestingKind, assemble_account, parse_account, parse_dual_side, parse_funding_income,
+        parse_open_orders, parse_order_fill, parse_position_risk, parse_quote_volumes,
+        parse_user_trades_fee,
+    };
+    use crate::exchange::types::Side;
     use rust_decimal::Decimal;
     use serde_json::json;
 
@@ -190,5 +431,150 @@ mod tests {
         let out = parse_quote_volumes(&value).unwrap();
         assert_eq!(out.len(), 2);
         assert_eq!(out["BTCUSDT"], Decimal::new(12345, 2));
+    }
+
+    #[test]
+    fn the_account_books_wallet_balance_and_equity() {
+        let value = json!({
+            "totalWalletBalance": "523.40",
+            "totalUnrealizedProfit": "-12.10",
+            "totalMarginBalance": "511.30"
+        });
+        let balance = parse_account(&value).unwrap();
+        assert_eq!(balance.wallet, Decimal::new(52340, 2));
+        assert_eq!(balance.equity, Decimal::new(51130, 2));
+
+        // Without the explicit field the equity is wallet + unrealised.
+        let fallback = parse_account(&json!({
+            "totalWalletBalance": "523.40",
+            "totalUnrealizedProfit": "-12.10"
+        }))
+        .unwrap();
+        assert_eq!(fallback.equity, Decimal::new(51130, 2));
+    }
+
+    #[test]
+    fn position_risk_drops_flat_symbols_and_keeps_the_sign() {
+        let value = json!([
+            {"symbol": "BTCUSDT", "positionAmt": "0", "entryPrice": "0", "leverage": "20"},
+            {"symbol": "ETHUSDT", "positionAmt": "-1.5", "entryPrice": "3000.5", "leverage": "10"}
+        ]);
+        let rows = parse_position_risk(&value).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].symbol, "ETHUSDT");
+        assert_eq!(rows[0].signed_qty, Decimal::new(-15, 1));
+        assert_eq!(rows[0].leverage, 10.0);
+    }
+
+    #[test]
+    fn open_orders_keep_only_stops_and_take_profits() {
+        let value = json!([
+            {"symbol": "BTCUSDT", "type": "STOP_MARKET", "stopPrice": "60000"},
+            {"symbol": "BTCUSDT", "type": "TAKE_PROFIT_MARKET", "stopPrice": "72000"},
+            {"symbol": "BTCUSDT", "type": "LIMIT", "stopPrice": "0"},
+            {"symbol": "ETHUSDT", "type": "STOP_MARKET", "stopPrice": "0"}
+        ]);
+        let rows = parse_open_orders(&value).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].kind, RestingKind::Stop);
+        assert_eq!(rows[1].kind, RestingKind::TakeProfit);
+    }
+
+    /// The whole point of reconciliation: after a restart the engine must
+    /// recover the position *and* the stop that is actually resting, and see
+    /// the orders left behind on a coin it no longer holds.
+    #[test]
+    fn the_account_carries_the_resting_protection_and_the_orphans() {
+        let account = json!({
+            "totalWalletBalance": "1000",
+            "totalUnrealizedProfit": "25",
+            "totalMarginBalance": "1025"
+        });
+        let risk = json!([
+            {"symbol": "BTCUSDT", "positionAmt": "0.5", "entryPrice": "60000", "leverage": "5"},
+            {"symbol": "ETHUSDT", "positionAmt": "0", "entryPrice": "0", "leverage": "20"}
+        ]);
+        let orders = json!([
+            {"symbol": "BTCUSDT", "type": "STOP_MARKET", "stopPrice": "57000"},
+            {"symbol": "BTCUSDT", "type": "TAKE_PROFIT_MARKET", "stopPrice": "66000"},
+            {"symbol": "ETHUSDT", "type": "STOP_MARKET", "stopPrice": "2800"}
+        ]);
+
+        let venue = assemble_account(&account, &risk, &orders).unwrap();
+        assert_eq!(venue.positions.len(), 1);
+        let btc = &venue.positions[0];
+        assert_eq!(btc.side, Side::Long);
+        assert_eq!(btc.qty, Decimal::new(5, 1));
+        assert_eq!(btc.stop_px, Some(Decimal::from(57_000)));
+        assert_eq!(btc.take_profit_px, Some(Decimal::from(66_000)));
+        // ETH's stop would close whatever position is opened there next.
+        assert_eq!(venue.orphan_orders, vec!["ETHUSDT".to_string()]);
+        assert_eq!(venue.realised_cash(), Decimal::from(1000));
+        assert_eq!(venue.equity, Decimal::from(1025));
+    }
+
+    #[test]
+    fn a_short_position_is_not_mistaken_for_a_long() {
+        let risk = json!([
+            {"symbol": "SOLUSDT", "positionAmt": "-12", "entryPrice": "150", "leverage": "3"}
+        ]);
+        let venue = assemble_account(
+            &json!({"totalWalletBalance": "10", "totalUnrealizedProfit": "0"}),
+            &risk,
+            &json!([]),
+        )
+        .unwrap();
+        assert_eq!(venue.positions[0].side, Side::Short);
+        assert_eq!(venue.positions[0].qty, Decimal::from(12));
+    }
+
+    #[test]
+    fn a_fill_is_read_from_the_order_response() {
+        let value = json!({
+            "orderId": 42,
+            "status": "FILLED",
+            "executedQty": "0.25",
+            "avgPrice": "60000.5"
+        });
+        let fill = parse_order_fill(&value).unwrap();
+        assert_eq!(fill.qty, Decimal::new(25, 2));
+        assert_eq!(fill.price, Decimal::new(600005, 1));
+        assert_eq!(fill.order_id, Some(42));
+        assert_eq!(fill.status, "FILLED");
+    }
+
+    /// The old code read `value["commission"]`, which the futures order
+    /// response does not carry, so every live fill was free. The commission
+    /// lives on the trade rows.
+    #[test]
+    fn fees_come_from_the_trade_rows_and_name_the_asset() {
+        let value = json!([
+            {"commission": "0.24", "commissionAsset": "USDT"},
+            {"commission": "0.06", "commissionAsset": "USDT"},
+            {"commission": "0.001", "commissionAsset": "BNB"}
+        ]);
+        let fees = parse_user_trades_fee(&value, "USDT").unwrap();
+        assert_eq!(fees.quote, Decimal::new(30, 2));
+        assert_eq!(fees.other, vec!["0.001 BNB".to_string()]);
+    }
+
+    #[test]
+    fn funding_income_is_summed_and_signed() {
+        let value = json!([
+            {"incomeType": "FUNDING_FEE", "income": "-0.42"},
+            {"incomeType": "FUNDING_FEE", "income": "0.10"},
+            {"incomeType": "COMMISSION", "income": "-0.99"}
+        ]);
+        assert_eq!(
+            parse_funding_income(&value).unwrap(),
+            Decimal::new(-32, 2)
+        );
+    }
+
+    #[test]
+    fn the_dual_side_flag_is_read() {
+        assert!(!parse_dual_side(&json!({"dualSidePosition": false})).unwrap());
+        assert!(parse_dual_side(&json!({"dualSidePosition": true})).unwrap());
+        assert!(parse_dual_side(&json!({})).is_err());
     }
 }

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,6 +10,7 @@ use crate::exchange::binance::parse::{
     Bracket, parse_brackets, parse_exchange_info, parse_funding, parse_klines, parse_open_interest,
     parse_quote_volumes, parse_ticker,
 };
+use crate::exchange::rate_limit::RateLimiter;
 use crate::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketApi, Ticker};
 
 /// How long a single exchange request may take before it is abandoned.
@@ -23,10 +25,17 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct BinanceMarket {
     client: reqwest::Client,
     base: String,
+    limiter: Arc<RateLimiter>,
 }
 
 impl BinanceMarket {
     pub fn new(base: impl Into<String>) -> Self {
+        Self::with_limiter(base, Arc::new(RateLimiter::new(20.0, 40.0)))
+    }
+
+    /// Share one bucket with the executor so the engine's whole REST traffic
+    /// has a single ceiling. A separate bucket per client would double it.
+    pub fn with_limiter(base: impl Into<String>, limiter: Arc<RateLimiter>) -> Self {
         Self {
             client: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(5))
@@ -34,28 +43,54 @@ impl BinanceMarket {
                 .build()
                 .unwrap_or_default(),
             base: base.into(),
+            limiter,
         }
     }
 
+    /// One public GET, retried twice on a rate limit or a server fault.
+    ///
+    /// Retrying a public read is safe; the executor never retries an order for
+    /// the same reason. A 429 that is not backed off turns every later call in
+    /// the same cycle into another 429.
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, ExchangeError> {
         let url = format!("{}{path}", self.base.trim_end_matches('/'));
-        let resp = self
-            .client
-            .get(url)
-            .query(query)
-            .send()
-            .await
-            .map_err(|e| ExchangeError::Other(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(ExchangeError::Other(format!(
-                "binance public {} status {}",
-                path,
-                resp.status()
-            )));
+        let mut last = ExchangeError::Other(format!("binance public {path}: no attempt"));
+        for attempt in 0..3 {
+            self.limiter.acquire().await;
+            match self.client.get(&url).query(query).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        return resp
+                            .json()
+                            .await
+                            .map_err(|e| ExchangeError::Other(e.to_string()));
+                    }
+                    let retryable = status.as_u16() == 429
+                        || status.as_u16() == 418
+                        || status.is_server_error();
+                    let body = resp.text().await.unwrap_or_default();
+                    last = ExchangeError::Other(format!(
+                        "binance public {path} status {status}: {body}"
+                    ));
+                    if retryable && attempt < 2 {
+                        backoff(attempt).await;
+                        continue;
+                    }
+                    return Err(last);
+                }
+                Err(err) => {
+                    // A hung socket is not a rate limit: the caller has its own
+                    // deadline and retrying triples the time it spends there.
+                    return Err(if err.is_timeout() {
+                        ExchangeError::Timeout(err.to_string())
+                    } else {
+                        ExchangeError::Other(err.to_string())
+                    });
+                }
+            }
         }
-        resp.json()
-            .await
-            .map_err(|e| ExchangeError::Other(e.to_string()))
+        Err(last)
     }
 
     pub async fn fetch_instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
@@ -75,8 +110,7 @@ impl BinanceMarket {
 }
 
 #[async_trait]
-impl MarketApi for BinanceMarket {
-    async fn candles(
+impl MarketApi for BinanceMarket {    async fn candles(
         &self,
         symbol: &str,
         interval: &str,
@@ -131,4 +165,12 @@ impl MarketApi for BinanceMarket {
             .await?;
         parse_ticker(&value).map_err(ExchangeError::Other)
     }
+}
+
+async fn backoff(attempt: u32) {
+    let ms = match attempt {
+        0 => 150,
+        _ => 400,
+    };
+    tokio::time::sleep(Duration::from_millis(ms)).await;
 }

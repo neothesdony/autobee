@@ -73,6 +73,8 @@ export interface Thesis {
 
 export interface Snapshot {
   agent_enabled: boolean;
+  /** Owner pause: no new decisions, the exit guard still runs. */
+  paused: boolean;
   mode: string;
   dry_run: boolean;
   provider: string;

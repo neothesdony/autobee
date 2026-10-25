@@ -28,11 +28,11 @@ against the code. Updated after the gap-fix pass.
 - **Deep tool loop** sends the system prompt, a wake user turn, and the OpenAI tool schemas on every request; provider errors include the response body. The deep timeout defaults to 45s because a cycle makes several reasoning calls. Calls carry `AGENT_DEEP_TEMPERATURE` (default `0.2`, provider range `0.0-2.0`) so a repeated market read does not drift into a different decision.
 - **Reasoning level** is set with `REASONING_EFFORT` (`none`, `low`, `medium`, `high`; unset = the provider's own default). It rides on the request as the OpenAI-compatible `reasoning_effort` field, not in the model name, so a level change never changes which model answers. A level the model does not support resolves to that model's default rather than failing; a misspelt level refuses to boot.
 - **Orders are not a model tool.** The Queen returns validated `actions`; giving the model a direct `order` tool would bypass `check_decision` + `physical_validate`.
-- **Paper account survives restarts.** Every successful fill snapshots the ledger to SQLite (`meta` key `ledger:paper`); boot restores cash, margin, positions, and stops when `AUTOBEES_START_CASH` matches. Live mode is not locally restored until venue reconciliation exists.
+- **Paper account survives restarts.** Every successful fill snapshots the ledger to SQLite (`meta` key `ledger:paper`); boot restores cash, margin, positions, and stops when `AUTOBEES_START_CASH` matches. **Live boots from the venue**, not from the snapshot: positions, size, protection and wallet balance are adopted from `positionRisk` / `account` / `openOrders`, and a live engine that cannot read the account refuses new risk.
 - **Evolution**: the cadence marks a proposal due and the `playbook_write` tool stores a candidate; the promotion gate is code-owned and tested, but a full automatic propose→shadow→promote cycle still needs a model-authored body.
 - **Paper starting equity** comes from `AUTOBEES_START_CASH` (default 10000); it is not reconciled from a venue balance.
 - **Daily USD cap** needs `AGENT_USD_PER_MTOK_IN` / `AGENT_USD_PER_MTOK_OUT` to be priced. With either at `0` the cap cannot trip, and the engine says so at boot and on the dashboard (`spend_unpriced`).
-- **Funding booking and reconciliation** from beebots are not ported yet.
+- **Funding** arrives inside the venue's wallet balance, so reconciliation is what books it; the engine also reads `income?incomeType=FUNDING_FEE` between reconciles and journals the amount for attribution rather than adding it to cash a second time.
 - **Position-management heuristics** from beebots are not ported; the Queen owns entry/exit.
 - **`AGENT_SHADOW_TRADES`** is displayed and used by the gate, but a real shadow re-decision window is not loop-driven.
 
@@ -483,13 +483,52 @@ appears when two channels genuinely agree — not that the engine suddenly
 becomes busy. The measured gain is 13 more coin-cycles out of 175, and 8 of 18
 real proposals allowed both before and after.
 
+## Live readiness (2026-10-25)
+
+The live money path was audited and repaired. Paper was already sound; live
+was not, and the audit's four blocking defects are now closed.
+
+| Defect | Root cause | Fix |
+|---|---|---|
+| A live restart forgot every position | `load_boot_ledger` returned a blank book with `AUTOBEES_START_CASH`, and nothing ever read the venue | `Executor::account` reads `account` + `positionRisk` + `openOrders`; `Ledger::from_account` adopts positions, wallet balance, leverage and the *resting* stop/take-profit. Boot, and then every `AGENT_RECONCILE_SECS`, replaces the local book with the venue's |
+| A venue-side stop left the local book permanently stale | The venue stop fires on its own; no fill ever reached the ledger, and the guard's retry was swallowed | Reconciliation adopts the venue book and journals the divergence; a live engine that cannot read the account refuses new risk |
+| Stale close-all orders closed the *next* position | `place()` attached `STOP_MARKET`/`TAKE_PROFIT_MARKET` per order and nothing ever cancelled them. Binance does not auto-cancel API-placed `closePosition` orders | `Executor::sync_protection` is now the only protection path: cancel all orders for the symbol, then place the ones the book wants. Called after every fill, every protection update, and by reconcile. `place()` no longer places stops |
+| A lost order response could double-open | 10 s timeout, no idempotency key | `OrderReq::client_order_id` (`ab<decision>-<index>`) is sent as `newClientOrderId`; a timeout looks the order up by that id before the engine is allowed to believe anything |
+| Stop placement failures were silent | `let _ = signed_post(...)` | `sync_protection` returns the error, the loop journals it under `protection`, and alerts |
+| Every live fill was free | `value["commission"]` — the futures order response has no such field | Commission is read from `/fapi/v1/userTrades` for that order id. Non-USDT commission (BNB) is reported, not silently dropped |
+| Leverage was recorded as requested, not as applied | `prepare()` ignored both responses | The set-leverage response is parsed; reconciliation corrects it from `positionRisk` as well |
+
+Also in this pass: the guard refuses to act on stale marks (three ticks, floor
+60 s) and alerts once per episode; a zero fill price can no longer become a
+mark; signed requests measure the venue clock and send an explicit
+`recvWindow`, re-syncing on `-1021`; a dual-side (hedge) account is refused;
+the REST clients share one token bucket and retry a public read twice on a
+rate limit or server fault; the kill switch idles and serves the board instead
+of exiting into `restart: always`; `AGENT_SELF_EDIT` was removed from compose
+(it never existed in `Config`); the high-water mark is mode-scoped, so a paper
+peak cannot open a live account in drawdown; the `order` tool is refused by
+name so a hallucinated call cannot bypass `check_decision` (it was already
+absent from the Queen's tool list); and the owner gets `pause`, `resume` and
+`flatten` behind `CONTROL_TOKEN`, plus webhook alerts.
+
+Still true, and deliberately: **there is no daily loss stop.** The only hard
+cap on exposure is `AGENT_MAX_POSITIONS`. Every stop is judged on the mark and
+enforced by the venue's resting stop with the local guard as a backstop.
+
 ## Test evidence
 
-`cargo test` → 303/303, 0 failed (0 ignored on this run).
+`cargo test` → 341/341, 0 failed (0 ignored on this run).
 `cargo clippy --all-targets -- -D warnings` clean.
 `cd dashboard && pnpm build` → `tsc --noEmit` + vite clean.
 `docker compose build` → engine, web, backup. Full stack verified on
 `WEB_HTTP_PORT=18080` (dashboard 200, `/health` ok, `/snapshot`, SSE).
+
+The live-readiness pass adds `tests/live_contract.rs` (3), eight fixture tests
+in `src/exchange/binance/parse.rs`, the rate limiter's three, the control
+surface's three, and one live-mode refusal in `tests/loop.rs`. Boot smoke
+tests: the kill switch serves a `disabled` board, a live boot with an
+unreachable venue pauses instead of trading, and `pause`/`resume` move the
+snapshot flag.
 
 The quorum change adds 7 tests to `tests/sizing.rs` (33 in the file) and 3 to
 `tests/loop.rs` (29 in the file), and 2 to `tests/validate_physical.rs` (19 in

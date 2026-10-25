@@ -137,6 +137,29 @@ AGENT_LIVE_ACK=QUEEN-OWNS-THE-DECISION
 Use `BINANCE_DEMO_API_BASE` for Binance demo. Say it plainly: on live this
 system can lose the whole account.
 
+On boot the engine reconciles with the venue before it will open risk: it
+reads the account, the positions and the resting protective orders, adopts
+them, and cancels any close-all order left on a coin it no longer holds. If
+the account cannot be read, or the account is in hedge (dual-side) mode, it
+pauses instead of trading. It re-reconciles every `AGENT_RECONCILE_SECS`
+(default 300).
+
+### Owner control
+
+Set `CONTROL_TOKEN` to enable three authenticated routes. Without it they
+answer `503` and the account cannot be flattened over HTTP at all.
+
+```sh
+curl -X POST -H "Authorization: Bearer $CONTROL_TOKEN" http://host/control/pause
+curl -X POST -H "Authorization: Bearer $CONTROL_TOKEN" http://host/control/resume
+curl -X POST -H "Authorization: Bearer $CONTROL_TOKEN" http://host/control/flatten
+```
+
+Pause stops new decisions and new risk; the exit guard keeps running, because
+a pause must not leave a position without a stop. Flatten closes every open
+position at market and pauses. Set `ALERT_WEBHOOK_URL` to get one line per
+operational failure (rejected stop, venue book disagreement, stale feed).
+
 ## Data and backups
 
 Everything is bind-mounted under `./data` next to `docker-compose.yml`:

@@ -1,11 +1,20 @@
 use async_trait::async_trait;
 use rust_decimal::Decimal;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use crate::exchange::binance::parse::{parse_brackets, parse_exchange_info};
+use crate::exchange::binance::parse::{
+    assemble_account, parse_brackets, parse_dual_side, parse_exchange_info, parse_funding_income,
+    parse_leverage, parse_order_fill, parse_user_trades_fee,
+};
 use crate::exchange::binance::sign::signed_query;
-use crate::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side};
+use crate::exchange::rate_limit::RateLimiter;
+use crate::exchange::types::{
+    ExchangeError, Executor, Fill, OrderReq, Side, VenueAccount,
+};
 
 /// Every authenticated call, order included, gives up after this long.
 ///
@@ -16,14 +25,33 @@ use crate::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side};
 /// waiting through a hung socket.
 const ORDER_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Binance rejects a signed request whose `timestamp` is older than
+/// `recvWindow`. Ten seconds is the maximum that is also tolerant of ordinary
+/// clock drift; the engine still syncs its clock against the venue.
+const RECV_WINDOW_MS: i64 = 10_000;
+
+/// How often the local clock is re-measured against the venue's.
+const TIME_SYNC_MS: i64 = 3_600_000;
+
 /// Binance USDⓈ-M executor. Isolated margin and leverage are prepared per
 /// symbol before the order; the order itself is a market order by quote size.
+///
+/// The executor never places protective orders itself: `sync_protection` owns
+/// that, and it replaces the previous ones instead of adding to them. One
+/// authority for stops is the only version of this that cannot leave a stale
+/// close-all order behind on the venue.
 pub struct BinanceExecutor {
     client: reqwest::Client,
     base: String,
     api_key: String,
     api_secret: String,
     margin_mode: String,
+    /// Venue clock minus local clock, in milliseconds.
+    offset_ms: AtomicI64,
+    /// When the offset was last measured (local ms); 0 = never.
+    offset_at: AtomicI64,
+    limiter: Arc<RateLimiter>,
+    filters_cache: tokio::sync::Mutex<HashMap<String, (Decimal, Decimal)>>,
 }
 
 impl BinanceExecutor {
@@ -33,12 +61,32 @@ impl BinanceExecutor {
         api_secret: impl Into<String>,
         margin_mode: impl Into<String>,
     ) -> Self {
+        Self::with_limiter(
+            base,
+            api_key,
+            api_secret,
+            margin_mode,
+            Arc::new(RateLimiter::new(20.0, 40.0)),
+        )
+    }
+
+    pub fn with_limiter(
+        base: impl Into<String>,
+        api_key: impl Into<String>,
+        api_secret: impl Into<String>,
+        margin_mode: impl Into<String>,
+        limiter: Arc<RateLimiter>,
+    ) -> Self {
         Self {
             client: Self::build_client(),
             base: base.into(),
             api_key: api_key.into(),
             api_secret: api_secret.into(),
             margin_mode: margin_mode.into(),
+            offset_ms: AtomicI64::new(0),
+            offset_at: AtomicI64::new(0),
+            limiter,
+            filters_cache: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -54,58 +102,146 @@ impl BinanceExecutor {
             .expect("executor client with a request deadline")
     }
 
-    async fn get_public(&self, path: &str) -> Result<Value, ExchangeError> {
-        let resp = self
-            .client
-            .get(format!("{}{path}", self.base.trim_end_matches('/')))
-            .send()
-            .await
-            .map_err(|e| ExchangeError::Other(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(ExchangeError::Other(format!(
-                "binance public {path} status {}",
-                resp.status()
-            )));
+    /// Measure the venue's clock when the cached offset is stale.
+    ///
+    /// A signed request carries the local timestamp; if the host drifts past
+    /// `recvWindow` every authenticated call fails with `-1021`, including the
+    /// ones that would close a position. Measuring the offset costs one public
+    /// call an hour.
+    async fn ensure_time(&self) {
+        let now = local_ms();
+        let at = self.offset_at.load(Ordering::Relaxed);
+        if at > 0 && now.saturating_sub(at) < TIME_SYNC_MS {
+            return;
         }
-        resp.json()
-            .await
-            .map_err(|e| ExchangeError::Other(e.to_string()))
+        if let Ok(value) = self.get_public("/fapi/v1/time").await {
+            if let Some(server) = value["serverTime"].as_i64() {
+                self.offset_ms.store(server - now, Ordering::Relaxed);
+                self.offset_at.store(now, Ordering::Relaxed);
+            }
+        }
     }
 
-    async fn filters(&self, symbol: &str) -> Option<(Decimal, Decimal)> {
-        let value = self.get_public("/fapi/v1/exchangeInfo").await.ok()?;
-        let instruments = parse_exchange_info(&value).ok()?;
-        instruments
-            .into_iter()
-            .find(|i| i.symbol == symbol)
-            .map(|i| (i.lot_size, i.tick_size))
+    fn now_ms(&self) -> i64 {
+        local_ms() + self.offset_ms.load(Ordering::Relaxed)
     }
 
-    async fn signed_get(&self, path: &str, query: &str) -> Result<Value, ExchangeError> {
-        let signed = signed_query(&self.api_secret, query);
-        let url = format!("{}{path}?{signed}", self.base.trim_end_matches('/'));
-        let resp = self
-            .client
-            .get(url)
+    async fn get_public(&self, path: &str) -> Result<Value, ExchangeError> {
+        let url = format!("{}{path}", self.base.trim_end_matches('/'));
+        let mut last = ExchangeError::Other(format!("binance public {path}: no attempt"));
+        for attempt in 0..3 {
+            self.limiter.acquire().await;
+            match self.client.get(&url).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        return resp
+                            .json()
+                            .await
+                            .map_err(|e| ExchangeError::Other(e.to_string()));
+                    }
+                    let retryable = status.as_u16() == 429
+                        || status.as_u16() == 418
+                        || status.is_server_error();
+                    let body = resp.text().await.unwrap_or_default();
+                    last = ExchangeError::Other(format!(
+                        "binance public {path} status {status}: {body}"
+                    ));
+                    if retryable && attempt < 2 {
+                        backoff(attempt).await;
+                        continue;
+                    }
+                    return Err(last);
+                }
+                Err(err) => {
+                    // A hung socket is not a rate limit: the caller has its own
+                    // deadline and retrying triples the time it spends there.
+                    return Err(if err.is_timeout() {
+                        ExchangeError::Timeout(err.to_string())
+                    } else {
+                        ExchangeError::Other(err.to_string())
+                    });
+                }
+            }
+        }
+        Err(last)
+    }
+
+    /// A signed call. `query` must not carry `timestamp`, `recvWindow` or
+    /// `signature`: they are appended here so every signed request is signed
+    /// over exactly what the venue receives.
+    async fn signed(
+        &self,
+        method: SignedMethod,
+        path: &str,
+        query: &str,
+    ) -> Result<Value, ExchangeError> {
+        self.ensure_time().await;
+        let ts = self.now_ms();
+        let query = if query.is_empty() {
+            format!("timestamp={ts}&recvWindow={RECV_WINDOW_MS}")
+        } else {
+            format!("{query}&timestamp={ts}&recvWindow={RECV_WINDOW_MS}")
+        };
+        let signed = signed_query(&self.api_secret, &query);
+        let url = format!("{}{path}", self.base.trim_end_matches('/'));
+        self.limiter.acquire().await;
+        let request = match method {
+            SignedMethod::Get => self.client.get(format!("{url}?{signed}")),
+            SignedMethod::Delete => self.client.delete(format!("{url}?{signed}")),
+            SignedMethod::Post => self
+                .client
+                .post(url)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(signed),
+        };
+        let resp = request
             .header("X-MBX-APIKEY", &self.api_key)
             .send()
             .await
-            .map_err(|e| ExchangeError::Other(e.to_string()))?;
-        if !resp.status().is_success() {
+            .map_err(|e| {
+                if e.is_timeout() {
+                    ExchangeError::Timeout(e.to_string())
+                } else {
+                    ExchangeError::Other(e.to_string())
+                }
+            })?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            // A rejected timestamp means the measured offset is wrong; drop it
+            // so the next call re-measures instead of failing forever.
+            if body.contains("-1021") {
+                self.offset_at.store(0, Ordering::Relaxed);
+            }
             return Err(ExchangeError::Other(format!(
-                "binance signed {path} status {}",
-                resp.status()
+                "binance {path} {status}: {body}"
             )));
         }
-        resp.json()
-            .await
-            .map_err(|e| ExchangeError::Other(e.to_string()))
+        serde_json::from_str(&body).map_err(|e| ExchangeError::Other(format!("{path}: {e}: {body}")))
+    }
+
+    async fn filters(&self, symbol: &str) -> Option<(Decimal, Decimal)> {
+        {
+            let cache = self.filters_cache.lock().await;
+            if let Some(hit) = cache.get(symbol) {
+                return Some(*hit);
+            }
+        }
+        let value = self.get_public("/fapi/v1/exchangeInfo").await.ok()?;
+        let instruments = parse_exchange_info(&value).ok()?;
+        let mut cache = self.filters_cache.lock().await;
+        for instrument in instruments {
+            cache.insert(
+                instrument.symbol.clone(),
+                (instrument.lot_size, instrument.tick_size),
+            );
+        }
+        cache.get(symbol).copied()
     }
 
     async fn bracket_cap(&self, symbol: &str, notional: Decimal) -> Option<f64> {
-        let ts = now_ms();
-        let value = self
-            .signed_get("/fapi/v1/leverageBracket", &format!("timestamp={ts}"))
+        let value = self.signed(SignedMethod::Get, "/fapi/v1/leverageBracket", "")
             .await
             .ok()?;
         let brackets = parse_brackets(&value).ok()?;
@@ -117,57 +253,145 @@ impl BinanceExecutor {
             .map(|b| b.max_leverage)
     }
 
-    async fn signed_post(&self, path: &str, query: &str) -> Result<Value, ExchangeError> {
-        let signed = signed_query(&self.api_secret, query);
-        let resp = self
-            .client
-            .post(format!("{}{path}", self.base.trim_end_matches('/')))
-            .header("X-MBX-APIKEY", &self.api_key)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(signed)
-            .send()
-            .await
-            .map_err(|e| ExchangeError::Other(e.to_string()))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(ExchangeError::Other(format!("binance {status}: {body}")));
-        }
-        resp.json()
-            .await
-            .map_err(|e| ExchangeError::Other(e.to_string()))
-    }
-
     /// Set isolated margin and the requested leverage. Best-effort: some
     /// symbols reject a redundant margin-type change.
+    ///
+    /// The returned leverage is the one the venue acknowledged. When it cannot
+    /// be confirmed the requested value is returned and reconciliation corrects
+    /// it from `positionRisk` on the next pass; the order itself is not held
+    /// hostage to a call whose failure is usually cosmetic.
     pub async fn prepare(
         &self,
         symbol: &str,
         notional: Decimal,
         leverage: f64,
     ) -> Result<f64, ExchangeError> {
-        let ts = now_ms();
         let margin = format!(
-            "symbol={symbol}&marginType={}&timestamp={ts}",
+            "symbol={symbol}&marginType={}",
             self.margin_mode.to_uppercase()
         );
-        let _ = self.signed_post("/fapi/v1/marginType", &margin).await;
+        if let Err(err) = self
+            .signed(SignedMethod::Post, "/fapi/v1/marginType", &margin)
+            .await
+        {
+            // -4046 is "no need to change margin type", which is the normal
+            // answer once the symbol is already isolated.
+            tracing::debug!("margin type not changed for {symbol}: {err}");
+        }
 
         let cap = self.bracket_cap(symbol, notional).await.unwrap_or(leverage);
         let effective = leverage.min(cap).max(1.0);
-        let lev = format!(
-            "symbol={symbol}&leverage={}&timestamp={ts}",
-            effective.round() as i64
-        );
-        let _ = self.signed_post("/fapi/v1/leverage", &lev).await;
-        Ok(effective)
+        let lev = format!("symbol={symbol}&leverage={}", effective.round() as i64);
+        match self
+            .signed(SignedMethod::Post, "/fapi/v1/leverage", &lev)
+            .await
+        {
+            Ok(value) => Ok(parse_leverage(&value).unwrap_or(effective)),
+            Err(err) => {
+                tracing::warn!("leverage not confirmed for {symbol}: {err}");
+                Ok(effective)
+            }
+        }
     }
+
+    /// Look an order up by its client id after a timeout. A timed-out request
+    /// may have been filled; believing it failed would open a second position.
+    async fn recover_order(&self, symbol: &str, client_order_id: &str) -> Result<Value, ExchangeError> {
+        let query = format!("symbol={symbol}&origClientOrderId={client_order_id}");
+        let value = self
+            .signed(SignedMethod::Get, "/fapi/v1/order", &query)
+            .await?;
+        let fill = parse_order_fill(&value).map_err(ExchangeError::Other)?;
+        if fill.qty > Decimal::ZERO && fill.price > Decimal::ZERO {
+            tracing::warn!("recovered order {client_order_id} after timeout");
+            Ok(value)
+        } else {
+            Err(ExchangeError::Timeout(format!(
+                "order {client_order_id} is {} at the venue; not treating it as a fill",
+                fill.status
+            )))
+        }
+    }
+
+    /// The commission the venue charged for one order.
+    async fn order_fee(&self, symbol: &str, order_id: i64) -> Decimal {
+        let query = format!("symbol={symbol}&orderId={order_id}");
+        match self
+            .signed(SignedMethod::Get, "/fapi/v1/userTrades", &query)
+            .await
+        {
+            Ok(value) => match parse_user_trades_fee(&value, "USDT") {
+                Ok(fees) => {
+                    if !fees.other.is_empty() {
+                        tracing::warn!(
+                            "order {order_id} paid commission in another asset: {:?} (not booked)",
+                            fees.other
+                        );
+                    }
+                    fees.quote
+                }
+                Err(err) => {
+                    tracing::warn!("commission unreadable for order {order_id}: {err}");
+                    Decimal::ZERO
+                }
+            },
+            Err(err) => {
+                tracing::warn!("commission unavailable for order {order_id}: {err}");
+                Decimal::ZERO
+            }
+        }
+    }
+
+    async fn place_protective(
+        &self,
+        symbol: &str,
+        side: Side,
+        kind: &str,
+        stop: Decimal,
+    ) -> Result<(), ExchangeError> {
+        let tick = self.filters(symbol).await.map_or(Decimal::new(1, 2), |(_, tick)| tick);
+        let stop = round_step(stop, tick);
+        if stop <= Decimal::ZERO {
+            return Err(ExchangeError::Other(format!(
+                "protective price for {symbol} rounds to zero"
+            )));
+        }
+        let exit_side = match side {
+            Side::Long => "SELL",
+            Side::Short => "BUY",
+        };
+        let query = format!(
+            "symbol={symbol}&side={exit_side}&type={kind}&stopPrice={stop}&closePosition=true&workingType=MARK_PRICE"
+        );
+        self.signed(SignedMethod::Post, "/fapi/v1/order", &query)
+            .await
+            .map(|_| ())
+    }
+}
+
+enum SignedMethod {
+    Get,
+    Post,
+    Delete,
+}
+
+async fn backoff(attempt: u32) {
+    // Enough to clear a burst without holding a cycle for long.
+    let ms = match attempt {
+        0 => 150,
+        _ => 400,
+    };
+    tokio::time::sleep(Duration::from_millis(ms)).await;
 }
 
 #[async_trait]
 impl Executor for BinanceExecutor {
     fn kind(&self) -> &'static str {
         "binance"
+    }
+
+    fn has_venue(&self) -> bool {
+        true
     }
 
     async fn place(&self, req: OrderReq) -> Result<Fill, ExchangeError> {
@@ -179,98 +403,150 @@ impl Executor for BinanceExecutor {
             Side::Long => "BUY",
             Side::Short => "SELL",
         };
-        let ts = now_ms();
         // A reduction trades an exact base quantity, so the fill covers the
         // whole position. A notional order would leave dust whenever the fill
         // price differs from the price the notional was computed at.
         let mut query = match req.reduce_qty {
             Some(qty) => {
-                // The venue rejects a quantity that is not a multiple of the
-                // symbol's step size, and the position carries far more
-                // precision than the venue trades in. Rounding down keeps the
-                // order valid; the remainder is the venue's own dust, and the
-                // live path reconciles against the venue rather than the
-                // local ledger.
                 let (lot, _) = self.filters(&req.symbol).await.unwrap_or((
                     Decimal::new(1, 3),
                     Decimal::new(1, 2),
                 ));
                 let qty = round_step(qty, lot);
                 format!(
-                    "symbol={}&side={side}&type=MARKET&quantity={}&newOrderRespType=RESULT&timestamp={ts}",
+                    "symbol={}&side={side}&type=MARKET&quantity={}&newOrderRespType=RESULT",
                     req.symbol, qty
                 )
             }
             None => format!(
-                "symbol={}&side={side}&type=MARKET&quoteOrderQty={}&newOrderRespType=RESULT&timestamp={ts}",
+                "symbol={}&side={side}&type=MARKET&quoteOrderQty={}&newOrderRespType=RESULT",
                 req.symbol, req.notional
             ),
         };
         if req.reduce_only {
             query.push_str("&reduceOnly=true");
         }
-        let value = self.signed_post("/fapi/v1/order", &query).await?;
-
-        if let Some(stop) = req.stop_px {
-            let tick = self
-                .filters(&req.symbol)
-                .await
-                .map_or(Decimal::new(1, 2), |(_, tick)| tick);
-            let stop = round_step(stop, tick);
-            let exit_side = match req.side {
-                Side::Long => "SELL",
-                Side::Short => "BUY",
-            };
-            let ts = now_ms();
-            let query = format!(
-                "symbol={}&side={exit_side}&type=STOP_MARKET&stopPrice={stop}&closePosition=true&workingType=MARK_PRICE&timestamp={ts}",
-                req.symbol
-            );
-            let _ = self.signed_post("/fapi/v1/order", &query).await;
+        if let Some(cid) = &req.client_order_id {
+            use std::fmt::Write as _;
+            let _ = write!(query, "&newClientOrderId={cid}");
         }
 
-        if let Some(take_profit) = req.take_profit_px {
-            let tick = self
-                .filters(&req.symbol)
-                .await
-                .map_or(Decimal::new(1, 2), |(_, tick)| tick);
-            let take_profit = round_step(take_profit, tick);
-            let exit_side = match req.side {
-                Side::Long => "SELL",
-                Side::Short => "BUY",
-            };
-            let ts = now_ms();
-            let query = format!(
-                "symbol={}&side={exit_side}&type=TAKE_PROFIT_MARKET&stopPrice={take_profit}&closePosition=true&workingType=MARK_PRICE&timestamp={ts}",
-                req.symbol
-            );
-            let _ = self.signed_post("/fapi/v1/order", &query).await;
+        let value = match self
+            .signed(SignedMethod::Post, "/fapi/v1/order", &query)
+            .await
+        {
+            Ok(value) => value,
+            Err(ExchangeError::Timeout(msg)) => match &req.client_order_id {
+                Some(cid) => self.recover_order(&req.symbol, cid).await?,
+                None => return Err(ExchangeError::Timeout(msg)),
+            },
+            Err(err) => return Err(err),
+        };
+
+        let order = parse_order_fill(&value).map_err(ExchangeError::Other)?;
+        // A fill with no price is not a cheap fill. Writing a zero price into
+        // the mark map would look like a collapsed market and trip every stop.
+        if order.qty <= Decimal::ZERO {
+            return Err(ExchangeError::Other(format!(
+                "order filled nothing (status {})",
+                order.status
+            )));
+        }
+        if order.price <= Decimal::ZERO {
+            return Err(ExchangeError::Other(format!(
+                "order filled at no price (status {})",
+                order.status
+            )));
         }
 
-        let qty = value["executedQty"]
-            .as_str()
-            .and_then(|s| s.parse::<Decimal>().ok())
-            .unwrap_or(Decimal::ZERO);
-        let price = value["avgPrice"]
-            .as_str()
-            .and_then(|s| s.parse::<Decimal>().ok())
-            .unwrap_or(Decimal::ZERO);
-
-        // The venue's own fee, not a guess: a live book that ignores fees
-        // overstates PnL and makes the calibration score a fiction.
-        let fee = value["commission"]
-            .as_str()
-            .and_then(|s| s.parse::<Decimal>().ok())
-            .unwrap_or(Decimal::ZERO);
+        // The venue's own commission, from the trade rows. The order response
+        // has no `commission` field, so the old top-level read always returned
+        // zero and every live fill looked free.
+        let fee = match order.order_id {
+            Some(id) => self.order_fee(&req.symbol, id).await,
+            None => Decimal::ZERO,
+        };
 
         Ok(Fill {
             symbol: req.symbol,
             side: req.side,
-            qty,
-            price,
+            qty: order.qty,
+            price: order.price,
             fee,
             leverage: effective,
         })
+    }
+
+    async fn account(&self) -> Result<Option<VenueAccount>, ExchangeError> {
+        let account = self.signed(SignedMethod::Get, "/fapi/v2/account", "").await?;
+        let risk = self
+            .signed(SignedMethod::Get, "/fapi/v2/positionRisk", "")
+            .await?;
+        let orders = self
+            .signed(SignedMethod::Get, "/fapi/v1/openOrders", "")
+            .await?;
+        assemble_account(&account, &risk, &orders)
+            .map(Some)
+            .map_err(ExchangeError::Other)
+    }
+
+    /// Refuse an account in hedge mode. Every order this engine sends omits
+    /// `positionSide`, which Binance reads as `BOTH` and rejects with `-4061`
+    /// on a dual-side account. Better to refuse at boot than to fail every
+    /// order after the first decision.
+    async fn ensure_tradeable(&self) -> Result<(), ExchangeError> {
+        let value = self
+            .signed(SignedMethod::Get, "/fapi/v1/positionSide/dual", "")
+            .await?;
+        match parse_dual_side(&value) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(ExchangeError::Other(
+                "account is in hedge (dual-side) mode; autobees requires one-way mode".into(),
+            )),
+            Err(err) => Err(ExchangeError::Other(err)),
+        }
+    }
+
+    /// Replace every resting protective order for the symbol with the ones the
+    /// engine currently wants. A zero quantity cancels and places nothing.
+    async fn sync_protection(
+        &self,
+        symbol: &str,
+        side: Side,
+        qty: Decimal,
+        stop_px: Option<Decimal>,
+        take_profit_px: Option<Decimal>,
+    ) -> Result<(), ExchangeError> {
+        let query = format!("symbol={symbol}");
+        // Cancel first, always: an add or a re-open that placed a second
+        // close-all order would otherwise be closed by the stale one.
+        if let Err(err) = self
+            .signed(SignedMethod::Delete, "/fapi/v1/allOpenOrders", &query)
+            .await
+        {
+            // -2011 is "unknown order": there was nothing to cancel.
+            if !err.to_string().contains("-2011") {
+                return Err(err);
+            }
+        }
+        if qty <= Decimal::ZERO {
+            return Ok(());
+        }
+        if let Some(stop) = stop_px {
+            self.place_protective(symbol, side, "STOP_MARKET", stop)
+                .await?;
+        }
+        if let Some(take_profit) = take_profit_px {
+            self.place_protective(symbol, side, "TAKE_PROFIT_MARKET", take_profit)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn funding_since(&self, since_ms: i64) -> Result<Decimal, ExchangeError> {
+        let query = format!("incomeType=FUNDING_FEE&startTime={since_ms}&limit=1000");
+        let value = self.signed(SignedMethod::Get, "/fapi/v1/income", &query).await?;
+        parse_funding_income(&value).map_err(ExchangeError::Other)
     }
 }
 
@@ -282,7 +558,7 @@ pub fn round_step(value: Decimal, step: Decimal) -> Decimal {
     (value / step).floor() * step
 }
 
-fn now_ms() -> i64 {
+fn local_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)

@@ -4,7 +4,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::Signed;
 use serde::{Deserialize, Serialize};
 
-use crate::exchange::types::{Fill, Side};
+use crate::exchange::types::{Fill, Side, VenueAccount};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Position {
@@ -46,6 +46,56 @@ pub enum LedgerError {
 }
 
 impl Ledger {
+    /// Build the book from the venue's own account.
+    ///
+    /// Realised cash is the wallet balance with the unrealised part taken back
+    /// out, because `equity` is `cash + unrealised`. Protective levels come
+    /// from the orders that are actually resting, so a restart never invents a
+    /// protection that is not there or drops one that is.
+    pub fn from_account(account: &VenueAccount) -> Self {
+        let positions = account
+            .positions
+            .iter()
+            .map(|p| {
+                (
+                    p.symbol.clone(),
+                    Position {
+                        symbol: p.symbol.clone(),
+                        side: p.side,
+                        qty: if p.side == Side::Long { p.qty } else { -p.qty },
+                        entry: p.entry,
+                        leverage: p.leverage,
+                        stop_px: p.stop_px,
+                        take_profit_px: p.take_profit_px,
+                    },
+                )
+            })
+            .collect();
+        let mut ledger = Self {
+            cash: account.realised_cash(),
+            margin_used: Decimal::ZERO,
+            positions,
+        };
+        ledger.reindex_margin();
+        ledger
+    }
+
+    /// Recount the margin committed to open positions.
+    pub fn reindex_margin(&mut self) {
+        self.margin_used = self
+            .positions
+            .values()
+            .map(|p| {
+                let lev = Decimal::try_from(p.leverage).unwrap_or(Decimal::ONE);
+                if lev.is_zero() {
+                    p.entry * p.qty.abs()
+                } else {
+                    p.entry * p.qty.abs() / lev
+                }
+            })
+            .sum();
+    }
+
     pub fn equity(&self, marks: &HashMap<String, Decimal>) -> Decimal {
         let up: Decimal = self
             .positions
@@ -146,18 +196,8 @@ impl Ledger {
             self.positions.remove(&fill.symbol);
         }
 
-        self.margin_used = self
-            .positions
-            .values()
-            .map(|p| {
-                let lev = Decimal::try_from(p.leverage).unwrap_or(Decimal::ONE);
-                if lev.is_zero() {
-                    p.entry * p.qty.abs()
-                } else {
-                    p.entry * p.qty.abs() / lev
-                }
-            })
-            .sum();
+        self.margin_used = Decimal::ZERO;
+        self.reindex_margin();
         Ok(())
     }
 }

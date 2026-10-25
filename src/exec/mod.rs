@@ -1,11 +1,13 @@
 pub mod sim;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 
 use crate::config::Config;
 use crate::exchange::binance::BinanceExecutor;
+use crate::exchange::rate_limit::RateLimiter;
 use crate::exchange::types::Executor;
 pub use sim::SimExecutor;
 
@@ -16,8 +18,9 @@ pub use sim::SimExecutor;
 #[allow(clippy::implicit_hasher)]
 pub fn build_executor(
     cfg: &Config,
-    market: Option<std::sync::Arc<dyn crate::exchange::types::MarketApi>>,
+    market: Option<Arc<dyn crate::exchange::types::MarketApi>>,
     lot_sizes: HashMap<String, rust_decimal::Decimal>,
+    limiter: Arc<RateLimiter>,
 ) -> Result<Box<dyn Executor>> {
     if cfg.dry_run || cfg.mode != "live" {
         let mut sim = SimExecutor::new(HashMap::new())
@@ -40,10 +43,11 @@ pub fn build_executor(
         .binance_demo_api_base
         .clone()
         .unwrap_or_else(|| "https://fapi.binance.com".into());
-    Ok(Box::new(BinanceExecutor::new(
+    Ok(Box::new(BinanceExecutor::with_limiter(
         base,
         key,
         secret,
         cfg.margin_mode.clone(),
+        limiter,
     )))
 }

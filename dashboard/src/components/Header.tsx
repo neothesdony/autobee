@@ -77,7 +77,13 @@ export function Header({
         <div className="brand-copy">
           <h1 className="logo">autobees</h1>
           <div className="brand-sub">
-            <span className={`mode mode-${mode}`}>{modeLabel(s?.mode, s?.dry_run)}</span>
+            {s?.paused ? (
+              <span className="mode mode-live" title="owner pause: the exit guard still runs">
+                PAUSED
+              </span>
+            ) : (
+              <span className={`mode mode-${mode}`}>{modeLabel(s?.mode, s?.dry_run)}</span>
+            )}
             <span className="dim">the Queen · process over PnL</span>
           </div>
         </div>

@@ -24,6 +24,7 @@ use crate::agent::validate::{
     MarginView, RejectReason, VenueView, check_decision, partition_actions, physical_validate,
 };
 use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
+use crate::alerts;
 use crate::archive::Archive;
 use crate::events::EventBus;
 use crate::exchange::types::{Executor, MarketApi, OrderReq, Side};
@@ -81,6 +82,8 @@ pub struct LoopConfig {
     /// books are compared net of the same fees the live path pays.
     pub sim_fee_bps: Decimal,
     pub perception_gate: f64,
+    /// How often a live engine reconciles its book with the venue.
+    pub reconcile_secs: u64,
 }
 
 impl Default for LoopConfig {
@@ -105,6 +108,7 @@ impl Default for LoopConfig {
             start_cash: Decimal::from(10_000),
             sim_fee_bps: Decimal::from(4),
             perception_gate: 0.5,
+            reconcile_secs: 300,
         }
     }
 }
@@ -145,6 +149,20 @@ pub struct QueenLoop {
     pub market_updated_at: AtomicI64,
     /// Monotonic decision-cycle counter; drives the fan-out coin rotation.
     pub cycle_count: AtomicU64,
+    /// Owner pause. Stops new decisions; the exit guard keeps running.
+    pub paused: Arc<AtomicBool>,
+    /// Owner flatten request, consumed by the guard loop.
+    pub flatten: Arc<tokio::sync::Notify>,
+    /// True while the last reconcile found the local book diverging from the
+    /// venue, or the venue could not be read at all. New risk is refused.
+    pub venue_ok: AtomicBool,
+    /// Set when the marks are too old to judge a stop, so the warning is
+    /// written once per stale episode instead of every tick.
+    stale_warned: AtomicBool,
+    /// Set when something the engine did not control may have moved the
+    /// venue book: an order error, a close with nothing to close, or a stop
+    /// the guard could not place. The next tick reconciles.
+    reconcile_due: AtomicBool,
 }
 
 impl QueenLoop {
@@ -165,7 +183,7 @@ impl QueenLoop {
         // starting equity is the floor, and the persisted peak lets a restart
         // keep the history instead of pretending it is flat again.
         let stored_peak = memory
-            .meta("metrics:peak_equity")
+            .meta(&format!("metrics:peak_equity:{}", cfg.mode))
             .ok()
             .flatten()
             .and_then(|value| value.parse::<Decimal>().ok());
@@ -177,6 +195,10 @@ impl QueenLoop {
             review_min: cfg.review_secs / 60,
             ..Snapshot::default()
         };
+        // A live engine knows nothing about its book until the venue tells it.
+        // It must not be able to open risk on the way up, even if the operator
+        // resumes before the first reconcile.
+        let venue_ok = cfg.mode != "live";
         Self {
             memory,
             ledger: Arc::new(RwLock::new(Ledger::default())),
@@ -205,6 +227,11 @@ impl QueenLoop {
             last_scheduled_review_at: AtomicI64::new(now),
             market_updated_at: AtomicI64::new(0),
             cycle_count: AtomicU64::new(0),
+            paused: Arc::new(AtomicBool::new(false)),
+            flatten: Arc::new(tokio::sync::Notify::new()),
+            venue_ok: AtomicBool::new(venue_ok),
+            stale_warned: AtomicBool::new(false),
+            reconcile_due: AtomicBool::new(false),
         }
     }
 
@@ -272,10 +299,293 @@ impl QueenLoop {
         );
     }
 
+    /// Push the engine's protection for one symbol to the venue.
+    ///
+    /// The ledger is the intent; the venue is where it has to be true. Every
+    /// call replaces the symbol's resting protective orders, so an add, a
+    /// trim, a close and a stop update all converge on the same call.
+    async fn sync_venue_protection(&self, symbol: &str) {
+        if !self.exec.has_venue() {
+            // Paper has no venue orders: the guard is the only exit authority.
+            return;
+        }
+        let (side, qty, stop, take_profit) = {
+            let ledger = self.ledger.read().await;
+            match ledger.positions.get(symbol) {
+                Some(pos) => (pos.side, pos.qty.abs(), pos.stop_px, pos.take_profit_px),
+                None => (Side::Long, Decimal::ZERO, None, None),
+            }
+        };
+        if let Err(err) = self
+            .exec
+            .sync_protection(symbol, side, qty, stop, take_profit)
+            .await
+        {
+            let text = format!("protection not synced for {symbol}: {err}");
+            let _ = self
+                .memory
+                .append_journal("protection", Some(symbol), &text, "", None);
+            self.bus.publish(
+                "protection",
+                serde_json::json!({ "symbol": symbol, "error": err.to_string() }),
+            );
+            alerts::send(format!("autobees: {text}"));
+        }
+    }
+
+    /// Reconcile the local book with the venue.
+    ///
+    /// The local ledger is a cache. A venue-side stop trigger, a missed
+    /// response or a restart all leave it wrong, and only the venue knows the
+    /// truth. This reads the account back, cancels protective orders left on
+    /// coins that are flat, adopts the venue's positions, sizes and protection,
+    /// and reports funding. It returns false when the venue could not be read,
+    /// and new risk is refused until a reconcile succeeds.
+    pub async fn reconcile(&self) -> bool {
+        if self.cfg.mode != "live" {
+            return true;
+        }
+        let account = match self.exec.account().await {
+            Ok(Some(account)) => account,
+            Ok(None) => {
+                self.venue_ok.store(false, Ordering::Relaxed);
+                let text = "live executor has no venue account; refusing new risk";
+                let _ = self.memory.append_journal("reconcile", None, text, "", None);
+                alerts::send(format!("autobees: {text}"));
+                return false;
+            }
+            Err(err) => {
+                self.venue_ok.store(false, Ordering::Relaxed);
+                let text = format!("venue account unreadable: {err}; refusing new risk");
+                let _ = self.memory.append_journal("reconcile", None, &text, "", None);
+                alerts::send(format!("autobees: {text}"));
+                return false;
+            }
+        };
+
+        // A close-all order left on a flat coin would close the next position
+        // opened there, at a price nobody chose today.
+        for symbol in &account.orphan_orders {
+            if let Err(err) = self
+                .exec
+                .sync_protection(symbol, Side::Long, Decimal::ZERO, None, None)
+                .await
+            {
+                let text = format!("orphan orders not cancelled for {symbol}: {err}");
+                let _ = self
+                    .memory
+                    .append_journal("reconcile", Some(symbol), &text, "", None);
+                alerts::send(format!("autobees: {text}"));
+            }
+        }
+
+        let local = self.ledger.read().await.clone();
+        let mut notes = Vec::new();
+        for venue in &account.positions {
+            match local.positions.get(&venue.symbol) {
+                None => notes.push(format!(
+                    "{}: venue holds {} and the local book is flat",
+                    venue.symbol, venue.qty
+                )),
+                Some(position) if materially_different(position.qty.abs(), venue.qty) => notes
+                    .push(format!(
+                        "{}: venue {} vs local {}",
+                        venue.symbol,
+                        venue.qty,
+                        position.qty.abs()
+                    )),
+                Some(_) => {}
+            }
+        }
+        for symbol in local.positions.keys() {
+            if !account.positions.iter().any(|p| &p.symbol == symbol) {
+                notes.push(format!("{symbol}: local holds a position the venue does not"));
+            }
+        }
+
+        {
+            let _exec = self.exec_lock.lock().await;
+            // An order may have filled while the three account calls were in
+            // flight. Swapping the book then would erase that fill, so the
+            // adoption is abandoned and retried on the next tick.
+            let current = self.ledger.read().await.clone();
+            if !same_book(&current, &local) {
+                tracing::warn!("book changed during reconcile; retrying next tick");
+                self.venue_ok.store(false, Ordering::Relaxed);
+                self.reconcile_due.store(true, Ordering::Relaxed);
+                return false;
+            }
+            let mut adopted = Ledger::from_account(&account);
+            // A position the venue holds with no resting stop is a protection
+            // gap, not a decision to drop the stop: keep the local intent and
+            // let the convergence pass below put it back on the venue. A stop
+            // the venue does have always wins, because it is the one that will
+            // actually fire.
+            for (symbol, position) in &mut adopted.positions {
+                let Some(local_position) = local.positions.get(symbol) else {
+                    continue;
+                };
+                if position.stop_px.is_none() {
+                    position.stop_px = local_position.stop_px;
+                }
+                if position.take_profit_px.is_none() {
+                    position.take_profit_px = local_position.take_profit_px;
+                }
+            }
+            *self.ledger.write().await = adopted;
+        }
+
+        if !notes.is_empty() {
+            let text = format!(
+                "venue and local book disagreed: {}; adopted the venue book",
+                notes.join("; ")
+            );
+            let _ = self.memory.append_journal("reconcile", None, &text, "", None);
+            self.bus
+                .publish("reconcile", serde_json::json!({ "divergence": notes }));
+            alerts::send(format!("autobees: {text}"));
+        }
+
+        // Funding is already inside the venue's wallet balance, so it is
+        // reported rather than booked again. Booking it here would count the
+        // same payment twice.
+        let since = self
+            .memory
+            .meta("live:funding_since")
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0);
+        if since > 0 {
+            match self.exec.funding_since(since).await {
+                Ok(amount) if !amount.is_zero() => {
+                    let _ = self.memory.append_journal(
+                        "funding",
+                        None,
+                        &format!("funding since last check: {amount} USDT"),
+                        "",
+                        None,
+                    );
+                    if let Some(archive) = &self.archive {
+                        archive.append_daily(
+                            "funding",
+                            &serde_json::json!({
+                                "ts": chrono::Utc::now().to_rfc3339(),
+                                "amount": amount.to_string(),
+                            }),
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!("funding not read: {err}"),
+            }
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let _ = self
+            .memory
+            .set_meta("live:funding_since", &now_ms.to_string());
+
+        // Converge the venue's protective orders on what the book now says.
+        for position in &account.positions {
+            let (stop, take_profit) = {
+                let ledger = self.ledger.read().await;
+                ledger
+                    .positions
+                    .get(&position.symbol)
+                    .map_or((None, None), |p| (p.stop_px, p.take_profit_px))
+            };
+            if stop != position.stop_px || take_profit != position.take_profit_px {
+                self.sync_venue_protection(&position.symbol).await;
+            }
+        }
+
+        self.venue_ok.store(true, Ordering::Relaxed);
+        self.bus.publish(
+            "reconcile",
+            serde_json::json!({
+                "positions": account.positions.len(),
+                "equity": account.equity.to_string(),
+            }),
+        );
+        true
+    }
+
+    /// Close every open position at market. The owner's last resort: it does
+    /// not ask the model and it does not wait for a stop.
+    pub async fn flatten_all(&self) -> usize {
+        let _exec = self.exec_lock.lock().await;
+        let marks = self.marks.read().await.clone();
+        let positions: Vec<crate::ledger::Position> =
+            self.ledger.read().await.positions.values().cloned().collect();
+        let mut closed = 0;
+        for position in positions {
+            let mark = marks
+                .get(&position.symbol)
+                .copied()
+                .unwrap_or(position.entry);
+            let req = crate::agent::guard::close_order(&position, mark);
+            match self.exec.place(req).await {
+                Ok(fill) if !fill.qty.is_zero() => {
+                    if self.ledger.write().await.apply_fill(&fill).is_ok() {
+                        let _ = self.memory.append_journal(
+                            "flatten",
+                            Some(&fill.symbol),
+                            "closed by owner",
+                            "",
+                            None,
+                        );
+                        self.sync_venue_protection(&fill.symbol).await;
+                        closed += 1;
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    let text = format!("flatten failed for {}: {err}", position.symbol);
+                    let _ = self.memory.append_journal(
+                        "flatten",
+                        Some(&position.symbol),
+                        &text,
+                        "",
+                        None,
+                    );
+                    alerts::send(format!("autobees: {text}"));
+                }
+            }
+        }
+        self.bus
+            .publish("flatten", serde_json::json!({ "closed": closed }));
+        closed
+    }
+
+    /// True when the last successful mark refresh is older than three ticks
+    /// (and never less than a minute). A stop judged against a stale price is
+    /// a guess; the venue's resting stop is what protects that window.
+    pub fn marks_are_stale(&self) -> bool {
+        let updated = self.market_updated_at.load(Ordering::Relaxed);
+        if updated == 0 {
+            return true;
+        }
+        let limit = i64::try_from(self.cfg.tick_secs.max(1).saturating_mul(3))
+            .unwrap_or(30)
+            .max(60);
+        chrono::Utc::now().timestamp().saturating_sub(updated) > limit
+    }
+
+    /// Record that the marks were refreshed just now. The runner calls it on
+    /// every successful ticker; tests use it to say the feed is live.
+    pub fn note_marks_now(&self) {
+        self.market_updated_at
+            .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+    }
+
     /// Run the exit guard: flatten any position whose stop is breached, apply
     /// the fills to the ledger, and persist the paper snapshot. Returns the
     /// number of closes placed. Runs before the cycle and never consults the
     /// model.
+    ///
+    /// A stop judged against a stale mark is not a stop, it is a guess, so the
+    /// guard refuses to act when the feed has gone quiet. The venue's own
+    /// resting stop still protects the position in that window.
     pub async fn guard_tick(&self) -> usize {
         let Some(guard) = &self.guard else {
             return 0;
@@ -283,7 +593,28 @@ impl QueenLoop {
         let _exec = self.exec_lock.lock().await;
         let marks = self.marks.read().await.clone();
         let ledger = self.ledger.read().await.clone();
+        if !ledger.positions.is_empty() && self.marks_are_stale() {
+            if !self.stale_warned.swap(true, Ordering::Relaxed) {
+                let text = "marks are stale; the stop guard will not close on an old price";
+                let _ = self.memory.append_journal("guard", None, text, "", None);
+                alerts::send(format!("autobees: {text}"));
+            }
+            return 0;
+        }
+        self.stale_warned.store(false, Ordering::Relaxed);
+        // A breached stop the guard could not close is either a dead venue
+        // connection or a position the venue already closed on its own. Both
+        // are reasons to re-read the account rather than retry blindly.
+        let breached = ledger
+            .positions
+            .values()
+            .any(|position| marks.get(&position.symbol).is_some_and(|mark| {
+                crate::agent::guard::stop_breached(position, *mark)
+            }));
         let fills = guard.run(&ledger, &marks).await;
+        if breached && fills.is_empty() && self.exec.has_venue() {
+            self.reconcile_due.store(true, Ordering::Relaxed);
+        }
         let mut closed = 0;
         for fill in fills {
             // The position may already be gone: a previous fill in this same
@@ -317,10 +648,14 @@ impl QueenLoop {
                 .as_ref()
                 .map_or_else(|| "other".to_string(), |thesis| thesis.edge_class.clone());
             let cash_before = self.ledger.read().await.cash;
-            self.marks
-                .write()
-                .await
-                .insert(fill.symbol.clone(), fill.price);
+            // A fill price of zero is not a collapsed market, it is a
+            // malformed response; it must never become a mark.
+            if fill.price > Decimal::ZERO {
+                self.marks
+                    .write()
+                    .await
+                    .insert(fill.symbol.clone(), fill.price);
+            }
             let applied = self.ledger.write().await.apply_fill(&fill);
             let cash_after = self.ledger.read().await.cash;
             if applied.is_ok() {
@@ -363,6 +698,12 @@ impl QueenLoop {
                 {
                     tracing::warn!("paper ledger snapshot not saved: {err}");
                 }
+            }
+            if applied.is_ok() {
+                // The position is flat in the book, so the venue's resting
+                // stop and take-profit are now orphans: cancel them before
+                // they close the next position opened on this coin.
+                self.sync_venue_protection(&fill.symbol).await;
             }
             if applied.is_ok() {
                 if let Some(archive) = &self.archive {
@@ -418,6 +759,16 @@ impl QueenLoop {
     ) -> QueenDecision {
         if !self.cfg.agent_enabled {
             return QueenDecision::hold("agent disabled");
+        }
+        // The owner's pause stops new decisions and new risk. It never stops
+        // the exit guard: a pause must not strand a position without a stop.
+        if self.paused.load(Ordering::Relaxed) {
+            let text = "paused by owner";
+            let _ = self.memory.append_journal("hold", None, text, "", None);
+            self.bus
+                .publish("thought", serde_json::json!({ "rationale": text }));
+            self.refresh_snapshot().await;
+            return QueenDecision::hold(text);
         }
 
         let marks = self.marks.read().await.clone();
@@ -678,7 +1029,7 @@ impl QueenLoop {
             let marks = self.marks.read().await.clone();
             let margin_now = self.ledger.read().await.free_margin(&marks);
             let mut remaining = margin + (margin_now - margin_at_start);
-            for planned in &decision.actions {
+            for (index, planned) in decision.actions.iter().enumerate() {
                 // The book changes as this loop executes. Rebuild the venue view
                 // from the live ledger for every action, or the second close of a
                 // coin validates against the position the first close removed.
@@ -732,6 +1083,17 @@ impl QueenLoop {
                 // so the quorum does not apply.
                 if matches!(intent.action, Action::Open | Action::Add) {
                     if let Some(coin) = intent.coin.clone() {
+                        // A live engine whose book has not been reconciled
+                        // does not know what it holds, so it cannot know what
+                        // new risk it can carry.
+                        if !self.venue_ok.load(Ordering::Relaxed) {
+                            self.record_code_veto(
+                                &coin,
+                                "venue book not reconciled",
+                                decision_id,
+                            );
+                            continue;
+                        }
                         // With no worker service at all there is no sensing to
                         // speak of, so the quorum does not apply and the
                         // Queen's own number stands.
@@ -857,6 +1219,11 @@ impl QueenLoop {
                                         "",
                                         decision_id,
                                     );
+                                    // The venue's resting orders are the ones
+                                    // that protect the position while this
+                                    // process is down; a stop that only moved
+                                    // in the local ledger is not a stop.
+                                    self.sync_venue_protection(&symbol).await;
                                 }
                             }
                             continue;
@@ -864,7 +1231,7 @@ impl QueenLoop {
 
                         let req = {
                             let ledger = self.ledger.read().await;
-                            to_order(&clamped, &ledger, &marks)
+                            to_order(&clamped, &ledger, &marks, Some(client_order_id(decision_id, index)))
                         };
                         match self.exec.place(req).await {
                             Ok(fill) => {
@@ -878,10 +1245,12 @@ impl QueenLoop {
                                     );
                                     continue;
                                 }
-                                self.marks
-                                    .write()
-                                    .await
-                                    .insert(fill.symbol.clone(), fill.price);
+                                if fill.price > Decimal::ZERO {
+                                    self.marks
+                                        .write()
+                                        .await
+                                        .insert(fill.symbol.clone(), fill.price);
+                                }
                                 // A reduction releases the initial margin the
                                 // position tied up. Credit it before the next
                                 // action, or a close-then-open decision at the
@@ -929,6 +1298,13 @@ impl QueenLoop {
                                     ) {
                                         tracing::warn!("paper ledger snapshot not saved: {err}");
                                     }
+                                }
+                                if applied.is_ok() {
+                                    // Open, add, trim and close all change the
+                                    // position the venue should be protecting.
+                                    // One call converges the venue's orders on
+                                    // the book that now exists.
+                                    self.sync_venue_protection(&fill.symbol).await;
                                 }
                                 if matches!(clamped.action, Action::Close | Action::Trim)
                                     && applied.is_ok()
@@ -1076,6 +1452,10 @@ impl QueenLoop {
                                 );
                             }
                             Err(err) => {
+                                // The venue may have moved without the engine
+                                // (a rejected order is not a no-op). Ask it
+                                // what is true before the next decision.
+                                self.reconcile_due.store(true, Ordering::Relaxed);
                                 if let Some(coin) = clamped.coin.as_deref() {
                                     self.record_code_veto(
                                         coin,
@@ -1104,6 +1484,11 @@ impl QueenLoop {
                                 // to exit never became an order, so it is not a
                                 // code refusal: the veto card would blame the
                                 // code for a race the guard legitimately won.
+                                //
+                                // It is also what a venue-side stop looks like
+                                // from here, so the next tick re-reads the
+                                // account instead of trusting the local book.
+                                self.reconcile_due.store(true, Ordering::Relaxed);
                                 let _ = self.memory.append_journal(
                                     "hold",
                                     Some(coin),
@@ -1409,11 +1794,26 @@ impl QueenLoop {
         // the first sample, which must land even if it equals the floor.
         let first = !self.peak_persisted.swap(true, Ordering::Relaxed);
         if value != previous || first {
-            let _ = self
-                .memory
-                .set_meta("metrics:peak_equity", &value.to_string());
+            let _ = self.memory.set_meta(
+                &format!("metrics:peak_equity:{}", self.cfg.mode),
+                &value.to_string(),
+            );
         }
         value
+    }
+
+    /// Seed the high-water mark from the live account when this mode has no
+    /// stored one. A database that was paper-traded at 500 must not open a
+    /// live account of 50 showing a 90% drawdown it never had.
+    pub fn seed_peak(&self, equity: Decimal) {
+        if self.peak_persisted.load(Ordering::Relaxed) || equity <= Decimal::ZERO {
+            return;
+        }
+        let mut peak = self
+            .peak_equity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *peak = equity;
     }
 
     async fn archive_equity(&self) {
@@ -1474,6 +1874,7 @@ impl QueenLoop {
         let mut snap = self.snapshot.write().await;
 
         snap.agent_enabled = self.cfg.agent_enabled;
+        snap.paused = self.paused.load(Ordering::Relaxed);
         snap.equity = equity;
         snap.free_margin = ledger.free_margin(&marks);
         snap.margin_used = ledger.margin_used;
@@ -1608,10 +2009,30 @@ impl QueenLoop {
         }
         let mut tick = tokio::time::interval(Duration::from_secs(self.cfg.tick_secs.max(1)));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The venue is the only authority on what is actually held, so the
+        // book is re-read on its own cadence. It is deliberately slower than
+        // the tick: reconciliation is three authenticated calls.
+        let mut reconcile =
+            tokio::time::interval(Duration::from_secs(self.cfg.reconcile_secs.max(30)));
+        reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => break,
+                () = self.flatten.notified() => {
+                    let closed = self.flatten_all().await;
+                    tracing::warn!("owner flatten closed {closed} position(s)");
+                }
+                _ = reconcile.tick() => {
+                    self.reconcile().await;
+                }
                 _ = tick.tick() => {
+                    // An order that failed, or a close with nothing to close,
+                    // means the venue may have moved without the engine. Ask
+                    // the venue before the guard acts on a book that might be
+                    // a phantom.
+                    if self.reconcile_due.swap(false, Ordering::Relaxed) {
+                        self.reconcile().await;
+                    }
                     self.refresh_position_marks().await;
                     self.guard_tick().await;
                 }
@@ -2025,8 +2446,48 @@ fn decision_specs(
 /// Queen was looking at — and not at the entry price. Converting at the entry
 /// price makes a trim close the whole position whenever the price has risen
 /// against the entry.
-fn to_order(intent: &QueenIntent, ledger: &Ledger, marks: &HashMap<String, Decimal>) -> OrderReq {
-    let reduction = matches!(intent.action, Action::Close | Action::Trim);
+/// True when two books hold the same positions at the same sizes.
+///
+/// Used only to detect that the book moved while a reconcile was in flight; a
+/// price or a protective level is allowed to move, a position is not.
+fn same_book(a: &Ledger, b: &Ledger) -> bool {
+    if a.positions.len() != b.positions.len() {
+        return false;
+    }
+    a.positions.iter().all(|(symbol, position)| {
+        b.positions.get(symbol).is_some_and(|other| {
+            position.side == other.side && !materially_different(position.qty, other.qty)
+        })
+    })
+}
+
+/// True when two position sizes differ by more than rounding noise.
+///
+/// A fill quantity carries the venue's precision while the venue reports the
+/// position rounded to the symbol's step, so an exact comparison would report
+/// a divergence on every reconcile.
+fn materially_different(a: Decimal, b: Decimal) -> bool {
+    let diff = (a - b).abs();
+    let tolerance = (b.abs() * Decimal::new(1, 4)).max(Decimal::new(1, 6));
+    diff > tolerance
+}
+
+/// The venue-side idempotency key for one action.
+///
+/// A decision is persisted before any order is sent, so `(decision_id, index)`
+/// names exactly one intended order. If the response is lost and the engine
+/// retries, the venue rejects the duplicate instead of filling it twice, and
+/// the engine can look the order up by this id instead of guessing.
+fn client_order_id(decision_id: Option<i64>, index: usize) -> String {
+    format!("ab{}-{index}", decision_id.unwrap_or(0))
+}
+
+fn to_order(
+    intent: &QueenIntent,
+    ledger: &Ledger,
+    marks: &HashMap<String, Decimal>,
+    client_order_id: Option<String>,
+) -> OrderReq {    let reduction = matches!(intent.action, Action::Close | Action::Trim);
     let reduce_qty = if reduction {
         intent
             .coin
@@ -2054,6 +2515,7 @@ fn to_order(intent: &QueenIntent, ledger: &Ledger, marks: &HashMap<String, Decim
         notional: intent.size_usd.unwrap_or(Decimal::ZERO),
         reduce_qty,
         leverage: intent.leverage.unwrap_or(1.0),
+        client_order_id,
         stop_px: intent.stop_px,
         take_profit_px: intent.take_profit_px,
         reduce_only: reduction,
@@ -2204,7 +2666,7 @@ mod tests {
             "a lower equity must not lower the high-water mark"
         );
         assert_eq!(
-            memory.meta("metrics:peak_equity").unwrap().as_deref(),
+            memory.meta("metrics:peak_equity:paper").unwrap().as_deref(),
             Some("650"),
             "the persisted peak is the peak the board reads"
         );

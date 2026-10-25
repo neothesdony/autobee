@@ -76,6 +76,50 @@ impl Ticker {
     }
 }
 
+/// One open position exactly as the venue reports it.
+///
+/// This is the truth the engine's local book must be reconciled against. The
+/// local ledger is a cache: after a restart, a venue-side stop trigger, or a
+/// missed response, only the venue knows what is actually held.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VenuePosition {
+    pub symbol: String,
+    pub side: Side,
+    /// Positive base units. The side carries the direction.
+    pub qty: Decimal,
+    pub entry: Decimal,
+    pub leverage: f64,
+    /// The resting stop the venue will honour, read back from its open orders.
+    pub stop_px: Option<Decimal>,
+    pub take_profit_px: Option<Decimal>,
+}
+
+/// The account as the venue reports it.
+///
+/// Binance reports `totalWalletBalance` (realised cash) and
+/// `totalMarginBalance` (wallet + unrealised). The engine's ledger models the
+/// same two numbers as `cash` and `equity`, so both are carried explicitly
+/// rather than derived: with isolated margin the venue's own split is the only
+/// one that adds up.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VenueAccount {
+    /// Realised cash: the venue's wallet balance.
+    pub wallet: Decimal,
+    /// Wallet plus unrealised PnL, as the venue reports the account value.
+    pub equity: Decimal,
+    pub positions: Vec<VenuePosition>,
+    /// Symbols with resting orders but no position. A close-all stop left
+    /// behind by a closed trade lives here until it is cancelled.
+    pub orphan_orders: Vec<String>,
+}
+
+impl VenueAccount {
+    /// The ledger's `cash`: the venue's realised balance.
+    pub fn realised_cash(&self) -> Decimal {
+        self.wallet
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct OrderReq {
     pub symbol: String,
@@ -90,6 +134,10 @@ pub struct OrderReq {
     pub reduce_qty: Option<Decimal>,
     /// Explicit leverage; `None` means the venue default.
     pub leverage: f64,
+    /// Venue-side idempotency key. A retried order with the same id is
+    /// rejected by the venue instead of filling twice, and a lost response
+    /// can be looked up instead of guessed at.
+    pub client_order_id: Option<String>,
     pub stop_px: Option<Decimal>,
     pub take_profit_px: Option<Decimal>,
     pub reduce_only: bool,
@@ -109,6 +157,11 @@ pub struct Fill {
 pub enum ExchangeError {
     #[error("exchange error: {0}")]
     Other(String),
+    /// The request may or may not have reached the venue. An order that timed
+    /// out is not a failed order: it has to be looked up by its client id
+    /// before the engine is allowed to believe anything about it.
+    #[error("exchange timeout: {0}")]
+    Timeout(String),
 }
 
 #[async_trait]
@@ -137,5 +190,46 @@ pub trait Executor: Send + Sync {
     /// Which executor built this: `sim` or `binance`.
     fn kind(&self) -> &'static str {
         "executor"
+    }
+
+    /// True when the executor trades against a real venue, so its account is
+    /// the source of truth and the local ledger must be reconciled against it.
+    fn has_venue(&self) -> bool {
+        false
+    }
+
+    /// The venue's account, or `None` when there is no venue (paper).
+    async fn account(&self) -> Result<Option<VenueAccount>, ExchangeError> {
+        Ok(None)
+    }
+
+    /// Refuse to trade an account the engine cannot operate safely. The live
+    /// executor rejects hedge (dual-side) mode here; paper has nothing to
+    /// check.
+    async fn ensure_tradeable(&self) -> Result<(), ExchangeError> {
+        Ok(())
+    }
+
+    /// Make the venue's resting protection match what the engine wants for
+    /// this position. Every implementation is idempotent and replaces the
+    /// previous protective orders rather than adding to them.
+    ///
+    /// A zero `qty` means "no position": the venue's orders for the symbol are
+    /// cancelled and nothing is placed.
+    async fn sync_protection(
+        &self,
+        _symbol: &str,
+        _side: Side,
+        _qty: Decimal,
+        _stop_px: Option<Decimal>,
+        _take_profit_px: Option<Decimal>,
+    ) -> Result<(), ExchangeError> {
+        Ok(())
+    }
+
+    /// Funding paid or received since `since_ms`, in quote currency. Positive
+    /// is a cost. Paper has no funding, so it reports zero.
+    async fn funding_since(&self, _since_ms: i64) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
     }
 }

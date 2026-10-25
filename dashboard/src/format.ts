@@ -85,6 +85,7 @@ export const timeOf = (tsSeconds: number): string =>
   });
 
 export const modeLabel = (mode: string | undefined, dry: boolean | undefined): string => {
+  if (mode === "disabled") return "AGENT OFF";
   if (mode === "live" && !dry) return "LIVE MONEY";
   if (mode === "demo") return "DEMO";
   return "PAPER";
