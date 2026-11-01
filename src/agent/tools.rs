@@ -519,10 +519,14 @@ async fn call_inner(
                 // reading is one macro number copied to every coin. The
                 // judge reads the news FOR THIS COIN. A judge failure falls
                 // back to the deterministic reading, which says so.
+                //
+                // `items` is what the brain reads back. Returning the whole
+                // macro feed here made a per-coin call carry every other
+                // coin's headlines, which is not evidence this channel
+                // scored.
+                let candidates = crate::market::rss_news::candidate_headlines(&items, &topic);
                 let (reading, source) = match ctx.judge {
                     Some(judge) => {
-                        let candidates =
-                            crate::market::rss_news::candidate_headlines(&items, &topic);
                         match crate::agent::perception::judge_news(judge, &topic, &candidates).await
                         {
                             Some(judgement) => {
@@ -545,7 +549,7 @@ async fn call_inner(
                 };
                 json!({
                     "topic": &topic,
-                    "items": &items,
+                    "items": &candidates,
                     "reading": &reading,
                     "coin": &topic,
                     "source": source,

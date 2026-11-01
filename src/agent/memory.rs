@@ -245,6 +245,24 @@ impl Memory {
         rows.collect()
     }
 
+    /// The newest flat, market-wide thesis.
+    ///
+    /// A standing thesis is a journal row, not a position: it carries no coin
+    /// and never closes. The Live thesis card reads this instead of scanning
+    /// `recent_activity`, which is capped at 40 entries and scrolls the
+    /// declaration off within hours.
+    pub fn standing_thesis(&self) -> rusqlite::Result<Option<JournalEntry>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT id, ts, kind, coin, text, tags, decision_id
+             FROM queen_journal
+             WHERE kind = 'thesis' AND tags LIKE '%flat%'
+             ORDER BY id DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([], row_to_journal)?;
+        rows.next().transpose()
+    }
+
     pub fn recent_journal(
         &self,
         n: usize,

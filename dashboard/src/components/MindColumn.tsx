@@ -21,17 +21,42 @@ export function MindHead() {
 
 function ThesisCard({ snapshot }: { snapshot: Snapshot | null }) {
   const theses = snapshot?.theses ?? [];
+  const now = Date.now() / 1000;
+  // A flat declaration is a thesis too. The snapshot carries the newest one
+  // independently of the capped activity feed, so it survives the journal
+  // scrolling. After 48h it is stale and the card falls back to "no declared
+  // edge".
+  const standing = snapshot?.standing_thesis;
+  const fresh = standing !== null && standing !== undefined && now - standing.ts < 172_800;
+  const live = fresh ? standing : null;
   return (
     <Card className="thesis-card">
-      <CardHead eyebrow="live thesis" value={theses.length} sub="declared edges" tone="gold" />
+      <CardHead
+        eyebrow="live thesis"
+        value={theses.length > 0 ? theses.length : live ? "flat" : 0}
+        sub={theses.length > 0 ? "declared edges" : live ? "standing thesis" : "declared edges"}
+        tone="gold"
+      />
       {theses.length === 0 ? (
-        <Empty>
-          <span className="empty-mark gold" aria-hidden>
-            ◆
-          </span>
-          <span>No declared edge.</span>
-          <span className="dim">The Queen holds until she can name where the money comes from.</span>
-        </Empty>
+        live ? (
+          <div className="theses">
+            <div className="thesis">
+              <div className="thesis-top">
+                <span className="eyebrow">standing thesis</span>
+                <span className="dim num thesis-age">{ago(live.ts)}</span>
+              </div>
+              <p className="thesis-text">{live.text}</p>
+            </div>
+          </div>
+        ) : (
+          <Empty>
+            <span className="empty-mark gold" aria-hidden>
+              ◆
+            </span>
+            <span>No declared edge.</span>
+            <span className="dim">The Queen holds until she can name where the money comes from.</span>
+          </Empty>
+        )
       ) : (
         <div className="theses">
           {theses.map((t) => (

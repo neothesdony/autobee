@@ -116,6 +116,7 @@ export interface Snapshot {
   spend_unpriced: boolean;
   equity_curve: EquityPoint[];
   theses: Thesis[];
+  standing_thesis: JournalEntry | null;
   recent_activity: JournalEntry[];
   recent_decisions: JournalEntry[];
   recent_rejects: JournalEntry[];

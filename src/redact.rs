@@ -14,20 +14,15 @@ const SECRET_KEYS: &[&str] = &[
 ];
 
 /// Replace the value half of obvious `KEY=value` secrets with `***`.
+///
+/// The key is the token immediately before the `=`, never the whole line
+/// prefix: an archived record is one long JSON line, and treating everything
+/// before its first `=` as the key truncated every line whose prefix happened
+/// to contain a word like `tokens`.
 pub fn redact(input: &str) -> String {
     input
         .lines()
-        .map(|line| {
-            if let Some((key, _)) = line.split_once('=') {
-                let key_upper = key.trim().to_ascii_uppercase();
-                if SECRET_KEYS.iter().any(|k| key_upper.contains(k)) {
-                    return format!("{key}=***");
-                }
-            }
-            // A secret can also sit mid-sentence, e.g. a model quoting the
-            // environment it was handed.
-            redact_inline(line)
-        })
+        .map(redact_inline)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -100,5 +95,24 @@ mod tests {
         assert!(!out.contains("aaa"));
         assert!(!out.contains("bbb"));
         assert_eq!(out, "TOKEN=*** PASSWORD=***");
+    }
+
+    #[test]
+    fn a_long_json_line_is_not_truncated_at_the_first_equals() {
+        let line = r#"{"spend_tokens":553503,"recent_activity":[{"text":"opportunity=0.10 confidence=0.63 flags=[]"}],"equity":"497.09"}"#;
+        let out = redact(line);
+        assert_eq!(out, line, "a non-secret = must not cut the record");
+        serde_json::from_str::<serde_json::Value>(&out).expect("the redacted line is still JSON");
+    }
+
+    #[test]
+    fn a_secret_inside_json_is_scrubbed_and_the_rest_survives() {
+        let line = r#"{"note":"QUEEN_BINANCE_API_KEY=abc123 price=42","equity":"497.09"}"#;
+        let out = redact(line);
+        assert!(!out.contains("abc123"), "the secret is gone: {out}");
+        assert!(
+            out.contains(r#""equity":"497.09""#),
+            "the record survives: {out}"
+        );
     }
 }

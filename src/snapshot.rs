@@ -66,6 +66,8 @@ pub struct Snapshot {
     pub spend_unpriced: bool,
     pub equity_curve: Vec<EquityPoint>,
     pub theses: Vec<Thesis>,
+    /// The newest flat declaration, independent of the capped activity feed.
+    pub standing_thesis: Option<JournalEntry>,
     pub recent_activity: Vec<JournalEntry>,
     pub recent_decisions: Vec<JournalEntry>,
     pub recent_rejects: Vec<JournalEntry>,

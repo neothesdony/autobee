@@ -198,6 +198,23 @@ pub fn supersede_due(brier: f64, threshold: f64, samples: i64, min_samples: i64)
     samples >= min_samples && brier >= threshold
 }
 
+/// Whether the proposal path is open this cycle.
+///
+/// Cadence and degradation are separate triggers. ANDing them meant a
+/// well-calibrated Queen never evolved: the calibration guard is there to
+/// force a rewrite when the record degrades, not to veto the regular cadence.
+pub fn evolution_due(
+    closed: u64,
+    brier: f64,
+    every: usize,
+    min_closed: u64,
+    threshold: f64,
+    samples: i64,
+    min_samples: i64,
+) -> bool {
+    cadence_due(closed, every, min_closed) || supersede_due(brier, threshold, samples, min_samples)
+}
+
 /// A forward A/B window: each decision is recorded for the live and candidate
 /// playbooks, then both are replayed on the same marks.
 #[derive(Debug, Clone, Default)]

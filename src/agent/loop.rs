@@ -1612,9 +1612,11 @@ impl QueenLoop {
         let (samples, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
 
         if idle
-            && evolution::cadence_due(closed, self.cfg.evolve_trades, self.cfg.evolve_min_trades)
-            && evolution::supersede_due(
+            && evolution::evolution_due(
+                closed,
                 brier,
+                self.cfg.evolve_trades,
+                self.cfg.evolve_min_trades,
                 self.cfg.supersede_brier,
                 samples,
                 self.cfg.supersede_min_samples,
@@ -1959,6 +1961,7 @@ impl QueenLoop {
         snap.recent_trades = self.memory.closed_trades(8).unwrap_or_default();
         snap.headlines = headlines.into_iter().take(8).collect();
         snap.theses = self.memory.open_theses().unwrap_or_default();
+        snap.standing_thesis = self.memory.standing_thesis().unwrap_or_default();
         // The last thought is a Queen rationale, not the perception score
         // that arrives just before it. Prefer thinking, then a hold/reject.
         if let Ok(entries) = self.memory.recent_journal(8, None) {
