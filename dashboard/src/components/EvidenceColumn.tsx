@@ -2,6 +2,7 @@ import { useMemo } from "react";
 
 import type { CardDef } from "../cards";
 import { ago, compact, num } from "../format";
+import { identity } from "../staff";
 import type { FeedEvent, JournalEntry, Snapshot } from "../useFeed";
 import { Card, CardHead, Chip, Empty } from "./ui";
 
@@ -211,6 +212,7 @@ function WorkersCard({
         <div className="workers">
           {live.map((e, i) => {
             const name = String(e.payload.name ?? "worker");
+            const who = identity(name);
             const memo = e.kind === "worker_memo";
             const text = memo
               ? String(e.payload.findings ?? "")
@@ -218,7 +220,11 @@ function WorkersCard({
             return (
               <div className="worker" key={`${e.kind}-${i}-${name}`}>
                 <div className="worker-top">
-                  <span className="worker-name">{name}</span>
+                  <div className="worker-id">
+                    <img className="worker-avatar" src={`/staff/${who.sprite}.webp`} alt="" />
+                    <span className="worker-name">{who.given}</span>
+                    <span className="worker-raw">{name}</span>
+                  </div>
                   <Chip tone={memo ? "teal" : "neutral"}>{memo ? "memo" : "spawned"}</Chip>
                 </div>
                 <p className="dim">{text}</p>
@@ -231,19 +237,26 @@ function WorkersCard({
         </div>
       ) : (
         <div className="workers">
-          {history.slice(0, 6).map((w, i) => (
-            <div className="worker" key={`${w.created}-${i}-${w.name}`}>
-              <div className="worker-top">
-                <span className="worker-name">{w.name}</span>
-                <span className="dim num">{ago(w.created)}</span>
+          {history.slice(0, 6).map((w, i) => {
+            const who = identity(w.name);
+            return (
+              <div className="worker" key={`${w.created}-${i}-${w.name}`}>
+                <div className="worker-top">
+                  <div className="worker-id">
+                    <img className="worker-avatar" src={`/staff/${who.sprite}.webp`} alt="" />
+                    <span className="worker-name">{who.given}</span>
+                    <span className="worker-raw">{w.name}</span>
+                  </div>
+                  <span className="dim num">{ago(w.created)}</span>
+                </div>
+                <p className="dim">{w.question}</p>
+                <div className="worker-foot">
+                  <Chip tone="teal">{w.outcome || "recorded"}</Chip>
+                  <span className="num dim">{compact(w.tokens)} tok</span>
+                </div>
               </div>
-              <p className="dim">{w.question}</p>
-              <div className="worker-foot">
-                <Chip tone="teal">{w.outcome || "recorded"}</Chip>
-                <span className="num dim">{compact(w.tokens)} tok</span>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </Card>

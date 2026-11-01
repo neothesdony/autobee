@@ -1347,10 +1347,39 @@ input {
   align-items: center;
 }
 
+.worker-id {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.worker-avatar {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  image-rendering: auto;
+}
+
 .worker-name {
   font-size: 0.84375rem;
   font-weight: 750;
   color: var(--teal);
+}
+
+.worker-raw {
+  font-size: 0.6875rem;
+  color: var(--text-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The chip and the timestamp stay on one line even when the raw name wraps. */
+.worker-top > :last-child {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .worker p {

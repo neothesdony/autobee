@@ -9,6 +9,9 @@ status strip and **five rails**: Queen, Mind, Evidence, Market, and Ops.
   clock.
 - **Mind** — live theses and invalidation, playbook, calibration.
 - **Evidence** — activity stream, tool usage, worker history/memos, code vetoes.
+  Worker rows carry a staff identity — a given name and a vendored bee
+  portrait — derived from the worker name in `dashboard/src/staff.ts`, so a
+  channel shift and a one-off hire are both recognisable at a glance.
 - **Market** — marks, funding, news desk, market-data freshness.
 - **Ops** — readiness, closed trades, system health, configuration.
 
