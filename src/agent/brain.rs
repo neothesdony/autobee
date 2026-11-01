@@ -275,6 +275,12 @@ const REPAIR_NUDGE: &str =
      decision schema, with no prose or markdown. Close every action object with `}` before \
      closing the actions array, and do not add trailing commas.";
 
+/// The prefix every transport failure carries. The loop classifies a hold as
+/// an engine hold by this string, so it is defined once.
+pub const TRANSPORT_PREFIX: &str = "transport failure:";
+/// The hold returned when the daily spend cap refuses the turn.
+pub const DAILY_CAP_HOLD: &str = "daily cap";
+
 /// The Queen's multi-step tool loop over an OpenAI-compatible endpoint.
 pub struct ChatToolBrain<T: ChatTransport> {
     transport: T,
@@ -364,13 +370,13 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             };
             let response = match self.transport.complete(&session.model, &wire, tools).await {
                 Ok(response) => response,
-                Err(err) => return QueenDecision::hold(format!("transport failure: {err}")),
+                Err(err) => return QueenDecision::hold(format!("{TRANSPORT_PREFIX} {err}")),
             };
 
             if let Some(spend) = &self.spend {
                 spend.charge(response.usage.input_tokens, response.usage.output_tokens);
                 if spend.remaining() <= Decimal::ZERO {
-                    return QueenDecision::hold("daily cap");
+                    return QueenDecision::hold(DAILY_CAP_HOLD);
                 }
             }
 
@@ -446,12 +452,12 @@ impl<T: ChatTransport> ChatToolBrain<T> {
         });
         let response = match self.transport.complete(&session.model, &wire, &[]).await {
             Ok(response) => response,
-            Err(err) => return QueenDecision::hold(format!("transport failure: {err}")),
+            Err(err) => return QueenDecision::hold(format!("{TRANSPORT_PREFIX} {err}")),
         };
         if let Some(spend) = &self.spend {
             spend.charge(response.usage.input_tokens, response.usage.output_tokens);
             if spend.remaining() <= Decimal::ZERO {
-                return QueenDecision::hold("daily cap");
+                return QueenDecision::hold(DAILY_CAP_HOLD);
             }
         }
         response

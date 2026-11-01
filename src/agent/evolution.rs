@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 
 use crate::agent::memory::{Memory, Playbook};
 use crate::agent::types::{Action, QueenDecision, QueenIntent, Side};
@@ -172,7 +173,8 @@ pub fn shadow_run_with_fees(
     }
 }
 
-/// Process review becomes due every `every` closed trades.
+/// Process review becomes due at the minimum, then once every `every` closed
+/// trades after it.
 ///
 /// The cadence alone is not enough: a Queen that trades rarely would never
 /// reach a large multiple of `every`, and the evolution loop would stay
@@ -182,10 +184,17 @@ pub fn cadence_due(closed: u64, every: usize, min_closed: u64) -> bool {
     if closed == 0 {
         return false;
     }
-    if min_closed > 0 && closed >= min_closed {
+    if min_closed == 0 {
+        return every > 0 && closed % u64::try_from(every).unwrap_or(u64::MAX) == 0;
+    }
+    if closed < min_closed {
+        return false;
+    }
+    if closed == min_closed {
         return true;
     }
-    every > 0 && closed % u64::try_from(every).unwrap_or(u64::MAX) == 0
+    let every = u64::try_from(every).unwrap_or(u64::MAX);
+    every > 0 && (closed - min_closed) % every == 0
 }
 
 /// Supersedure: only a degraded calibration score opens the proposal path.
@@ -217,7 +226,7 @@ pub fn evolution_due(
 
 /// A forward A/B window: each decision is recorded for the live and candidate
 /// playbooks, then both are replayed on the same marks.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ShadowWindow {
     pub version: i64,
     pub body: String,
@@ -267,7 +276,13 @@ impl ShadowWindow {
             self.cand.push(intent.clone());
             self.cand_marks.push(marks.clone());
         }
-        self.decisions += 1;
+        // Only a cycle either book acted on is a decision the window can
+        // judge. Two identical holds carry no divergence, and counting them
+        // would fill the window on a flat market and discard the candidate
+        // without a single comparison.
+        if !live.actions.is_empty() || !cand.actions.is_empty() {
+            self.decisions += 1;
+        }
     }
 
     pub fn evaluate(&self, start_cash: Decimal) -> (ShadowResult, ShadowResult) {

@@ -19,7 +19,7 @@ use crate::agent::sizing;
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
-use crate::agent::types::{Action, QueenDecision, QueenIntent};
+use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent};
 use crate::agent::validate::{
     MarginView, RejectReason, VenueView, check_decision, partition_actions, physical_validate,
 };
@@ -130,6 +130,9 @@ pub struct QueenLoop {
     pub cfg: LoopConfig,
     pub maker: Box<dyn DecisionMaker>,
     pub last_evolved: AtomicU64,
+    /// The closed-trade count whose "playbook due" event was already published.
+    /// Notification only: it never gates a proposal.
+    pub last_due_notified: AtomicU64,
     pub peak_equity: std::sync::Mutex<Decimal>,
     /// Whether the high-water mark has ever reached the database. The first
     /// sample is written even when it equals the starting floor, because an
@@ -189,6 +192,10 @@ impl QueenLoop {
             .and_then(|value| value.parse::<Decimal>().ok());
         let peak_persisted = stored_peak.is_some();
         let peak_equity = stored_peak.unwrap_or(cfg.start_cash).max(cfg.start_cash);
+        // A shadow window that outlived the process is still the same forward
+        // A/B: a restart is not an evaluation, and half a sample is worse than
+        // a resumed one.
+        let shadow = memory.load_shadow();
         let snapshot = Snapshot {
             agent_enabled: cfg.agent_enabled,
             started_at: now,
@@ -216,11 +223,12 @@ impl QueenLoop {
             cfg,
             maker,
             last_evolved: AtomicU64::new(last_evolved),
+            last_due_notified: AtomicU64::new(0),
             peak_equity: std::sync::Mutex::new(peak_equity),
             peak_persisted: AtomicBool::new(peak_persisted),
             funding: Arc::new(RwLock::new(HashMap::new())),
             spend: None,
-            shadow: tokio::sync::Mutex::new(None),
+            shadow: tokio::sync::Mutex::new(shadow),
             exec_lock: tokio::sync::Mutex::new(()),
             started_at: now,
             last_review_at: AtomicI64::new(now),
@@ -643,7 +651,7 @@ impl QueenLoop {
             if fill.qty > pos.qty.abs() {
                 continue;
             }
-            let thesis = self.memory.thesis_by_coin(&fill.symbol).ok().flatten();
+            let thesis = self.memory.open_thesis_by_coin(&fill.symbol).ok().flatten();
             let edge = thesis
                 .as_ref()
                 .map_or_else(|| "other".to_string(), |thesis| thesis.edge_class.clone());
@@ -896,6 +904,21 @@ impl QueenLoop {
             };
             self.maker.decide_with(&ctx, &memos).await
         };
+
+        if engine_hold(&decision).is_some() {
+            let _ = self
+                .memory
+                .append_journal("hold", None, &decision.rationale, "engine", None);
+            self.bus.publish(
+                "thought",
+                serde_json::json!({ "rationale": decision.rationale }),
+            );
+            self.refresh_snapshot().await;
+            self.snapshot.write().await.last_thought = Some(decision.rationale.clone());
+            self.archive_equity().await;
+            self.archive_metrics().await;
+            return decision;
+        }
 
         // The Queen may open any coin in the universe, so the coins it
         // actually named are sensed now, after the decision, to give the
@@ -1309,19 +1332,15 @@ impl QueenLoop {
                                 if matches!(clamped.action, Action::Close | Action::Trim)
                                     && applied.is_ok()
                                 {
+                                    let thesis = clamped.coin.as_deref().and_then(|coin| {
+                                        self.memory.open_thesis_by_coin(coin).ok().flatten()
+                                    });
+                                    let (edge, stated) = exit_score(thesis.as_ref(), &clamped);
                                     let pnl = cash_after - cash_before;
-                                    let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
-                                    let brier = metrics::brier(clamped.confidence, &[realised]);
-                                    let _ = self.memory.append_calibration(
-                                        clamped.confidence,
-                                        realised,
-                                        brier,
-                                    );
-                                    // A trim that leaves a position is a partial
-                                    // exit: its PnL belongs in edge attribution
-                                    // but must not advance the evolution cadence.
-                                    // A close always ends the thesis, even if the
-                                    // venue left dust behind.
+                                    // A trim that leaves a position is a partial exit: its
+                                    // PnL belongs in edge attribution but must not advance the
+                                    // evolution cadence or score the same entry twice. A close
+                                    // always ends the thesis, even if the venue left dust behind.
                                     let remaining_qty = {
                                         let ledger = self.ledger.read().await;
                                         clamped
@@ -1332,50 +1351,58 @@ impl QueenLoop {
                                     };
                                     let fully_closed =
                                         clamped.action == Action::Close || remaining_qty.is_zero();
+                                    if fully_closed {
+                                        if let Some(confidence) = stated {
+                                            let realised =
+                                                if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
+                                            let brier = metrics::brier(confidence, &[realised]);
+                                            let _ = self.memory.append_calibration(
+                                                confidence,
+                                                realised,
+                                                brier,
+                                            );
+                                            if let Some(archive) = &self.archive {
+                                                archive.append_daily(
+                                                    "calibration",
+                                                    &serde_json::json!({
+                                                        "ts": chrono::Utc::now().to_rfc3339(),
+                                                        "said": confidence,
+                                                        "realised": realised,
+                                                        "brier": brier,
+                                                        "pnl": pnl.to_string(),
+                                                    }),
+                                                );
+                                            }
+                                        }
+                                    }
                                     if let Some(coin) = clamped.coin.as_deref() {
                                         if fully_closed {
                                             let _ = self.memory.record_trade(
                                                 coin,
-                                                clamped.edge_class.as_str(),
+                                                edge.as_str(),
                                                 pnl,
                                             );
                                         } else {
                                             let _ = self.memory.record_partial_trade(
                                                 coin,
-                                                clamped.edge_class.as_str(),
+                                                edge.as_str(),
                                                 pnl,
                                             );
                                         }
                                     }
-                                    if let Some(archive) = &self.archive {
-                                        archive.append_daily(
-                                            "calibration",
-                                            &serde_json::json!({
-                                                "ts": chrono::Utc::now().to_rfc3339(),
-                                                "said": clamped.confidence,
-                                                "realised": realised,
-                                                "brier": brier,
-                                                "pnl": pnl.to_string(),
-                                            }),
-                                        );
-                                    }
                                     if fully_closed {
                                         if let Some(coin) = clamped.coin.as_deref() {
-                                            if let Ok(Some(thesis)) =
-                                                self.memory.thesis_by_coin(coin)
-                                            {
-                                                if let Some(archive) = &self.archive {
-                                                    archive.append_daily(
-                                                        "theses",
-                                                        &serde_json::json!({
-                                                            "event": "close",
-                                                            "coin": coin,
-                                                            "thesis": thesis.thesis,
-                                                            "invalidation": thesis.invalidation,
-                                                            "edge_class": thesis.edge_class,
-                                                        }),
-                                                    );
-                                                }
+                                            if let Some(archive) = &self.archive {
+                                                archive.append_daily(
+                                                    "theses",
+                                                    &serde_json::json!({
+                                                        "event": "close",
+                                                        "coin": coin,
+                                                        "thesis": thesis.as_ref().map(|t| t.thesis.clone()),
+                                                        "invalidation": thesis.as_ref().map(|t| t.invalidation.clone()),
+                                                        "edge_class": edge.as_str(),
+                                                    }),
+                                                );
                                             }
                                             let _ = self.memory.close_thesis(coin);
                                         }
@@ -1518,16 +1545,17 @@ impl QueenLoop {
         {
             let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
             let (samples, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
-            if evolution::cadence_due(closed, self.cfg.evolve_trades, self.cfg.evolve_min_trades)
-                && evolution::supersede_due(
-                    brier,
-                    self.cfg.supersede_brier,
-                    samples,
-                    self.cfg.supersede_min_samples,
-                )
-                && self.last_evolved.load(Ordering::Relaxed) != closed
+            if evolution::evolution_due(
+                closed,
+                brier,
+                self.cfg.evolve_trades,
+                self.cfg.evolve_min_trades,
+                self.cfg.supersede_brier,
+                samples,
+                self.cfg.supersede_min_samples,
+            ) && self.last_due_notified.load(Ordering::Relaxed) != closed
             {
-                self.last_evolved.store(closed, Ordering::Relaxed);
+                self.last_due_notified.store(closed, Ordering::Relaxed);
                 self.bus.publish(
                     "playbook_change",
                     serde_json::json!({
@@ -1641,10 +1669,10 @@ impl QueenLoop {
             let _ = self
                 .memory
                 .set_meta("evolution:last_closed", &closed.to_string());
-            *self.shadow.lock().await = Some(
-                evolution::ShadowWindow::new(version, body, self.cfg.shadow_trades)
-                    .with_fee_bps(self.cfg.sim_fee_bps),
-            );
+            let window = evolution::ShadowWindow::new(version, body, self.cfg.shadow_trades)
+                .with_fee_bps(self.cfg.sim_fee_bps);
+            let _ = self.memory.save_shadow(Some(&window));
+            *self.shadow.lock().await = Some(window);
             self.bus.publish(
                 "playbook_change",
                 serde_json::json!({ "status": "shadow_started", "version": version, "calibration_samples": samples }),
@@ -1668,6 +1696,7 @@ impl QueenLoop {
             return;
         };
         window.record(live, &candidate, marks);
+        let _ = self.memory.save_shadow(Some(&*window));
         if !window.is_full() {
             return;
         }
@@ -1695,6 +1724,7 @@ impl QueenLoop {
         }
         *guard = None;
         drop(guard);
+        let _ = self.memory.save_shadow(None);
 
         let status = if should_promote {
             "promoted"
@@ -2412,6 +2442,34 @@ fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<Work
     specs
 }
 
+/// The edge and confidence a position is scored against when it is reduced or
+/// closed. The thesis recorded at entry is the only honest label: the exit
+/// action's `edge_class` is a re-declaration by the same model, and the entry
+/// confidence is the number the open actually claimed.
+fn exit_score(thesis: Option<&Thesis>, exit: &QueenIntent) -> (EdgeClass, Option<f64>) {
+    match thesis {
+        Some(thesis) => {
+            let edge = EdgeClass::parse(&thesis.edge_class).unwrap_or(EdgeClass::Other);
+            let stated = (thesis.confidence > 0.0).then_some(thesis.confidence);
+            (edge, stated)
+        }
+        None => (exit.edge_class, None),
+    }
+}
+
+/// A hold the engine produced, not the model. It is journaled and published,
+/// but `decisions` holds model turns only.
+fn engine_hold(decision: &QueenDecision) -> Option<&'static str> {
+    let rationale = decision.rationale.as_str();
+    if rationale.starts_with(crate::agent::brain::TRANSPORT_PREFIX) {
+        Some("transport")
+    } else if rationale == crate::agent::brain::DAILY_CAP_HOLD {
+        Some("budget")
+    } else {
+        None
+    }
+}
+
 /// The channels to run for the coins a decision names that the first pass
 /// did not already cover.
 ///
@@ -2529,6 +2587,66 @@ fn to_order(
 mod tests {
     use super::*;
     use crate::agent::types::EdgeClass;
+
+    fn thesis_with(edge: &str, confidence: f64) -> Thesis {
+        Thesis {
+            id: 1,
+            coin: "ATOMUSDT".into(),
+            side: "long".into(),
+            thesis: "t".into(),
+            invalidation: "i".into(),
+            edge_class: edge.into(),
+            created: 0,
+            closed: false,
+            confidence,
+        }
+    }
+
+    fn exit_intent(edge: EdgeClass, confidence: f64) -> QueenIntent {
+        QueenIntent {
+            action: Action::Close,
+            coin: Some("ATOMUSDT".into()),
+            side: None,
+            size_usd: None,
+            leverage: None,
+            stop_px: None,
+            take_profit_px: None,
+            edge_class: edge,
+            thesis: String::new(),
+            invalidation: String::new(),
+            confidence,
+            evidence: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn exit_score_prefers_the_entry_thesis() {
+        let thesis = thesis_with("funding", 0.7);
+        let (edge, said) = exit_score(Some(&thesis), &exit_intent(EdgeClass::MeanReversion, 0.9));
+        assert_eq!(edge, EdgeClass::Funding, "the position was opened on funding");
+        assert_eq!(said, Some(0.7), "the entry confidence is the one to score");
+    }
+
+    #[test]
+    fn exit_score_has_no_calibration_sample_without_a_thesis() {
+        let (edge, said) = exit_score(None, &exit_intent(EdgeClass::MeanReversion, 0.9));
+        assert_eq!(edge, EdgeClass::MeanReversion, "no thesis: keep the only label");
+        assert_eq!(said, None, "no stated confidence, so no calibration fiction");
+    }
+
+    #[test]
+    fn engine_holds_are_classified_by_their_own_strings() {
+        let transport = QueenDecision::hold(format!(
+            "{} request timeout after 45000ms",
+            crate::agent::brain::TRANSPORT_PREFIX
+        ));
+        assert_eq!(engine_hold(&transport), Some("transport"));
+
+        let budget = QueenDecision::hold(crate::agent::brain::DAILY_CAP_HOLD);
+        assert_eq!(engine_hold(&budget), Some("budget"));
+
+        assert_eq!(engine_hold(&QueenDecision::hold("no edge")), None);
+    }
 
     fn sensed_coin(specs: &[WorkerSpec]) -> String {
         let spec = &specs[0];

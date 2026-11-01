@@ -266,6 +266,29 @@ impl ToolError {
 #[derive(Debug, Clone)]
 pub struct ToolOutput(pub Value);
 
+/// Whether a successful call actually carried data. `Ok` only says the tool
+/// did not fail: an empty feed, an empty array and a blank string are misses.
+/// A tool that reports its rows under `items` is as useful as that array.
+pub fn returned_data(out: &ToolOutput) -> bool {
+    fn blank(value: &Value) -> bool {
+        match value {
+            Value::Null => true,
+            Value::Array(items) => items.is_empty(),
+            Value::Object(map) => map.is_empty(),
+            Value::String(text) => text.trim().is_empty(),
+            _ => false,
+        }
+    }
+
+    match &out.0 {
+        Value::Object(map) => match map.get("items") {
+            Some(Value::Array(items)) => !items.is_empty(),
+            _ => !blank(&out.0),
+        },
+        other => !blank(other),
+    }
+}
+
 pub struct ToolCtx<'a> {
     pub memory: &'a Memory,
     pub market: Option<&'a dyn MarketApi>,
@@ -320,7 +343,8 @@ pub async fn call_named(
 
 pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<ToolOutput, ToolError> {
     let result = call_inner(name, args, ctx).await;
-    let _ = ctx.memory.bump_tool(name.as_str(), result.is_ok());
+    let useful = matches!(&result, Ok(out) if returned_data(out));
+    let _ = ctx.memory.bump_tool(name.as_str(), useful);
     if let Some(bus) = ctx.bus {
         let payload = match &result {
             Ok(_) => serde_json::json!({ "tool": name.as_str(), "ok": true }),

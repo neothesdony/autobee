@@ -133,7 +133,7 @@ impl DecisionMaker for BrainMaker {
 impl BrainMaker {
     async fn run_with_system(&self, ctx: &ToolCtx<'_>, system: String) -> QueenDecision {
         if self.spend.remaining() <= Decimal::ZERO {
-            return QueenDecision::hold("daily cap");
+            return QueenDecision::hold(crate::agent::brain::DAILY_CAP_HOLD);
         }
         let mut session = self.session.lock().await;
         session.system = system;

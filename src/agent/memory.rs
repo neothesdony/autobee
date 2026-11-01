@@ -179,6 +179,32 @@ impl Memory {
         rows.next().transpose()
     }
 
+    pub fn save_shadow(
+        &self,
+        window: Option<&crate::agent::evolution::ShadowWindow>,
+    ) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        match window {
+            Some(window) => {
+                let body = serde_json::to_string(window).unwrap_or_else(|_| "null".into());
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES ('evolution:shadow', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![body],
+                )?;
+            }
+            None => {
+                conn.execute("DELETE FROM meta WHERE key = 'evolution:shadow'", [])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn load_shadow(&self) -> Option<crate::agent::evolution::ShadowWindow> {
+        let raw = self.meta("evolution:shadow").ok().flatten()?;
+        serde_json::from_str(&raw).ok()
+    }
+
     pub fn save_ledger(
         &self,
         mode: &str,
@@ -341,6 +367,19 @@ impl Memory {
         let mut stmt = conn.prepare(
             "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence
              FROM queen_thesis WHERE coin = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![coin], row_to_thesis)?;
+        rows.next().transpose()
+    }
+
+    /// The thesis that still governs a position. A closed row is history and
+    /// must not label or score the next exit on this coin.
+    pub fn open_thesis_by_coin(&self, coin: &str) -> rusqlite::Result<Option<Thesis>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence
+             FROM queen_thesis WHERE coin = ?1 AND closed = 0
+             ORDER BY id DESC LIMIT 1",
         )?;
         let mut rows = stmt.query_map(params![coin], row_to_thesis)?;
         rows.next().transpose()
@@ -561,7 +600,7 @@ impl Memory {
     }
 
     /// Stable, ordered rows used by replay/parity checks.
-    /// One tool call: `uses` always, `hits` on success.
+    /// One tool call: `uses` always, `hits` when the call returned data.
     pub fn bump_tool(&self, tool: &str, hit: bool) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
