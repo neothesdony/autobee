@@ -7,7 +7,7 @@ use tokio::sync::Mutex;
 
 use crate::agent::brain::{Budget, ChatToolBrain, ChatTransport, HttpChat, Session};
 use crate::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
-use crate::agent::memory::Memory;
+use crate::agent::memory::{Memory, Playbook};
 use crate::agent::perception::HttpJudge;
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::{ToolCtx, ToolName};
@@ -216,6 +216,35 @@ pub fn top_by_volume(
         .collect()
 }
 
+/// Activate a Queen playbook proposed while auto-approval was off, or before
+/// the process restarted. New proposals are activated inline in `maybe_evolve`.
+fn auto_approve_pending_playbook(memory: &Memory, archive: Option<&Archive>) {
+    let Ok(Some(candidate)) = memory.latest_inactive_queen_playbook() else {
+        return;
+    };
+    let version = candidate.version;
+    let body = candidate.body.clone();
+    if memory
+        .save_playbook_version(&Playbook {
+            active: true,
+            ..candidate
+        })
+        .is_err()
+    {
+        return;
+    }
+    if let Some(archive) = archive {
+        archive.write_text(&format!("playbook/v{version}.md"), &body);
+    }
+    let _ = memory.append_journal(
+        "playbook_change",
+        None,
+        &format!("auto-approved v{version} at boot (owner policy)"),
+        "auto",
+        None,
+    );
+}
+
 /// Construct the Queen only when enabled. The disabled path initialises none
 /// of this and boots with the reference line.
 #[allow(clippy::needless_pass_by_value)]
@@ -346,6 +375,10 @@ pub fn init(
         judge: judge.clone(),
     });
 
+    if cfg.agent_playbook_auto_approve {
+        auto_approve_pending_playbook(&memory, archive.as_deref());
+    }
+
     let guard = cfg
         .agent_enabled
         .then(|| crate::agent::guard::Guard::new(exec.clone()));
@@ -366,6 +399,7 @@ pub fn init(
             supersede_brier: cfg.agent_supersede_brier,
             evolve_min_trades: cfg.agent_evolve_min_trades,
             supersede_min_samples: cfg.agent_supersede_min_samples,
+            playbook_auto_approve: cfg.agent_playbook_auto_approve,
             workers_per_decision: cfg.agent_workers_per_decision,
             watchlist,
             universe_max: cfg.agent_universe_max,
@@ -560,6 +594,7 @@ mod tests {
             universe_max: 0,
             bus: None,
             judge: None,
+            playbook_auto_approve: false,
         };
 
         let decision = maker.decide_under(&ctx, "CANDIDATE BODY").await;
@@ -593,6 +628,7 @@ mod tests {
             universe_max: 0,
             bus: None,
             judge: None,
+            playbook_auto_approve: false,
         };
         let memos = vec![WorkerMemo {
             name: "price-structure".into(),

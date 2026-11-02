@@ -438,6 +438,23 @@ impl Memory {
         rows.collect()
     }
 
+    /// The newest Queen-authored candidate that is newer than the active
+    /// playbook. Used only when the owner has opted into auto-approval.
+    pub fn latest_inactive_queen_playbook(&self) -> rusqlite::Result<Option<Playbook>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT version, body, reason, created, active
+             FROM queen_playbook
+             WHERE active = 0
+               AND reason LIKE 'queen proposal%'
+               AND version > (SELECT COALESCE(MAX(version), 0)
+                              FROM queen_playbook WHERE active = 1)
+             ORDER BY version DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([], row_to_playbook)?;
+        rows.next().transpose()
+    }
+
     pub fn record_worker(&self, w: &WorkerRecord) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.execute(
@@ -713,6 +730,12 @@ impl Memory {
     }
 
     /// Everything the Queen should see at wake, bounded by a token budget.
+    ///
+    /// The pack is ordered by how much each part can change a decision:
+    /// playbook, open theses, calibration, recent worker memos, and only then
+    /// the journal. The journal is capped at half the pack, so a long run of
+    /// repeated holds cannot crowd out the calibration and memos it is
+    /// supposed to be judged against.
     #[allow(clippy::format_push_string)]
     pub fn context_pack(
         &self,
@@ -741,23 +764,10 @@ impl Memory {
             out.push('\n');
         }
 
-        let n = (budget_tokens / 40).max(4);
-        let entries = match coin {
-            Some(coin) => self.recent_journal_for(coin, n)?,
-            None => self.recent_journal(n, None)?,
-        };
-        if !entries.is_empty() {
-            out.push_str("RECENT JOURNAL:\n");
-            for e in entries {
-                out.push_str(&format!(
-                    "- [{}] {}: {}\n",
-                    e.kind,
-                    e.coin.as_deref().unwrap_or("macro"),
-                    e.text
-                ));
-            }
-            out.push('\n');
-        }
+        let (count, brier) = self.calibration_summary()?;
+        out.push_str(&format!(
+            "CALIBRATION: {count} samples, mean brier {brier:.3}\n\n"
+        ));
 
         let memos = self.recent_memos(4)?;
         if !memos.is_empty() {
@@ -768,12 +778,49 @@ impl Memory {
             out.push('\n');
         }
 
-        let (count, brier) = self.calibration_summary()?;
-        out.push_str(&format!(
-            "CALIBRATION: {count} samples, mean brier {brier:.3}\n"
-        ));
-
         let max_chars = budget_tokens.saturating_mul(4);
+        if out.chars().count() >= max_chars {
+            return Ok(out.chars().take(max_chars).collect());
+        }
+
+        let n = (budget_tokens / 40).max(4);
+        let entries = match coin {
+            Some(coin) => self.recent_journal_for(coin, n)?,
+            None => self.recent_journal(n, None)?,
+        };
+
+        let remaining = max_chars.saturating_sub(out.chars().count());
+        let journal_budget = remaining.min(max_chars / 2);
+        let header = "RECENT JOURNAL:\n";
+        // Reserve room for the "older entries omitted" line, which is at most
+        // a few dozen characters for the number of entries fetched here.
+        let body_budget = journal_budget.saturating_sub(header.len() + 40);
+        let mut journal = String::new();
+        let mut kept = 0usize;
+        for e in &entries {
+            let line = format!(
+                "- [{}] {}: {}\n",
+                e.kind,
+                e.coin.as_deref().unwrap_or("macro"),
+                e.text
+            );
+            if journal.chars().count() + line.chars().count() > body_budget {
+                break;
+            }
+            journal.push_str(&line);
+            kept += 1;
+        }
+
+        if kept > 0 {
+            out.push_str(header);
+            out.push_str(&journal);
+            let skipped = entries.len().saturating_sub(kept);
+            if skipped > 0 {
+                out.push_str(&format!("- ... {skipped} older entries omitted\n"));
+            }
+            out.push('\n');
+        }
+
         if out.chars().count() > max_chars {
             return Ok(out.chars().take(max_chars).collect());
         }

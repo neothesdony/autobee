@@ -104,6 +104,9 @@ services:
       AGENT_EVOLVE_TRADES: ${AGENT_EVOLVE_TRADES:-50}
       AGENT_EVOLVE_MIN_TRADES: ${AGENT_EVOLVE_MIN_TRADES:-5}
       AGENT_SHADOW_TRADES: ${AGENT_SHADOW_TRADES:-25}
+      # Activate the Queen's proposed playbook immediately instead of waiting
+      # for the shadow A/B window. Set false to restore the promotion gate.
+      AGENT_PLAYBOOK_AUTO_APPROVE: ${AGENT_PLAYBOOK_AUTO_APPROVE:-true}
       AGENT_SUPERSEDE_MIN_SAMPLES: ${AGENT_SUPERSEDE_MIN_SAMPLES:-5}
       SIM_FEE_BPS: ${SIM_FEE_BPS:-4}
       # info keeps the transport stack quiet. debug turns on per-frame HTTP

@@ -73,6 +73,9 @@ pub struct LoopConfig {
     pub evolve_min_trades: u64,
     /// Calibration samples needed before a Brier score means anything.
     pub supersede_min_samples: i64,
+    /// Activate a Queen-proposed playbook immediately, skipping the shadow
+    /// A/B window. The owner opts in with `AGENT_PLAYBOOK_AUTO_APPROVE`.
+    pub playbook_auto_approve: bool,
     pub workers_per_decision: usize,
     pub watchlist: Vec<String>,
     pub universe_max: usize,
@@ -101,6 +104,7 @@ impl Default for LoopConfig {
             supersede_brier: 0.35,
             evolve_min_trades: 10,
             supersede_min_samples: 5,
+            playbook_auto_approve: false,
             workers_per_decision: 4,
             watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
             universe_max: 0,
@@ -872,6 +876,7 @@ impl QueenLoop {
                 universe_max: self.cfg.universe_max,
                 bus: Some(&self.bus),
                 judge: self.judge.as_deref(),
+                playbook_auto_approve: self.cfg.playbook_auto_approve,
             };
             let specs = fanout_specs(&ledger_snapshot, &self.cfg.watchlist, round as usize);
             channels::collect(
@@ -901,6 +906,7 @@ impl QueenLoop {
                 universe_max: self.cfg.universe_max,
                 bus: Some(&self.bus),
                 judge: self.judge.as_deref(),
+                playbook_auto_approve: self.cfg.playbook_auto_approve,
             };
             self.maker.decide_with(&ctx, &memos).await
         };
@@ -952,6 +958,7 @@ impl QueenLoop {
                         universe_max: self.cfg.universe_max,
                         bus: Some(&self.bus),
                         judge: self.judge.as_deref(),
+                        playbook_auto_approve: self.cfg.playbook_auto_approve,
                     },
                 )
                 .await;
@@ -1599,6 +1606,7 @@ impl QueenLoop {
             universe_max: self.cfg.universe_max,
             bus: Some(&self.bus),
             judge: self.judge.as_deref(),
+            playbook_auto_approve: self.cfg.playbook_auto_approve,
         };
         self.maker.propose_playbook(&ctx).await
     }
@@ -1627,6 +1635,7 @@ impl QueenLoop {
             universe_max: self.cfg.universe_max,
             bus: Some(&self.bus),
             judge: self.judge.as_deref(),
+            playbook_auto_approve: self.cfg.playbook_auto_approve,
         };
         self.maker.decide_under(&ctx, playbook).await
     }
@@ -1665,6 +1674,39 @@ impl QueenLoop {
             ) else {
                 return;
             };
+            if self.cfg.playbook_auto_approve {
+                if let Err(err) = self.memory.save_playbook_version(&Playbook {
+                    version,
+                    body: body.clone(),
+                    reason: "queen proposal auto-approved".into(),
+                    created: 0,
+                    active: true,
+                }) {
+                    tracing::warn!("playbook auto-approve failed: {err}");
+                    return;
+                }
+                if let Some(archive) = &self.archive {
+                    archive.write_text(&format!("playbook/v{version}.md"), &body);
+                }
+                self.last_evolved.store(closed, Ordering::Relaxed);
+                let _ = self
+                    .memory
+                    .set_meta("evolution:last_closed", &closed.to_string());
+                let _ = self.memory.append_journal(
+                    "playbook_change",
+                    None,
+                    &format!("auto-approved v{version} (owner policy)"),
+                    "auto",
+                    None,
+                );
+                self.bus.publish(
+                    "playbook_change",
+                    serde_json::json!({ "status": "auto_approved", "version": version }),
+                );
+                *self.shadow.lock().await = None;
+                let _ = self.memory.save_shadow(None);
+                return;
+            }
             self.last_evolved.store(closed, Ordering::Relaxed);
             let _ = self
                 .memory

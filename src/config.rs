@@ -138,6 +138,9 @@ pub struct Config {
     pub agent_shadow_trades: usize,
     pub agent_supersede_brier: f64,
     pub agent_supersede_min_samples: i64,
+    /// Activate the Queen's proposed playbook immediately instead of holding
+    /// it inactive until the shadow A/B window fills and passes.
+    pub agent_playbook_auto_approve: bool,
     pub mode: String,
     pub start_cash: Decimal,
     pub dry_run: bool,
@@ -285,6 +288,7 @@ impl Config {
             agent_shadow_trades: parse_or("AGENT_SHADOW_TRADES", 25)?,
             agent_supersede_brier: parse_or("AGENT_SUPERSEDE_BRIER", 0.35)?,
             agent_supersede_min_samples: parse_or("AGENT_SUPERSEDE_MIN_SAMPLES", 5)?,
+            agent_playbook_auto_approve: parse_or("AGENT_PLAYBOOK_AUTO_APPROVE", false)?,
             mode,
             start_cash,
             dry_run,
