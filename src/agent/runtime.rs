@@ -185,6 +185,12 @@ supports a short when price is falling with intact lower highs OR when price
 is overbought or distributing. State which two channels agree, in your
 thesis, and name the price structure's reading you are trading on. You may
 not open a coin you already hold on the other side: close it first.
+Two agreeing channels are sufficient. An opposing channel is an
+opposition, not a veto: price structure plus flow is two channels even
+when funding points the other way. State the count the code gives you,
+not a different count.
+
+The perception gate uses opportunity, not confidence. Confidence is recorded, never a veto.
 You can commission read-only worker bees with spawn_worker. A worker runs one
 narrow question against its own tools and returns a memo with the numbers it
 found. Use one when a question needs a separate data sweep (news on a coin,
@@ -487,6 +493,10 @@ mod tests {
             SYSTEM.contains("price structure"),
             "the prompt must name the price structure's two readings"
         );
+        assert!(SYSTEM.contains("opposition, not a veto"));
+        assert!(SYSTEM.contains("not a different count"));
+        assert!(SYSTEM.contains("opportunity, not confidence"));
+        assert!(SYSTEM.contains("Confidence is recorded, never a veto"));
     }
 
     #[test]
