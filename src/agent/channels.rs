@@ -3,8 +3,10 @@
 //! JSON. `evidence_report` (sizing) combines the numbers; this module only
 //! defines the shifts.
 
+use crate::agent::sizing::{self, Verdict};
 use crate::agent::tools::{ToolCtx, ToolName};
 use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec, announce_spawn, record_memo};
+use crate::exchange::types::Side;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
@@ -160,6 +162,45 @@ pub fn memo_block(memos: &[WorkerMemo]) -> String {
     let mut out = String::new();
     for memo in memos {
         out.push_str(&memo.prompt_line());
+    }
+    out
+}
+
+fn verdict_label(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Allow => "Allow",
+        Verdict::TooWeak => "TooWeak",
+        Verdict::OpposesSide => "OpposesSide",
+    }
+}
+
+/// Prompt block with the code's own arithmetic for every coin in `memos`.
+/// The code gate still runs `verdict` itself; this is visibility, not a
+/// second gate.
+#[allow(clippy::format_push_string)]
+#[must_use]
+pub fn evidence_block(memos: &[WorkerMemo]) -> String {
+    let mut coins: Vec<&str> = Vec::new();
+    for memo in memos {
+        if memo.coin.is_empty() || coins.contains(&memo.coin.as_str()) {
+            continue;
+        }
+        coins.push(memo.coin.as_str());
+    }
+    if coins.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::from("EVIDENCE (code arithmetic; an opposing channel is not a veto):\n");
+    for coin in coins {
+        let report = sizing::evidence_report(coin, memos);
+        let long = verdict_label(sizing::verdict(&report, Side::Long));
+        let short = verdict_label(sizing::verdict(&report, Side::Short));
+        out.push_str(&format!(
+            "- {coin}: long=[{}] short=[{}] | long={long} short={short}\n",
+            report.long_votes.join(", "),
+            report.short_votes.join(", "),
+        ));
     }
     out
 }
