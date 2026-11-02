@@ -42,6 +42,17 @@ pub struct WorkerMemo {
     pub coin: String,
 }
 
+const PROMPT_KEYS: [&str; 8] = [
+    "trend",
+    "setup",
+    "funding_sign",
+    "oi_delta_sign",
+    "news_sentiment",
+    "samples",
+    "mean_brier",
+    "calibration_ok",
+];
+
 impl WorkerMemo {
     pub fn ok(name: impl Into<String>) -> Self {
         Self {
@@ -49,6 +60,32 @@ impl WorkerMemo {
             confidence: 1.0,
             ..Default::default()
         }
+    }
+
+    /// One deterministic line for the Queen's prompt. The tool scalars
+    /// (EMA, RSI, ATR, raw funding) stay in `findings`; the channel keys are
+    /// shown here so the model can see the vote without reading prose.
+    #[must_use]
+    pub fn prompt_line(&self) -> String {
+        let status = if self.missing { " [missing]" } else { "" };
+        let meta = if self.name == "self-review" {
+            " [META: not a trade channel]"
+        } else {
+            ""
+        };
+        let numbers = PROMPT_KEYS
+            .iter()
+            .filter_map(|key| self.numbers.get(*key).map(|value| format!("{key}={value}")))
+            .collect::<Vec<_>>();
+        let numbers = if numbers.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", numbers.join(", "))
+        };
+        format!(
+            "- {}{}{} (confidence {:.3}){}: {}\n",
+            self.name, status, meta, self.confidence, numbers, self.findings
+        )
     }
 }
 

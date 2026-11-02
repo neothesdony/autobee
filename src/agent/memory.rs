@@ -773,7 +773,7 @@ impl Memory {
         if !memos.is_empty() {
             out.push_str("RECENT WORKER MEMOS:\n");
             for memo in memos {
-                out.push_str(&format!("- {}: {}\n", memo.name, memo.findings));
+                out.push_str(&memo.prompt_line());
             }
             out.push('\n');
         }

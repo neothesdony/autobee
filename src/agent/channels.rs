@@ -157,12 +157,9 @@ async fn join_chunk(
 
 /// Render collected memos for the Queen's system prompt.
 pub fn memo_block(memos: &[WorkerMemo]) -> String {
-    use std::fmt::Write as _;
-
     let mut out = String::new();
     for memo in memos {
-        let status = if memo.missing { " [missing]" } else { "" };
-        let _ = writeln!(out, "- {}{}: {}", memo.name, status, memo.findings);
+        out.push_str(&memo.prompt_line());
     }
     out
 }
