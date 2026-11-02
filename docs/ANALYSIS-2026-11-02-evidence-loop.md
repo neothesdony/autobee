@@ -277,3 +277,34 @@ The code vetoed the order with `below_min_notional`; the evidence count was no l
 the binding constraint. The Queen had the code's count, used it, and treated the
 opposing reading as an opposition rather than a veto. The remaining failure was
 position size, not evidence visibility.
+
+## 12. The `below_min_notional` follow-up
+
+The veto was arithmetic, not a bad proposal. BTCUSDT's venue minimum is **50 USDT**
+from `exchangeInfo`. The Queen proposed exactly `size_usd=50`. The two-channel quorum
+multiplier then halved it to **25**, and `physical_validate` correctly rejected 25 as
+below the venue's 50 floor. The code created the invalid size itself.
+
+The fix in `src/agent/loop.rs` floors the clipped size at the venue minimum when the
+Queen's original size was already at or above that minimum:
+
+```rust
+let floor = venue_view.min_notional(&coin);
+intent.size_usd = Some(if clamped < floor && size >= floor {
+    floor
+} else {
+    clamped
+});
+```
+
+It never raises the order above the Queen's own `size_usd`. If she proposes a size
+that is already below the venue floor, the original clamp stands and
+`physical_validate` still reports `below_min_notional`. The regression test is
+`quorum_clamp_keeps_a_valid_order_at_the_venue_minimum` in `tests/loop.rs`; it fails
+before the fix with zero orders and passes after it with a 50 USDT order.
+
+The 16:30 UTC cycle did not exercise the new floor: the Queen held again and wrote
+*"No two-channel agreement anywhere in the universe"* while the same prompt contained
+`short=Allow`. The min-notional path is pinned by the test, but the next live order is
+still blocked by the journal echo. That is the policy fork from section 9, not the
+sizing bug.

@@ -1185,10 +1185,22 @@ impl QueenLoop {
                                 }
                             }
                             if let Some(size) = intent.size_usd {
-                                intent.size_usd = Some(sizing::clamped_size(
-                                    size,
-                                    report.agreements(intent.side.unwrap_or(Side::Long)),
-                                ));
+                                let agreements =
+                                    report.agreements(intent.side.unwrap_or(Side::Long));
+                                let clamped = sizing::clamped_size(size, agreements);
+                                // The multiplier is a risk reduction, not a reason
+                                // to create an order the venue will reject. If the
+                                // Queen's own size was valid but the clamp fell
+                                // below the venue floor, keep the floor; never
+                                // exceed the size she asked for. A size she already
+                                // put below the floor stays clamped so
+                                // `physical_validate` reports it.
+                                let floor = venue_view.min_notional(&coin);
+                                intent.size_usd = Some(if clamped < floor && size >= floor {
+                                    floor
+                                } else {
+                                    clamped
+                                });
                             }
                         }
                     }
