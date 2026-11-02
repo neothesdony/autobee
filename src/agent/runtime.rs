@@ -102,10 +102,13 @@ impl DecisionMaker for BrainMaker {
             .context_pack(None, self.context_tokens)
             .unwrap_or_default();
         let block = crate::agent::channels::memo_block(memos);
-        let system = if pack.is_empty() && block.is_empty() {
+        let evidence = crate::agent::channels::evidence_block(memos);
+        let system = if pack.is_empty() && block.is_empty() && evidence.is_empty() {
             SYSTEM.to_string()
-        } else {
+        } else if evidence.is_empty() {
             format!("{SYSTEM}\n\nMEMORY:\n{pack}\n\nMEMOS:\n{block}")
+        } else {
+            format!("{SYSTEM}\n\nMEMORY:\n{pack}\n\nMEMOS:\n{block}\n{evidence}")
         };
         self.run_with_system(ctx, system).await
     }
@@ -630,11 +633,29 @@ mod tests {
             judge: None,
             playbook_auto_approve: false,
         };
-        let memos = vec![WorkerMemo {
-            name: "price-structure".into(),
-            findings: "trend=1 ema20=82000".into(),
-            ..Default::default()
-        }];
+        let memos = vec![
+            WorkerMemo {
+                name: "price-structure".into(),
+                coin: "ETHUSDT".into(),
+                numbers: HashMap::from([("trend".into(), 1.0), ("setup".into(), 0.0)]),
+                ..Default::default()
+            },
+            WorkerMemo {
+                name: "positioning".into(),
+                coin: "ETHUSDT".into(),
+                numbers: HashMap::from([
+                    ("funding_sign".into(), 1.0),
+                    ("oi_delta_sign".into(), 0.0),
+                ]),
+                ..Default::default()
+            },
+            WorkerMemo {
+                name: "flow".into(),
+                coin: "ETHUSDT".into(),
+                numbers: HashMap::from([("news_sentiment".into(), 1.0)]),
+                ..Default::default()
+            },
+        ];
 
         let decision = maker.decide_with(&ctx, &memos).await;
 
@@ -642,6 +663,13 @@ mod tests {
         let systems = transport.systems.lock().unwrap();
         assert!(systems.iter().any(|s| s.contains("MEMOS:")));
         assert!(systems.iter().any(|s| s.contains("price-structure")));
+        assert!(systems.iter().any(|s| s.contains(
+            "EVIDENCE (code arithmetic; an opposing channel is not a veto):"
+        )));
+        assert!(systems
+            .iter()
+            .any(|s| s.contains("long=[flow, price-structure]")));
+        assert!(systems.iter().any(|s| s.contains("long=Allow")));
     }
 
     #[test]
