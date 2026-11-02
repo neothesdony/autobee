@@ -54,10 +54,12 @@ impl Channel {
                  1 (bullish), 0 (neutral), or -1 (bearish) for {coin}."
             ),
             Self::SelfReview => {
-                "Review recent decisions and calibration. Return \
-                 {\"actions\":[],\"rationale\":\"<what the record shows>\",\
-                 \"metrics\":{\"calibration_ok\":1}} where calibration_ok is 1 \
-                 when recent calls are well calibrated, else 0."
+                "Review the calibration record only. Return \
+                 {\"actions\":[],\"rationale\":\"<Brier, sample count, hit rate, \
+                 over/under-confidence>\",\"metrics\":{\"calibration_ok\":1}} where \
+                 calibration_ok is 1 when recent calls are well calibrated, else 0. \
+                 Do not restate trade rationales or journal conclusions; report the \
+                 calibration numbers only."
                     .to_string()
             }
         }
@@ -68,7 +70,7 @@ impl Channel {
             Self::PriceStructure => vec![ToolName::Market, ToolName::Indicators],
             Self::Positioning => vec![ToolName::Funding, ToolName::OpenInterest],
             Self::Flow => vec![ToolName::News],
-            Self::SelfReview => vec![ToolName::History, ToolName::Calibration],
+            Self::SelfReview => vec![ToolName::Calibration],
         }
     }
 }
