@@ -127,6 +127,10 @@ pub enum RejectReason {
     /// it while the model was thinking, so this is a stale instruction rather
     /// than a trade the code refused.
     NoPosition,
+    /// The coin is not held, so there is nothing to add to. Letting it through
+    /// would open a new position while bypassing the position cap, which
+    /// counts only `Open`.
+    AddWithoutPosition,
 }
 
 impl RejectReason {
@@ -141,6 +145,7 @@ impl RejectReason {
             Self::OpposingSide => "opposing_side",
             Self::BadIntent => "bad_intent",
             Self::NoPosition => "no_position",
+            Self::AddWithoutPosition => "add_without_position",
         }
     }
 }
@@ -174,6 +179,14 @@ pub fn physical_validate(
     }
 
     if matches!(intent.action, Action::Open | Action::Add) {
+        // `add` increases a position; it does not create one. An add on a coin
+        // the venue does not hold is a malformed entry: it would size and open
+        // new exposure while the position cap, which counts only `Open`, never
+        // saw it. Refuse it rather than reinterpreting the action.
+        let held = venue.position_qty(&coin);
+        if intent.action == Action::Add && held <= Decimal::ZERO {
+            return Err(RejectReason::AddWithoutPosition);
+        }
         // A coin already held on the other side cannot be opened the other
         // way. A same-size opposing open FLIPS the position and clears its
         // stop and take-profit: the position closes without the Queen
@@ -183,7 +196,7 @@ pub fn physical_validate(
         // The venue is the only place that knows which way the book is held.
         // `position_side` is None for a coin that is not held, so the guard
         // fires only for a coin that is genuinely held on the other side.
-        if venue.position_qty(&coin) > Decimal::ZERO {
+        if held > Decimal::ZERO {
             if let Some(side) = venue.position_side(&coin) {
                 if intent.side.is_some_and(|wanted| wanted != side) {
                     return Err(RejectReason::OpposingSide);

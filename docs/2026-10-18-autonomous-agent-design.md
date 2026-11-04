@@ -376,6 +376,7 @@ Cost fail-closed: when the daily cap trips, the deep model and paid workers are 
 - **Tool loop:** a scripted model that emits tool calls then a final decision — asserts results feed back, steps are bounded by `AGENT_MAX_STEPS`, and a model that never concludes ends in **hold**, not a guessed trade.
 - **Hold journal:** every actionless cycle writes a `hold` entry with a reason.
 - **Position ceiling:** the 11th open is rejected with `position_cap`, and the reason is fed back.
+- **Add without a position:** an `add` on a coin the venue does not hold is refused with `add_without_position`; the position cap counts only `open`, so an unguarded add would be the way around it.
 - **Margin:** each order is placed `isolated`; a position's loss cannot be covered by another's collateral.
 - **Worker authority:** a worker that tries `order` or `journal_write` is refused and the attempt is logged.
 - **Edge contract:** an intent with a missing or unknown `edge_class` is schema-invalid and holds; every closed trade carries its class.
