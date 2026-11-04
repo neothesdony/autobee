@@ -14,7 +14,9 @@ pub use sim::SimExecutor;
 /// Paper by default; the live executor only exists behind the four acks.
 ///
 /// `lot_sizes` lets the paper path round a quantity the way the live venue
-/// does, so paper does not fill a quantity the venue would reject.
+/// does, so paper does not fill a quantity the venue would reject. The live
+/// executor keeps the same map as its fallback when `exchangeInfo` is
+/// unreachable: a close is never rounded by a guess.
 #[allow(clippy::implicit_hasher)]
 pub fn build_executor(
     cfg: &Config,
@@ -49,5 +51,6 @@ pub fn build_executor(
         secret,
         cfg.margin_mode.clone(),
         limiter,
+        lot_sizes,
     )))
 }

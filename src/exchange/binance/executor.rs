@@ -50,6 +50,9 @@ pub struct BinanceExecutor {
     offset_at: AtomicI64,
     limiter: Arc<RateLimiter>,
     filters_cache: tokio::sync::Mutex<HashMap<String, (Decimal, Decimal)>>,
+    /// Per-symbol lot size read at boot. The fallback when `exchangeInfo` is
+    /// unreachable, so a close is never rounded by a guess.
+    lot_sizes: HashMap<String, Decimal>,
 }
 
 impl BinanceExecutor {
@@ -65,6 +68,7 @@ impl BinanceExecutor {
             api_secret,
             margin_mode,
             Arc::new(RateLimiter::new(20.0, 40.0)),
+            HashMap::new(),
         )
     }
 
@@ -74,6 +78,7 @@ impl BinanceExecutor {
         api_secret: impl Into<String>,
         margin_mode: impl Into<String>,
         limiter: Arc<RateLimiter>,
+        lot_sizes: HashMap<String, Decimal>,
     ) -> Self {
         Self {
             client: Self::build_client(),
@@ -85,6 +90,7 @@ impl BinanceExecutor {
             offset_at: AtomicI64::new(0),
             limiter,
             filters_cache: tokio::sync::Mutex::new(HashMap::new()),
+            lot_sizes,
         }
     }
 
@@ -219,15 +225,15 @@ impl BinanceExecutor {
             .map_err(|e| ExchangeError::Other(format!("{path}: {e}: {body}")))
     }
 
-    async fn filters(&self, symbol: &str) -> Option<(Decimal, Decimal)> {
+    async fn filters(&self, symbol: &str) -> Result<(Decimal, Decimal), ExchangeError> {
         {
             let cache = self.filters_cache.lock().await;
             if let Some(hit) = cache.get(symbol) {
-                return Some(*hit);
+                return Ok(*hit);
             }
         }
-        let value = self.get_public("/fapi/v1/exchangeInfo").await.ok()?;
-        let instruments = parse_exchange_info(&value).ok()?;
+        let value = self.get_public("/fapi/v1/exchangeInfo").await?;
+        let instruments = parse_exchange_info(&value).map_err(ExchangeError::Other)?;
         let mut cache = self.filters_cache.lock().await;
         for instrument in instruments {
             cache.insert(
@@ -235,7 +241,28 @@ impl BinanceExecutor {
                 (instrument.lot_size, instrument.tick_size),
             );
         }
-        cache.get(symbol).copied()
+        cache
+            .get(symbol)
+            .copied()
+            .ok_or_else(|| ExchangeError::Other(format!("no venue filters for {symbol}")))
+    }
+
+    /// The symbol's lot size. Boot instruments first (they survive an
+    /// `exchangeInfo` outage), then the venue's own filters. There is no
+    /// default: a guessed step size produces an order the venue rejects, and
+    /// for a close that rejection leaves the position open.
+    async fn lot_size(&self, symbol: &str) -> Result<Decimal, ExchangeError> {
+        if let Some(lot) = self.lot_sizes.get(symbol).copied().filter(|l| !l.is_zero()) {
+            return Ok(lot);
+        }
+        self.filters(symbol)
+            .await
+            .map(|(lot, _)| lot)
+            .map_err(|err| ExchangeError::Other(format!("no lot size for {symbol}: {err}")))
+    }
+
+    async fn tick_size(&self, symbol: &str) -> Result<Decimal, ExchangeError> {
+        self.filters(symbol).await.map(|(_, tick)| tick)
     }
 
     async fn bracket_cap(&self, symbol: &str, notional: Decimal) -> Option<f64> {
@@ -356,10 +383,7 @@ impl BinanceExecutor {
         trigger: Decimal,
         client_id: &str,
     ) -> Result<(), ExchangeError> {
-        let tick = self
-            .filters(symbol)
-            .await
-            .map_or(Decimal::new(1, 2), |(_, tick)| tick);
+        let tick = self.tick_size(symbol).await?;
         let body = protective_body(symbol, side, kind, trigger, tick, client_id)
             .map_err(ExchangeError::Other)?;
         self.signed(SignedMethod::Post, "/fapi/v1/algoOrder", &body)
@@ -465,10 +489,7 @@ impl Executor for BinanceExecutor {
                 .await?
         };
 
-        let lot = self
-            .filters(&req.symbol)
-            .await
-            .map_or(Decimal::new(1, 3), |(lot, _)| lot);
+        let lot = self.lot_size(&req.symbol).await?;
         let query = market_body(&req, lot)?;
 
         let value = match self
