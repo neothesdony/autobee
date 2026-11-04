@@ -115,7 +115,17 @@ pub fn shadow_run_with_fees(
         // A reduction exits on the opposite side of the position, exactly as
         // the live path forces it, and trades the position's own quantity.
         let (side, qty) = match intent.action {
-            Action::Open | Action::Add => {
+            Action::Open => {
+                let qty = intent.size_usd.unwrap_or(Decimal::ZERO) / mark;
+                (intent.side.unwrap_or(Side::Long), qty)
+            }
+            Action::Add => {
+                // The live gate refuses an add on a coin the book does not
+                // hold. The replay applies the same rule, so a candidate is
+                // not credited with a position live would never open.
+                if !ledger.positions.contains_key(&symbol) {
+                    continue;
+                }
                 let qty = intent.size_usd.unwrap_or(Decimal::ZERO) / mark;
                 (intent.side.unwrap_or(Side::Long), qty)
             }
