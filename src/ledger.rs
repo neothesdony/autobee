@@ -18,11 +18,20 @@ pub struct Position {
     pub take_profit_px: Option<Decimal>,
 }
 
+/// What a `set_protection` call did: whether either level moved, and the
+/// levels it replaced. The caller journals a real change and stays silent on
+/// a repeated one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProtectionChange {
+    pub changed: bool,
+    pub old_stop: Option<Decimal>,
+    pub old_take_profit: Option<Decimal>,
+}
+
 impl Position {
     pub fn notional(&self, mark: Decimal) -> Decimal {
         self.qty.abs() * mark
     }
-
     pub fn unrealised(&self, mark: Decimal) -> Decimal {
         (mark - self.entry) * self.qty
     }
@@ -115,23 +124,29 @@ impl Ledger {
 
     /// Update a position's protective levels. `None` leaves the existing level
     /// untouched, so a trailing-stop update does not clear the take profit.
-    /// Returns false when the symbol has no open position.
+    /// Returns `None` when the symbol has no open position, and otherwise
+    /// reports whether either level actually moved, with the old values, so
+    /// the caller can journal a real change instead of a repeated hold.
     pub fn set_protection(
         &mut self,
         symbol: &str,
         stop_px: Option<Decimal>,
         take_profit_px: Option<Decimal>,
-    ) -> bool {
-        let Some(pos) = self.positions.get_mut(symbol) else {
-            return false;
-        };
+    ) -> Option<ProtectionChange> {
+        let pos = self.positions.get_mut(symbol)?;
+        let old_stop = pos.stop_px;
+        let old_take_profit = pos.take_profit_px;
         if stop_px.is_some() {
             pos.stop_px = stop_px;
         }
         if take_profit_px.is_some() {
             pos.take_profit_px = take_profit_px;
         }
-        true
+        Some(ProtectionChange {
+            changed: pos.stop_px != old_stop || pos.take_profit_px != old_take_profit,
+            old_stop,
+            old_take_profit,
+        })
     }
 
     /// Apply a signed fill: open/add/reduce/flip fall out of signed quantity.

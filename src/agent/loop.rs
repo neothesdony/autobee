@@ -1298,12 +1298,17 @@ impl QueenLoop {
                                     }
                                     crate::agent::protection::ProtectionDecision::Allow => {}
                                 }
-                                let updated = self.ledger.write().await.set_protection(
+                                let Some(change) = self.ledger.write().await.set_protection(
                                     &symbol,
                                     clamped.stop_px,
                                     clamped.take_profit_px,
-                                );
-                                if updated {
+                                ) else {
+                                    continue;
+                                };
+                                if !change.changed {
+                                    continue;
+                                }
+                                {
                                     if self.cfg.mode == "paper" {
                                         let ledger = self.ledger.read().await.clone();
                                         if let Err(err) = self.memory.save_ledger(
@@ -1320,8 +1325,11 @@ impl QueenLoop {
                                         "protect",
                                         Some(&symbol),
                                         &format!(
-                                            "stop={:?} take_profit={:?}",
-                                            clamped.stop_px, clamped.take_profit_px
+                                            "stop={:?}->{:?} take_profit={:?}->{:?}",
+                                            change.old_stop,
+                                            clamped.stop_px,
+                                            change.old_take_profit,
+                                            clamped.take_profit_px
                                         ),
                                         "",
                                         decision_id,
@@ -1399,7 +1407,7 @@ impl QueenLoop {
                                     if applied.is_ok()
                                         && matches!(clamped.action, Action::Open | Action::Add)
                                     {
-                                        ledger.set_protection(
+                                        let _ = ledger.set_protection(
                                             &fill.symbol,
                                             clamped.stop_px,
                                             clamped.take_profit_px,
