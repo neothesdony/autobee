@@ -362,14 +362,18 @@ impl QueenLoop {
             Ok(None) => {
                 self.venue_ok.store(false, Ordering::Relaxed);
                 let text = "live executor has no venue account; refusing new risk";
-                let _ = self.memory.append_journal("reconcile", None, text, "", None);
+                let _ = self
+                    .memory
+                    .append_journal("reconcile", None, text, "", None);
                 alerts::send(format!("autobees: {text}"));
                 return false;
             }
             Err(err) => {
                 self.venue_ok.store(false, Ordering::Relaxed);
                 let text = format!("venue account unreadable: {err}; refusing new risk");
-                let _ = self.memory.append_journal("reconcile", None, &text, "", None);
+                let _ = self
+                    .memory
+                    .append_journal("reconcile", None, &text, "", None);
                 alerts::send(format!("autobees: {text}"));
                 return false;
             }
@@ -411,7 +415,9 @@ impl QueenLoop {
         }
         for symbol in local.positions.keys() {
             if !account.positions.iter().any(|p| &p.symbol == symbol) {
-                notes.push(format!("{symbol}: local holds a position the venue does not"));
+                notes.push(format!(
+                    "{symbol}: local holds a position the venue does not"
+                ));
             }
         }
 
@@ -452,7 +458,9 @@ impl QueenLoop {
                 "venue and local book disagreed: {}; adopted the venue book",
                 notes.join("; ")
             );
-            let _ = self.memory.append_journal("reconcile", None, &text, "", None);
+            let _ = self
+                .memory
+                .append_journal("reconcile", None, &text, "", None);
             self.bus
                 .publish("reconcile", serde_json::json!({ "divergence": notes }));
             alerts::send(format!("autobees: {text}"));
@@ -527,8 +535,14 @@ impl QueenLoop {
     pub async fn flatten_all(&self) -> usize {
         let _exec = self.exec_lock.lock().await;
         let marks = self.marks.read().await.clone();
-        let positions: Vec<crate::ledger::Position> =
-            self.ledger.read().await.positions.values().cloned().collect();
+        let positions: Vec<crate::ledger::Position> = self
+            .ledger
+            .read()
+            .await
+            .positions
+            .values()
+            .cloned()
+            .collect();
         let mut closed = 0;
         for position in positions {
             let mark = marks
@@ -617,12 +631,11 @@ impl QueenLoop {
         // A breached stop the guard could not close is either a dead venue
         // connection or a position the venue already closed on its own. Both
         // are reasons to re-read the account rather than retry blindly.
-        let breached = ledger
-            .positions
-            .values()
-            .any(|position| marks.get(&position.symbol).is_some_and(|mark| {
-                crate::agent::guard::stop_breached(position, *mark)
-            }));
+        let breached = ledger.positions.values().any(|position| {
+            marks
+                .get(&position.symbol)
+                .is_some_and(|mark| crate::agent::guard::stop_breached(position, *mark))
+        });
         let fills = guard.run(&ledger, &marks).await;
         if breached && fills.is_empty() && self.exec.has_venue() {
             self.reconcile_due.store(true, Ordering::Relaxed);
@@ -1117,11 +1130,7 @@ impl QueenLoop {
                         // does not know what it holds, so it cannot know what
                         // new risk it can carry.
                         if !self.venue_ok.load(Ordering::Relaxed) {
-                            self.record_code_veto(
-                                &coin,
-                                "venue book not reconciled",
-                                decision_id,
-                            );
+                            self.record_code_veto(&coin, "venue book not reconciled", decision_id);
                             continue;
                         }
                         // With no worker service at all there is no sensing to
@@ -1273,7 +1282,22 @@ impl QueenLoop {
 
                         let req = {
                             let ledger = self.ledger.read().await;
-                            to_order(&clamped, &ledger, &marks, Some(client_order_id(decision_id, index)))
+                            to_order(
+                                &clamped,
+                                &ledger,
+                                &marks,
+                                &venue_view,
+                                Some(client_order_id(decision_id, index)),
+                            )
+                        };
+                        let req = match req {
+                            Ok(req) => req,
+                            Err(reason) => {
+                                if let Some(coin) = clamped.coin.as_deref() {
+                                    self.record_code_veto(coin, &reason, decision_id);
+                                }
+                                continue;
+                            }
                         };
                         match self.exec.place(req).await {
                             Ok(fill) => {
@@ -1375,11 +1399,9 @@ impl QueenLoop {
                                             let realised =
                                                 if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
                                             let brier = metrics::brier(confidence, &[realised]);
-                                            let _ = self.memory.append_calibration(
-                                                confidence,
-                                                realised,
-                                                brier,
-                                            );
+                                            let _ = self
+                                                .memory
+                                                .append_calibration(confidence, realised, brier);
                                             if let Some(archive) = &self.archive {
                                                 archive.append_daily(
                                                     "calibration",
@@ -1396,11 +1418,8 @@ impl QueenLoop {
                                     }
                                     if let Some(coin) = clamped.coin.as_deref() {
                                         if fully_closed {
-                                            let _ = self.memory.record_trade(
-                                                coin,
-                                                edge.as_str(),
-                                                pnl,
-                                            );
+                                            let _ =
+                                                self.memory.record_trade(coin, edge.as_str(), pnl);
                                         } else {
                                             let _ = self.memory.record_partial_trade(
                                                 coin,
@@ -2597,44 +2616,69 @@ fn client_order_id(decision_id: Option<i64>, index: usize) -> String {
     format!("ab{}-{index}", decision_id.unwrap_or(0))
 }
 
+fn floor_to(value: Decimal, step: Decimal) -> Decimal {
+    if step <= Decimal::ZERO {
+        value
+    } else {
+        (value / step).floor() * step
+    }
+}
+
 fn to_order(
     intent: &QueenIntent,
     ledger: &Ledger,
     marks: &HashMap<String, Decimal>,
+    venue: &dyn VenueView,
     client_order_id: Option<String>,
-) -> OrderReq {    let reduction = matches!(intent.action, Action::Close | Action::Trim);
-    let reduce_qty = if reduction {
-        intent
-            .coin
-            .as_deref()
-            .and_then(|coin| ledger.positions.get(coin))
-            .map(|pos| {
-                if intent.action == Action::Close {
-                    pos.qty.abs()
-                } else {
-                    let notional = intent.size_usd.unwrap_or(Decimal::ZERO);
-                    let mark = marks.get(&pos.symbol).copied().unwrap_or(pos.entry);
-                    if mark.is_zero() {
-                        Decimal::ZERO
-                    } else {
-                        (notional / mark).min(pos.qty.abs())
-                    }
-                }
-            })
-    } else {
-        None
+) -> Result<OrderReq, String> {
+    let coin = intent.coin.clone().ok_or_else(|| "no coin".to_string())?;
+    let position = ledger.positions.get(&coin);
+    // An exit must not be blocked because the feed has not reached the coin:
+    // the entry price is the documented fallback for a position's price. New
+    // risk is different — it is sized at a price someone actually saw.
+    let mark = marks
+        .get(&coin)
+        .copied()
+        .or_else(|| position.map(|pos| pos.entry));
+    let reduction = matches!(intent.action, Action::Close | Action::Trim);
+    let qty = match intent.action {
+        Action::Close => position
+            .map(|pos| pos.qty.abs())
+            .ok_or_else(|| format!("no {coin} position to close"))?,
+        Action::Hold => return Err("a hold is not an order".into()),
+        _ => {
+            let mark = mark.ok_or_else(|| format!("no mark for {coin}"))?;
+            let notional = intent.size_usd.unwrap_or(Decimal::ZERO);
+            let sized = floor_to(notional / mark, venue.lot_size(&coin));
+            if intent.action == Action::Trim {
+                sized.min(position.map_or(Decimal::ZERO, |pos| pos.qty.abs()))
+            } else {
+                sized
+            }
+        }
     };
-    OrderReq {
-        symbol: intent.coin.clone().unwrap_or_default(),
+    if qty <= Decimal::ZERO {
+        return Err("quantity rounds below the venue step".into());
+    }
+    if intent.action != Action::Close {
+        let price = mark.ok_or_else(|| format!("no mark for {coin}"))?;
+        if qty * price < venue.min_notional(&coin) {
+            return Err("rounded size is under the venue minimum".into());
+        }
+    }
+    Ok(OrderReq {
+        symbol: coin,
         side: intent.side.unwrap_or(Side::Long),
-        notional: intent.size_usd.unwrap_or(Decimal::ZERO),
-        reduce_qty,
+        notional: intent
+            .size_usd
+            .unwrap_or_else(|| qty * mark.unwrap_or(Decimal::ZERO)),
+        qty,
         leverage: intent.leverage.unwrap_or(1.0),
         client_order_id,
         stop_px: intent.stop_px,
         take_profit_px: intent.take_profit_px,
         reduce_only: reduction,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -2673,19 +2717,94 @@ mod tests {
         }
     }
 
+    fn open_intent(coin: &str, size_usd: Decimal) -> QueenIntent {
+        QueenIntent {
+            action: Action::Open,
+            coin: Some(coin.into()),
+            side: Some(Side::Long),
+            size_usd: Some(size_usd),
+            leverage: Some(2.0),
+            stop_px: None,
+            take_profit_px: None,
+            edge_class: EdgeClass::MeanReversion,
+            thesis: String::new(),
+            invalidation: String::new(),
+            confidence: 0.6,
+            evidence: Vec::new(),
+        }
+    }
+
+    struct TestVenue;
+
+    impl VenueView for TestVenue {
+        fn symbol_exists(&self, _symbol: &str) -> bool {
+            true
+        }
+
+        fn min_notional(&self, _symbol: &str) -> Decimal {
+            Decimal::from(5)
+        }
+
+        fn bracket_max_leverage(&self, _symbol: &str, _notional: Decimal) -> f64 {
+            20.0
+        }
+
+        fn lot_size(&self, _symbol: &str) -> Decimal {
+            Decimal::new(1, 3)
+        }
+
+        fn tick_size(&self, _symbol: &str) -> Decimal {
+            Decimal::new(1, 1)
+        }
+
+        fn position_qty(&self, _symbol: &str) -> Decimal {
+            Decimal::ZERO
+        }
+
+        fn position_mark(&self, _symbol: &str) -> Decimal {
+            Decimal::ZERO
+        }
+
+        fn position_side(&self, _symbol: &str) -> Option<Side> {
+            None
+        }
+    }
+
+    /// An order size the venue cannot express is not a small order: it is no
+    /// order. Sending it would be rejected by the venue after the decision,
+    /// the journal and the margin check all said yes.
+    #[test]
+    fn an_order_that_rounds_to_zero_is_refused() {
+        let marks = HashMap::from([("BTCUSDT".to_string(), Decimal::from(100_000))]);
+        let intent = open_intent("BTCUSDT", Decimal::from(6));
+        let err = to_order(&intent, &Ledger::default(), &marks, &TestVenue, None).unwrap_err();
+        assert!(err.contains("step"), "{err}");
+    }
+
     #[test]
     fn exit_score_prefers_the_entry_thesis() {
         let thesis = thesis_with("funding", 0.7);
         let (edge, said) = exit_score(Some(&thesis), &exit_intent(EdgeClass::MeanReversion, 0.9));
-        assert_eq!(edge, EdgeClass::Funding, "the position was opened on funding");
+        assert_eq!(
+            edge,
+            EdgeClass::Funding,
+            "the position was opened on funding"
+        );
         assert_eq!(said, Some(0.7), "the entry confidence is the one to score");
     }
 
     #[test]
     fn exit_score_has_no_calibration_sample_without_a_thesis() {
         let (edge, said) = exit_score(None, &exit_intent(EdgeClass::MeanReversion, 0.9));
-        assert_eq!(edge, EdgeClass::MeanReversion, "no thesis: keep the only label");
-        assert_eq!(said, None, "no stated confidence, so no calibration fiction");
+        assert_eq!(
+            edge,
+            EdgeClass::MeanReversion,
+            "no thesis: keep the only label"
+        );
+        assert_eq!(
+            said, None,
+            "no stated confidence, so no calibration fiction"
+        );
     }
 
     #[test]

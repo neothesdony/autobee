@@ -124,14 +124,16 @@ impl VenueAccount {
 pub struct OrderReq {
     pub symbol: String,
     pub side: Side,
-    /// Quote notional to trade. For a reduction this is the position's
-    /// notional at the current mark.
+    /// The sizing intent, in quote currency. Used for margin accounting and
+    /// the fill record; the venue is told the base quantity below.
     pub notional: Decimal,
-    /// Exact base quantity to trade, for a reduction. A close must leave no
-    /// dust: the quantity is known exactly, while the notional is only
-    /// correct at one price, and the venue fills at its own price. When
-    /// `Some`, the venue trades this quantity and ignores `notional`.
-    pub reduce_qty: Option<Decimal>,
+    /// The exact base quantity to trade.
+    ///
+    /// One number, computed once at the price the decision was made on, for
+    /// entries and reductions alike. A venue order sized by notional would
+    /// fill a different quantity at its own price, which is how paper and live
+    /// drift apart and how a close leaves dust.
+    pub qty: Decimal,
     /// Explicit leverage; `None` means the venue default.
     pub leverage: f64,
     /// Venue-side idempotency key. A retried order with the same id is

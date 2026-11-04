@@ -79,14 +79,11 @@ impl Executor for SimExecutor {
                 req.symbol
             )));
         }
-        // A reduction trades an exact base quantity. Deriving it from the
-        // notional would leave dust whenever the fill price differs from the
-        // price the notional was computed at, and a dust position re-triggers
-        // the stop guard.
-        let qty = match req.reduce_qty {
-            Some(qty) => qty,
-            None => req.notional / price,
-        };
+        // The order's unit is the base quantity, computed once by the caller
+        // at the price the decision was made on. Deriving it here from the
+        // notional would price the fill at a second read of the feed and make
+        // paper disagree with live about how much was traded.
+        let qty = req.qty;
         // The venue rejects a quantity that is not a multiple of its step
         // size, and a position carries far more precision than the venue
         // trades in. Paper rounds down the same way the live venue does.

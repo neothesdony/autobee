@@ -12,9 +12,7 @@ use crate::exchange::binance::parse::{
 };
 use crate::exchange::binance::sign::signed_query;
 use crate::exchange::rate_limit::RateLimiter;
-use crate::exchange::types::{
-    ExchangeError, Executor, Fill, OrderReq, Side, VenueAccount,
-};
+use crate::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side, VenueAccount};
 
 /// Every authenticated call, order included, gives up after this long.
 ///
@@ -218,7 +216,8 @@ impl BinanceExecutor {
                 "binance {path} {status}: {body}"
             )));
         }
-        serde_json::from_str(&body).map_err(|e| ExchangeError::Other(format!("{path}: {e}: {body}")))
+        serde_json::from_str(&body)
+            .map_err(|e| ExchangeError::Other(format!("{path}: {e}: {body}")))
     }
 
     async fn filters(&self, symbol: &str) -> Option<(Decimal, Decimal)> {
@@ -241,7 +240,8 @@ impl BinanceExecutor {
     }
 
     async fn bracket_cap(&self, symbol: &str, notional: Decimal) -> Option<f64> {
-        let value = self.signed(SignedMethod::Get, "/fapi/v1/leverageBracket", "")
+        let value = self
+            .signed(SignedMethod::Get, "/fapi/v1/leverageBracket", "")
             .await
             .ok()?;
         let brackets = parse_brackets(&value).ok()?;
@@ -296,7 +296,11 @@ impl BinanceExecutor {
 
     /// Look an order up by its client id after a timeout. A timed-out request
     /// may have been filled; believing it failed would open a second position.
-    async fn recover_order(&self, symbol: &str, client_order_id: &str) -> Result<Value, ExchangeError> {
+    async fn recover_order(
+        &self,
+        symbol: &str,
+        client_order_id: &str,
+    ) -> Result<Value, ExchangeError> {
         let query = format!("symbol={symbol}&origClientOrderId={client_order_id}");
         let value = self
             .signed(SignedMethod::Get, "/fapi/v1/order", &query)
@@ -349,7 +353,10 @@ impl BinanceExecutor {
         kind: &str,
         stop: Decimal,
     ) -> Result<(), ExchangeError> {
-        let tick = self.filters(symbol).await.map_or(Decimal::new(1, 2), |(_, tick)| tick);
+        let tick = self
+            .filters(symbol)
+            .await
+            .map_or(Decimal::new(1, 2), |(_, tick)| tick);
         let stop = round_step(stop, tick);
         if stop <= Decimal::ZERO {
             return Err(ExchangeError::Other(format!(
@@ -406,22 +413,21 @@ impl Executor for BinanceExecutor {
         // A reduction trades an exact base quantity, so the fill covers the
         // whole position. A notional order would leave dust whenever the fill
         // price differs from the price the notional was computed at.
-        let mut query = match req.reduce_qty {
-            Some(qty) => {
-                let (lot, _) = self.filters(&req.symbol).await.unwrap_or((
-                    Decimal::new(1, 3),
-                    Decimal::new(1, 2),
-                ));
-                let qty = round_step(qty, lot);
-                format!(
-                    "symbol={}&side={side}&type=MARKET&quantity={}&newOrderRespType=RESULT",
-                    req.symbol, qty
-                )
-            }
-            None => format!(
+        let mut query = if req.reduce_only {
+            let (lot, _) = self
+                .filters(&req.symbol)
+                .await
+                .unwrap_or((Decimal::new(1, 3), Decimal::new(1, 2)));
+            let qty = round_step(req.qty, lot);
+            format!(
+                "symbol={}&side={side}&type=MARKET&quantity={}&newOrderRespType=RESULT",
+                req.symbol, qty
+            )
+        } else {
+            format!(
                 "symbol={}&side={side}&type=MARKET&quoteOrderQty={}&newOrderRespType=RESULT",
                 req.symbol, req.notional
-            ),
+            )
         };
         if req.reduce_only {
             query.push_str("&reduceOnly=true");
@@ -478,7 +484,9 @@ impl Executor for BinanceExecutor {
     }
 
     async fn account(&self) -> Result<Option<VenueAccount>, ExchangeError> {
-        let account = self.signed(SignedMethod::Get, "/fapi/v2/account", "").await?;
+        let account = self
+            .signed(SignedMethod::Get, "/fapi/v2/account", "")
+            .await?;
         let risk = self
             .signed(SignedMethod::Get, "/fapi/v2/positionRisk", "")
             .await?;
@@ -545,7 +553,9 @@ impl Executor for BinanceExecutor {
 
     async fn funding_since(&self, since_ms: i64) -> Result<Decimal, ExchangeError> {
         let query = format!("incomeType=FUNDING_FEE&startTime={since_ms}&limit=1000");
-        let value = self.signed(SignedMethod::Get, "/fapi/v1/income", &query).await?;
+        let value = self
+            .signed(SignedMethod::Get, "/fapi/v1/income", &query)
+            .await?;
         parse_funding_income(&value).map_err(ExchangeError::Other)
     }
 }

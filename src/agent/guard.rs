@@ -65,7 +65,7 @@ pub fn close_order(pos: &Position, mark: Decimal) -> OrderReq {
         symbol: pos.symbol.clone(),
         side: exit_side(pos.side),
         notional: pos.qty.abs() * mark,
-        reduce_qty: Some(pos.qty.abs()),
+        qty: pos.qty.abs(),
         leverage: pos.leverage,
         client_order_id: None,
         stop_px: None,
@@ -104,8 +104,8 @@ impl Guard {
             let Some(mark) = marks.get(&pos.symbol).copied() else {
                 continue;
             };
-            let exited = stop_breached(pos, mark)
-                || (self.take_profit && take_profit_reached(pos, mark));
+            let exited =
+                stop_breached(pos, mark) || (self.take_profit && take_profit_reached(pos, mark));
             if !exited {
                 continue;
             }
