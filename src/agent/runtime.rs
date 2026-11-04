@@ -268,11 +268,14 @@ pub fn init(
         return None;
     }
 
-    let spend = Arc::new(SpendTracker::new(
-        cfg.agent_daily_usd_cap,
-        cfg.agent_usd_per_mtok_in,
-        cfg.agent_usd_per_mtok_out,
-    ));
+    let spend = Arc::new(
+        SpendTracker::new(
+            cfg.agent_daily_usd_cap,
+            cfg.agent_usd_per_mtok_in,
+            cfg.agent_usd_per_mtok_out,
+        )
+        .with_persistence(memory.clone()),
+    );
     if spend.is_unpriced() {
         // A cap that cannot be priced is not a cap. Say so at boot rather
         // than letting the dashboard show a spend of zero next to a
