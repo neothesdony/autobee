@@ -255,6 +255,9 @@ impl BinanceExecutor {
     /// Set isolated margin and the requested leverage. Best-effort: some
     /// symbols reject a redundant margin-type change.
     ///
+    /// Only entries call this. A reduction must not move the position's margin
+    /// or leverage, and must not spend three signed calls on the way out.
+    ///
     /// The returned leverage is the one the venue acknowledged. When it cannot
     /// be confirmed the requested value is returned and reconciliation corrects
     /// it from `positionRisk` on the next pass; the order itself is not held
@@ -401,9 +404,15 @@ impl Executor for BinanceExecutor {
     }
 
     async fn place(&self, req: OrderReq) -> Result<Fill, ExchangeError> {
-        let effective = self
-            .prepare(&req.symbol, req.notional, req.leverage)
-            .await?;
+        // A reduction is an exit: it must not change margin type or leverage.
+        // Beyond the semantics, `prepare` spends three signed calls inside the
+        // execution lock on the way out of a position.
+        let effective = if req.reduce_only {
+            req.leverage
+        } else {
+            self.prepare(&req.symbol, req.notional, req.leverage)
+                .await?
+        };
 
         let lot = self
             .filters(&req.symbol)
