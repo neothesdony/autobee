@@ -73,10 +73,7 @@ struct BrainMaker {
 #[async_trait]
 impl DecisionMaker for BrainMaker {
     async fn decide(&self, ctx: &ToolCtx<'_>) -> QueenDecision {
-        let pack = self
-            .memory
-            .context_pack(None, self.context_tokens)
-            .unwrap_or_default();
+        let pack = self.pack(0);
         let system = if pack.is_empty() {
             SYSTEM.to_string()
         } else {
@@ -86,10 +83,7 @@ impl DecisionMaker for BrainMaker {
     }
 
     async fn decide_under(&self, ctx: &ToolCtx<'_>, playbook: &str) -> QueenDecision {
-        let pack = self
-            .memory
-            .context_pack(None, self.context_tokens)
-            .unwrap_or_default();
+        let pack = self.pack(0);
         let system = format!(
             "{SYSTEM}\n\nMEMORY:\n{pack}\n\nCANDIDATE PLAYBOOK (follow this instead of the active one):\n{playbook}"
         );
@@ -97,10 +91,7 @@ impl DecisionMaker for BrainMaker {
     }
 
     async fn decide_with(&self, ctx: &ToolCtx<'_>, memos: &[WorkerMemo]) -> QueenDecision {
-        let pack = self
-            .memory
-            .context_pack(None, self.context_tokens)
-            .unwrap_or_default();
+        let pack = self.pack(memos.len());
         let block = crate::agent::channels::memo_block(memos);
         let evidence = crate::agent::channels::evidence_block(memos);
         let system = if pack.is_empty() && block.is_empty() && evidence.is_empty() {
@@ -117,10 +108,7 @@ impl DecisionMaker for BrainMaker {
         if self.spend.remaining() <= Decimal::ZERO {
             return None;
         }
-        let pack = self
-            .memory
-            .context_pack(None, self.context_tokens)
-            .unwrap_or_default();
+        let pack = self.pack(0);
         let mut session = self.session.lock().await;
         session.system = format!("{PROPOSE_SYSTEM}\n\nMEMORY:\n{pack}");
         session.messages.clear();
@@ -134,6 +122,16 @@ impl DecisionMaker for BrainMaker {
 }
 
 impl BrainMaker {
+    /// The pack, minus the memos already rendered in this turn's `MEMOS:`
+    /// block. Passing the current fan-out size keeps each memo in the prompt
+    /// exactly once: `RECENT WORKER MEMOS` then holds the previous cycle's
+    /// evidence, which is what the section was for.
+    fn pack(&self, skip: usize) -> String {
+        self.memory
+            .context_pack(None, self.context_tokens, skip)
+            .unwrap_or_default()
+    }
+
     async fn run_with_system(&self, ctx: &ToolCtx<'_>, system: String) -> QueenDecision {
         if self.spend.remaining() <= Decimal::ZERO {
             return QueenDecision::hold(crate::agent::brain::DAILY_CAP_HOLD);
@@ -462,7 +460,7 @@ mod tests {
         Budget, ChatMessage, ChatResponse, ChatToolBrain, ChatTransport, Session,
     };
     use crate::agent::r#loop::DecisionMaker;
-    use crate::agent::memory::Memory;
+    use crate::agent::memory::{Memory, WorkerRecord};
     use crate::agent::spend::SpendTracker;
     use crate::agent::tools::ToolCtx;
     use crate::agent::workers::{SharedChat, WorkerMemo};
@@ -682,6 +680,64 @@ mod tests {
             .iter()
             .any(|s| s.contains("long=[flow, price-structure]")));
         assert!(systems.iter().any(|s| s.contains("long=Allow")));
+    }
+
+    #[tokio::test]
+    async fn decide_with_renders_the_current_memos_once() {
+        let transport = Arc::new(CaptureTransport {
+            systems: std::sync::Mutex::new(Vec::new()),
+        });
+        let maker = maker(transport.clone());
+        let memory = maker.memory.clone();
+        let marker = "UNIQUE_MEMO_MARKER_9f3";
+        let worker = memory
+            .record_worker(&WorkerRecord {
+                name: "flow".into(),
+                question: "q".into(),
+                tokens: 0,
+                cost: "0".into(),
+                outcome: "ok".into(),
+                memo_id: None,
+            })
+            .unwrap();
+        memory.put_memo(worker, "flow", marker, 0.5).unwrap();
+
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let ctx = ToolCtx {
+            memory: &memory,
+            market: None,
+            executor: None,
+            ledger: &ledger,
+            marks: &marks,
+            worker: false,
+            workers: None,
+            news: None,
+            archive: None,
+            spawned: None,
+            max_workers: 0,
+            universe_max: 0,
+            bus: None,
+            judge: None,
+            playbook_auto_approve: false,
+        };
+        let memos = vec![WorkerMemo {
+            name: "flow".into(),
+            coin: "ETHUSDT".into(),
+            findings: marker.into(),
+            confidence: 0.5,
+            ..Default::default()
+        }];
+
+        maker.decide_with(&ctx, &memos).await;
+
+        let systems = transport.systems.lock().unwrap();
+        let text = systems.last().expect("one model call").clone();
+        assert_eq!(
+            text.matches(marker).count(),
+            1,
+            "the current memo must appear once: {text}"
+        );
     }
 
     #[test]

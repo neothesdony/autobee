@@ -764,6 +764,7 @@ impl Memory {
         &self,
         coin: Option<&str>,
         budget_tokens: usize,
+        skip_recent_memos: usize,
     ) -> rusqlite::Result<String> {
         let mut out = String::new();
         let now = now();
@@ -794,7 +795,8 @@ impl Memory {
             "CALIBRATION: {count} samples, mean brier {brier:.3}\n\n"
         ));
 
-        let memos = self.recent_memos(4)?;
+        let memos = self.recent_memos(4 + skip_recent_memos)?;
+        let memos: Vec<_> = memos.into_iter().skip(skip_recent_memos).collect();
         if !memos.is_empty() {
             out.push_str("RECENT WORKER MEMOS:\n");
             for memo in memos {
@@ -930,7 +932,7 @@ mod tests {
             )
             .unwrap();
 
-        let pack = memory.context_pack(None, 4000).unwrap();
+        let pack = memory.context_pack(None, 4000, 0).unwrap();
 
         assert!(pack.contains("CONTEXT AS OF"), "pack: {pack}");
         assert!(pack.contains("(1h0m ago)"), "pack: {pack}");
