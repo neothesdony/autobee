@@ -69,6 +69,9 @@ pub struct LoopConfig {
     pub protection_max_mark_age_secs: u64,
     /// The playbook says never widen. This is the owner's explicit bypass.
     pub allow_protection_widen: bool,
+    /// How many coins one decision may add to the post-decision evidence
+    /// sweep. Each coin costs three worker calls; `0` disables the sweep.
+    pub decision_max_coins: usize,
     pub evolve_trades: usize,
     pub shadow_trades: usize,
     pub supersede_brier: f64,
@@ -106,6 +109,7 @@ impl Default for LoopConfig {
             stop_proximity_atr: 0.3,
             protection_max_mark_age_secs: 120,
             allow_protection_widen: false,
+            decision_max_coins: 2,
             evolve_trades: 50,
             shadow_trades: 25,
             supersede_brier: 0.35,
@@ -965,7 +969,7 @@ impl QueenLoop {
         if let Some(workers) = &self.workers {
             let covered: std::collections::HashSet<&str> =
                 memos.iter().map(|m| m.coin.as_str()).collect();
-            let specs = decision_specs(&decision, &covered);
+            let specs = decision_specs(&decision, &covered, self.cfg.decision_max_coins);
             if !specs.is_empty() {
                 let extra = channels::collect(
                     workers.as_ref(),
@@ -2617,15 +2621,21 @@ fn engine_hold(decision: &QueenDecision) -> Option<&'static str> {
 fn decision_specs(
     decision: &QueenDecision,
     covered: &std::collections::HashSet<&str>,
+    max_coins: usize,
 ) -> Vec<WorkerSpec> {
     let mut specs = Vec::new();
+    let mut coins: Vec<&str> = Vec::new();
     for intent in &decision.actions {
         let Some(coin) = intent.coin.as_deref() else {
             continue;
         };
-        if coin.is_empty() || covered.contains(coin) {
+        if coin.is_empty() || covered.contains(coin) || coins.contains(&coin) {
             continue;
         }
+        if coins.len() >= max_coins {
+            break;
+        }
+        coins.push(coin);
         for channel in channels::coin_channels() {
             specs.push(channels::spec_for(channel, coin));
         }
@@ -3077,6 +3087,57 @@ mod tests {
     /// The coin it actually names must be sensed, or its trade can never be
     /// sized on evidence.
     #[test]
+    fn decision_specs_stops_after_the_configured_coin_cap() {
+        let decision = QueenDecision {
+            actions: (0..5)
+                .map(|i| QueenIntent {
+                    action: Action::Open,
+                    coin: Some(format!("C{i}USDT")),
+                    side: Some(Side::Long),
+                    size_usd: Some(Decimal::from(100)),
+                    leverage: Some(1.0),
+                    stop_px: None,
+                    take_profit_px: None,
+                    edge_class: EdgeClass::Trend,
+                    thesis: "t".into(),
+                    invalidation: String::new(),
+                    confidence: 0.6,
+                    evidence: Vec::new(),
+                })
+                .collect(),
+            rationale: "five names".into(),
+        };
+
+        let specs = decision_specs(&decision, &std::collections::HashSet::new(), 2);
+
+        assert_eq!(specs.len(), 6, "two coins x three channels");
+        assert!(specs.iter().all(|s| s.coin == "C0USDT" || s.coin == "C1USDT"));
+    }
+
+    #[test]
+    fn decision_specs_can_be_disabled() {
+        let decision = QueenDecision {
+            actions: vec![QueenIntent {
+                action: Action::Open,
+                coin: Some("DOGEUSDT".into()),
+                side: Some(Side::Long),
+                size_usd: Some(Decimal::from(100)),
+                leverage: Some(1.0),
+                stop_px: None,
+                take_profit_px: None,
+                edge_class: EdgeClass::Trend,
+                thesis: "t".into(),
+                invalidation: String::new(),
+                confidence: 0.6,
+                evidence: Vec::new(),
+            }],
+            rationale: "open".into(),
+        };
+
+        assert!(decision_specs(&decision, &std::collections::HashSet::new(), 0).is_empty());
+    }
+
+    #[test]
     fn decision_specs_sense_the_coin_the_queen_names() {
         let decision = QueenDecision {
             actions: vec![crate::agent::types::QueenIntent {
@@ -3097,7 +3158,7 @@ mod tests {
         };
 
         let covered = std::collections::HashSet::new();
-        let specs = decision_specs(&decision, &covered);
+        let specs = decision_specs(&decision, &covered, 4);
 
         assert!(
             specs.iter().any(|s| s.coin == "DOGEUSDT"),
@@ -3127,7 +3188,7 @@ mod tests {
         };
 
         let covered = std::collections::HashSet::from(["BTCUSDT"]);
-        let specs = decision_specs(&decision, &covered);
+        let specs = decision_specs(&decision, &covered, 4);
 
         assert!(
             specs.is_empty(),

@@ -135,6 +135,8 @@ pub struct Config {
     pub agent_perception_gate: f64,
     pub agent_workers_max: usize,
     pub agent_workers_per_decision: usize,
+    /// Coins a single decision may add to the post-decision evidence sweep.
+    pub agent_decision_max_coins: usize,
     pub agent_worker_tokens: u32,
     pub agent_worker_deadline_ms: u64,
     pub agent_evolve_trades: usize,
@@ -290,6 +292,7 @@ impl Config {
             agent_perception_gate: parse_or("AGENT_PERCEPTION_GATE", 0.5)?,
             agent_workers_max: parse_or("AGENT_WORKERS_MAX", 4)?,
             agent_workers_per_decision: parse_or("AGENT_WORKERS_PER_DECISION", 4)?,
+            agent_decision_max_coins: parse_or("AGENT_DECISION_MAX_COINS", 2)?,
             agent_worker_tokens: parse_or("AGENT_WORKER_TOKENS", 6000)?,
             agent_worker_deadline_ms: parse_or("AGENT_WORKER_DEADLINE_MS", WORKER_DEADLINE_MS)?,
             agent_evolve_trades: parse_or("AGENT_EVOLVE_TRADES", 50)?,

@@ -67,6 +67,7 @@ impl WorkerMemo {
     /// shown here so the model can see the vote without reading prose.
     #[must_use]
     pub fn prompt_line(&self) -> String {
+        let findings = prompt_findings(&self.findings);
         let status = if self.missing { " [missing]" } else { "" };
         let meta = if self.name == "self-review" {
             " [META: not a trade channel]"
@@ -84,9 +85,22 @@ impl WorkerMemo {
         };
         format!(
             "- {}{}{} (confidence {:.3}){}: {}\n",
-            self.name, status, meta, self.confidence, numbers, self.findings
+            self.name, status, meta, self.confidence, numbers, findings
         )
     }
+}
+
+/// A worker's prose is evidence, not a transcript. One wall of text must not
+/// push the other channels out of the prompt budget.
+pub const MAX_FINDINGS_PROMPT_CHARS: usize = 1_200;
+
+fn prompt_findings(findings: &str) -> String {
+    if findings.chars().count() <= MAX_FINDINGS_PROMPT_CHARS {
+        return findings.to_string();
+    }
+    let mut truncated: String = findings.chars().take(MAX_FINDINGS_PROMPT_CHARS).collect();
+    truncated.push('…');
+    truncated
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

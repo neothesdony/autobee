@@ -406,6 +406,7 @@ pub fn init(
             stop_proximity_atr: cfg.agent_stop_proximity_atr,
             protection_max_mark_age_secs: cfg.agent_protection_max_mark_age_secs,
             allow_protection_widen: cfg.agent_allow_protection_widen,
+            decision_max_coins: cfg.agent_decision_max_coins,
             evolve_trades: cfg.agent_evolve_trades,
             shadow_trades: cfg.agent_shadow_trades,
             supersede_brier: cfg.agent_supersede_brier,
