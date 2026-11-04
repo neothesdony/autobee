@@ -63,14 +63,23 @@ pub fn parse_exchange_info(value: &Value) -> Result<Vec<Instrument>, String> {
             .and_then(|f| f["notional"].as_str())
             .and_then(|s| s.parse().ok())
             .unwrap_or_else(|| Decimal::from(5));
-        let lot_size = find("LOT_SIZE")
+        // No step size is not the same as the default step size: a substituted
+        // lot or tick is exactly the guess that makes the venue reject an order
+        // after the decision said yes. A symbol without them is not tradeable
+        // here, so it stays out of the instrument map and every order on it
+        // fails closed.
+        let Some(lot_size) = find("LOT_SIZE")
             .and_then(|f| f["stepSize"].as_str())
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| Decimal::new(1, 3));
-        let tick_size = find("PRICE_FILTER")
+        else {
+            continue;
+        };
+        let Some(tick_size) = find("PRICE_FILTER")
             .and_then(|f| f["tickSize"].as_str())
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| Decimal::new(1, 2));
+        else {
+            continue;
+        };
         out.push(Instrument {
             symbol: name.to_string(),
             min_notional,

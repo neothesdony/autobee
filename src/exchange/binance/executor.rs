@@ -3,7 +3,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::exchange::binance::parse::{
@@ -53,6 +53,10 @@ pub struct BinanceExecutor {
     /// Per-symbol lot size read at boot. The fallback when `exchangeInfo` is
     /// unreachable, so a close is never rounded by a guess.
     lot_sizes: HashMap<String, Decimal>,
+    /// Monotonic counter for protective client ids. The millisecond clock can
+    /// repeat within one decision (open, trim and hold all resync the same
+    /// symbol), and a repeated id is rejected by the venue as a duplicate.
+    leg_seq: AtomicU64,
 }
 
 impl BinanceExecutor {
@@ -91,6 +95,7 @@ impl BinanceExecutor {
             limiter,
             filters_cache: tokio::sync::Mutex::new(HashMap::new()),
             lot_sizes,
+            leg_seq: AtomicU64::new(0),
         }
     }
 
@@ -428,6 +433,12 @@ impl BinanceExecutor {
             {
                 Ok(()) => return Ok(()),
                 Err(err) => {
+                    // -4116: this client id already names a resting order. The
+                    // leg the engine thought it had lost is there; closing the
+                    // position instead would flatten a protected position.
+                    if duplicate_client_id(&err) {
+                        return Ok(());
+                    }
                     if !retryable(&err) || attempt == 2 {
                         return Err(err);
                     }
@@ -465,6 +476,17 @@ fn retryable(err: &ExchangeError) -> bool {
     match err {
         ExchangeError::Timeout(_) | ExchangeError::Transport(_) => true,
         ExchangeError::Other(message) => message.contains(" 429 ") || message.contains(" 418 "),
+    }
+}
+
+/// True when the venue refused the order because its client id is already in
+/// use. That is the venue telling us the order exists, not a failure.
+fn duplicate_client_id(err: &ExchangeError) -> bool {
+    match err {
+        ExchangeError::Other(message) => {
+            message.contains("-4116") || message.to_lowercase().contains("duplicate")
+        }
+        ExchangeError::Timeout(_) | ExchangeError::Transport(_) => false,
     }
 }
 
@@ -584,29 +606,52 @@ impl Executor for BinanceExecutor {
         // Cancel first, always: an add or a re-open that placed a second
         // close-all order would otherwise be closed by the stale one. Algo
         // orders are their own book; `allOpenOrders` would not touch them.
-        if let Err(err) = self
-            .signed(SignedMethod::Delete, "/fapi/v1/algoOpenOrders", &query)
-            .await
-        {
-            // -2011 is "unknown order": there was nothing to cancel.
-            if !err.to_string().contains("-2011") {
-                return Err(err);
+        //
+        // A transient failure here is retried like any other leg: leaving the
+        // old orders in place while adding new ones is how a stale trigger
+        // survives to fire against a future position. If the cancel still
+        // fails, nothing new is placed and the old protection stands.
+        let mut cancel_err = None;
+        for attempt in 0..3 {
+            match self
+                .signed(SignedMethod::Delete, "/fapi/v1/algoOpenOrders", &query)
+                .await
+            {
+                Ok(_) => {
+                    cancel_err = None;
+                    break;
+                }
+                // -2011 is "unknown order": there was nothing to cancel.
+                Err(err) if err.to_string().contains("-2011") => {
+                    cancel_err = None;
+                    break;
+                }
+                Err(err) if retryable(&err) && attempt < 2 => {
+                    backoff(attempt).await;
+                    cancel_err = Some(err);
+                }
+                Err(err) => {
+                    cancel_err = Some(err);
+                    break;
+                }
             }
+        }
+        if let Some(err) = cancel_err {
+            return Err(err);
         }
         if qty <= Decimal::ZERO {
             return Ok(());
         }
         let now = local_ms();
-        let base = &symbol[..symbol.len().min(16)];
         if let Some(stop) = stop_px {
+            let client_id = protective_client_id(
+                symbol,
+                now,
+                self.leg_seq.fetch_add(1, Ordering::Relaxed),
+                'S',
+            );
             if let Err(err) = self
-                .place_leg(
-                    symbol,
-                    side,
-                    "STOP_MARKET",
-                    stop,
-                    &format!("abp{base}{now}S"),
-                )
+                .place_leg(symbol, side, "STOP_MARKET", stop, &client_id)
                 .await
             {
                 // A position with no venue-side stop is protected only by this
@@ -618,7 +663,12 @@ impl Executor for BinanceExecutor {
                         notional: qty * stop,
                         qty,
                         leverage: 1.0,
-                        client_order_id: Some(format!("abp{base}{now}X")),
+                        client_order_id: Some(protective_client_id(
+                            symbol,
+                            now,
+                            self.leg_seq.fetch_add(1, Ordering::Relaxed),
+                            'X',
+                        )),
                         stop_px: None,
                         take_profit_px: None,
                         reduce_only: true,
@@ -637,14 +687,14 @@ impl Executor for BinanceExecutor {
             }
         }
         if let Some(take_profit) = take_profit_px {
+            let client_id = protective_client_id(
+                symbol,
+                now,
+                self.leg_seq.fetch_add(1, Ordering::Relaxed),
+                'T',
+            );
             if let Err(err) = self
-                .place_leg(
-                    symbol,
-                    side,
-                    "TAKE_PROFIT_MARKET",
-                    take_profit,
-                    &format!("abp{base}{now}T"),
-                )
+                .place_leg(symbol, side, "TAKE_PROFIT_MARKET", take_profit, &client_id)
                 .await
             {
                 // Losing the take profit leaves a stop in place: journalled,
@@ -672,8 +722,21 @@ pub fn round_step(value: Decimal, step: Decimal) -> Decimal {
     (value / step).floor() * step
 }
 
-/// The urlencoded body of a protective conditional order.
+/// The venue-side id of one protective leg.
 ///
+/// Unique across restarts (the millisecond clock) and inside one decision (the
+/// sequence), and short enough for the venue's 36-character limit even for a
+/// 20-character symbol.
+pub fn protective_client_id(symbol: &str, now_ms: i64, seq: u64, leg: char) -> String {
+    format!(
+        "abp{}{}{:03}{leg}",
+        &symbol[..symbol.len().min(12)],
+        now_ms,
+        seq % 1000
+    )
+}
+
+/// The urlencoded body of a protective conditional order.///
 /// `closePosition=true` closes whatever position exists when the trigger
 /// fires, so the order carries no `quantity` and no `reduceOnly` (the venue
 /// forbids both). `workingType=MARK_PRICE` matches the price the local guard
