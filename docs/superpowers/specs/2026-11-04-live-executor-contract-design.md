@@ -1,6 +1,6 @@
 # Live Executor Contract — Design
 
-**Status:** awaiting approval (scope B confirmed 2026-11-04)
+**Status:** approved; implementation complete 2026-11-04 (commits 9584dfd..), demo probe pending
 **Date:** 2026-11-04
 **Supersedes:** nothing. The paper/live parity design
 (`2026-11-04-paper-live-parity-design.md`) is untouched and remains a separate
@@ -199,11 +199,21 @@ no boot fallback and is read from `exchangeInfo` as today.
 
 ## Verification before the first real order
 
-The demo base (`https://demo-fapi.binance.com` with demo keys) must show, in
-this order: a `MARKET` order by `quantity`; a `STOP_MARKET` algo order visible
-in `openAlgoOrders`; a second sync that leaves exactly one stop; a cancel that
-removes it. If `algoOrder` rejects `closePosition=true` or the read shape
-differs, D5/D6 are wrong and the plan stops there rather than shipping a guess.
+The probe runs with `MODE=live`, `DRY_RUN=false`, demo keys, and
+`BINANCE_DEMO_API_BASE=https://demo-fapi.binance.com`. It runs in this order,
+and a failure at any step stops the live rollout rather than being worked
+around:
+
+1. a `MARKET` order by `quantity` is accepted and its `executedQty` matches;
+2. a `STOP_MARKET` algo order is accepted and appears in
+   `GET /fapi/v1/openAlgoOrders` with the same `clientAlgoId`;
+3. a second `sync_protection` for the same symbol leaves exactly one stop and
+   one take profit resting;
+4. `DELETE /fapi/v1/algoOpenOrders?symbol=` removes them, and
+   `openAlgoOrders` is empty afterwards.
+
+A demo account cannot manufacture a `5xx` or a dropped connection, so id
+recovery is proved by `tests/live_executor.rs`, not by the probe.
 
 ## Left to the builder
 
