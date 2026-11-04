@@ -366,6 +366,58 @@ impl BinanceExecutor {
             .await
             .map(|_| ())
     }
+
+    /// True when the symbol already carries an algo order with this id.
+    ///
+    /// A failed placement is not proof that no order exists: a `5xx` or a lost
+    /// response can hide a resting leg. Retrying blind would place a second
+    /// stop; asking first makes the retry a no-op when the first attempt landed.
+    async fn protective_resting(&self, symbol: &str, client_id: &str) -> bool {
+        let query = format!("symbol={symbol}");
+        match self
+            .signed(SignedMethod::Get, "/fapi/v1/openAlgoOrders", &query)
+            .await
+        {
+            Ok(value) => value.as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["clientAlgoId"].as_str() == Some(client_id))
+            }),
+            Err(_) => false,
+        }
+    }
+
+    /// Place one protective leg, retrying only failures that can succeed on a
+    /// second try. The client id stays the same across attempts so a landed
+    /// order is found by `protective_resting` instead of being duplicated.
+    async fn place_leg(
+        &self,
+        symbol: &str,
+        side: Side,
+        kind: &str,
+        trigger: Decimal,
+        client_id: &str,
+    ) -> Result<(), ExchangeError> {
+        for attempt in 0..3 {
+            match self
+                .place_protective(symbol, side, kind, trigger, client_id)
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    if !retryable(&err) || attempt == 2 {
+                        return Err(err);
+                    }
+                    if self.protective_resting(symbol, client_id).await {
+                        return Ok(());
+                    }
+                    backoff(attempt).await;
+                }
+            }
+        }
+        Err(ExchangeError::Other(format!(
+            "{kind} for {symbol} was not accepted"
+        )))
+    }
 }
 
 enum SignedMethod {
@@ -381,6 +433,15 @@ async fn backoff(attempt: u32) {
         _ => 400,
     };
     tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
+/// True for a failure that can succeed on a second attempt. A `4xx` body is
+/// the venue refusing the parameters; retrying it just repeats the refusal.
+fn retryable(err: &ExchangeError) -> bool {
+    match err {
+        ExchangeError::Timeout(_) | ExchangeError::Transport(_) => true,
+        ExchangeError::Other(message) => message.contains(" 429 ") || message.contains(" 418 "),
+    }
 }
 
 #[async_trait]
@@ -517,24 +578,58 @@ impl Executor for BinanceExecutor {
         let now = local_ms();
         let base = &symbol[..symbol.len().min(16)];
         if let Some(stop) = stop_px {
-            self.place_protective(
-                symbol,
-                side,
-                "STOP_MARKET",
-                stop,
-                &format!("abp{base}{now}S"),
-            )
-            .await?;
+            if let Err(err) = self
+                .place_leg(
+                    symbol,
+                    side,
+                    "STOP_MARKET",
+                    stop,
+                    &format!("abp{base}{now}S"),
+                )
+                .await
+            {
+                // A position with no venue-side stop is protected only by this
+                // process. Leaving it open is the worse of the two failures.
+                if qty > Decimal::ZERO {
+                    let close = OrderReq {
+                        symbol: symbol.into(),
+                        side: side.exit_side(),
+                        notional: qty * stop,
+                        qty,
+                        leverage: 1.0,
+                        client_order_id: Some(format!("abp{base}{now}X")),
+                        stop_px: None,
+                        take_profit_px: None,
+                        reduce_only: true,
+                    };
+                    let outcome = self.place(close).await;
+                    return Err(ExchangeError::Other(match outcome {
+                        Ok(_) => {
+                            format!("stop not placed for {symbol}; position closed reduce-only")
+                        }
+                        Err(close_err) => format!(
+                            "stop not placed for {symbol}; reduce-only close also failed: {close_err}"
+                        ),
+                    }));
+                }
+                return Err(err);
+            }
         }
         if let Some(take_profit) = take_profit_px {
-            self.place_protective(
-                symbol,
-                side,
-                "TAKE_PROFIT_MARKET",
-                take_profit,
-                &format!("abp{base}{now}T"),
-            )
-            .await?;
+            if let Err(err) = self
+                .place_leg(
+                    symbol,
+                    side,
+                    "TAKE_PROFIT_MARKET",
+                    take_profit,
+                    &format!("abp{base}{now}T"),
+                )
+                .await
+            {
+                // Losing the take profit leaves a stop in place: journalled,
+                // not escalated into closing the position.
+                tracing::warn!("take profit not placed for {symbol}: {err}");
+            }
         }
         Ok(())
     }
