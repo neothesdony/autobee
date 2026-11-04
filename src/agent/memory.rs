@@ -916,6 +916,69 @@ impl Memory {
     }
 }
 
+/// One cycle's cost and duration. Tokens and USD are the Queen's own turn
+/// plus every worker the cycle spawned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CycleRow {
+    pub ts: i64,
+    pub tokens: u64,
+    pub cost: Decimal,
+    pub duration_ms: u64,
+    pub actions: usize,
+    pub outcome: String,
+}
+
+impl Memory {
+    /// Record what one decision cycle cost. A failed write is the caller's to
+    /// log; the cycle itself must never fail because telemetry did.
+    pub fn record_cycle(
+        &self,
+        tokens: u64,
+        cost: Decimal,
+        duration_ms: u64,
+        actions: usize,
+        outcome: &str,
+    ) -> rusqlite::Result<i64> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO queen_cycles (ts, tokens, cost, duration_ms, actions, outcome)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                now(),
+                i64::try_from(tokens).unwrap_or(i64::MAX),
+                cost.to_string(),
+                i64::try_from(duration_ms).unwrap_or(i64::MAX),
+                i64::try_from(actions).unwrap_or(i64::MAX),
+                outcome,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn recent_cycles(&self, n: usize) -> rusqlite::Result<Vec<CycleRow>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT ts, tokens, cost, duration_ms, actions, outcome
+             FROM queen_cycles ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
+            let tokens: i64 = row.get(1)?;
+            let cost: String = row.get(2)?;
+            let duration_ms: i64 = row.get(3)?;
+            let actions: i64 = row.get(4)?;
+            Ok(CycleRow {
+                ts: row.get(0)?,
+                tokens: u64::try_from(tokens).unwrap_or(0),
+                cost: cost.parse().unwrap_or(Decimal::ZERO),
+                duration_ms: u64::try_from(duration_ms).unwrap_or(0),
+                actions: usize::try_from(actions).unwrap_or(0),
+                outcome: row.get(5)?,
+            })
+        })?;
+        rows.collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

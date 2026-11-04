@@ -98,6 +98,16 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
             ts        INTEGER NOT NULL,
             rationale TEXT NOT NULL,
             actions   TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS queen_cycles (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts          INTEGER NOT NULL,
+            tokens      INTEGER NOT NULL DEFAULT 0,
+            cost        TEXT NOT NULL DEFAULT '0',
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            actions     INTEGER NOT NULL DEFAULT 0,
+            outcome     TEXT NOT NULL DEFAULT ''
         );",
     )?;
 

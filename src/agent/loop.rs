@@ -2446,7 +2446,33 @@ impl QueenLoop {
                         }
                         let marks = self.marks.read().await.clone();
                         let margin = self.ledger.read().await.free_margin(&marks);
-                        self.cycle_with(venue.as_ref(), margin, review_due).await;
+                        // One row per cycle: what it cost and how long it
+                        // took. Reconstructed from the spend counter's delta,
+                        // so it covers the Queen's turn and every worker.
+                        let tokens_before = self.spend.as_ref().map_or(0, |s| s.tokens());
+                        let spent_before =
+                            self.spend.as_ref().map_or(Decimal::ZERO, |s| s.spent());
+                        let started = Instant::now();
+                        let decision =
+                            self.cycle_with(venue.as_ref(), margin, review_due).await;
+                        let (tokens, cost) =
+                            cycle_cost(self.spend.as_deref(), tokens_before, spent_before);
+                        let outcome = if decision
+                            .actions
+                            .iter()
+                            .all(|action| action.action == Action::Hold)
+                        {
+                            "hold"
+                        } else {
+                            "act"
+                        };
+                        let _ = self.memory.record_cycle(
+                            tokens,
+                            cost,
+                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                            decision.actions.len(),
+                            outcome,
+                        );
                     } else {
                         // Keep the board live between wakes: marks, funding,
                         // ages, and the wake meter all read this snapshot.
@@ -2556,6 +2582,22 @@ impl VenueView for LedgerVenue<'_> {
 /// The rotating coin keeps the Queen looking across its watchlist even when
 /// it holds nothing.
 ///
+/// The spend delta a cycle produced. A cap rollover between the two reads
+/// makes the second reading smaller; clamp to zero rather than record a
+/// negative cost.
+fn cycle_cost(
+    spend: Option<&SpendTracker>,
+    tokens_before: u64,
+    spent_before: Decimal,
+) -> (u64, Decimal) {
+    spend.map_or((0, Decimal::ZERO), |s| {
+        (
+            s.tokens().saturating_sub(tokens_before),
+            (s.spent() - spent_before).max(Decimal::ZERO),
+        )
+    })
+}
+
 /// A coin with no memos is uncovered, not neutral. The stop-breach guard
 /// protects every held position each tick, independent of this rotation.
 fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<WorkerSpec> {
@@ -3086,6 +3128,25 @@ mod tests {
     /// The Queen is told to scan the whole universe and may open any coin.
     /// The coin it actually names must be sensed, or its trade can never be
     /// sized on evidence.
+    #[test]
+    fn cycle_cost_is_the_delta_between_readings() {
+        let spend = SpendTracker::new(Decimal::from(10), Decimal::ONE, Decimal::ONE);
+        let tokens_before = spend.tokens();
+        let spent_before = spend.spent();
+        spend.charge(1_000_000, 0);
+
+        assert_eq!(
+            cycle_cost(Some(&spend), tokens_before, spent_before),
+            (1_000_000, Decimal::ONE)
+        );
+        assert_eq!(cycle_cost(None, 0, Decimal::ZERO), (0, Decimal::ZERO));
+        // A reading that goes backwards is not a negative cycle cost.
+        assert_eq!(
+            cycle_cost(Some(&spend), 2_000_000, Decimal::from(100)),
+            (0, Decimal::ZERO)
+        );
+    }
+
     #[test]
     fn decision_specs_stops_after_the_configured_coin_cap() {
         let decision = QueenDecision {
