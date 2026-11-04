@@ -67,6 +67,8 @@ pub struct HttpChat {
     trace: Option<Arc<Archive>>,
     reasoning_effort: ReasoningEffort,
     temperature: Option<f64>,
+    /// How many extra attempts a transient failure gets. One by default.
+    retries: u32,
 }
 
 impl HttpChat {
@@ -79,7 +81,16 @@ impl HttpChat {
             trace: None,
             reasoning_effort: ReasoningEffort::default(),
             temperature: None,
+            retries: 1,
         }
+    }
+
+    /// Set how many extra attempts a transient failure gets. `0` disables
+    /// retries; tests use it to pin a single attempt.
+    #[must_use]
+    pub fn with_retries(mut self, retries: u32) -> Self {
+        self.retries = retries;
+        self
     }
 
     #[must_use]
@@ -134,27 +145,39 @@ impl ChatTransport for HttpChat {
             body["temperature"] = serde_json::json!(temperature);
         }
 
-        let mut request = self
-            .client
-            .post(format!(
-                "{}/chat/completions",
-                self.base.trim_end_matches('/')
-            ))
-            .timeout(self.timeout)
-            .json(&body);
-        if let Some(key) = &self.api_key {
-            request = request.bearer_auth(key);
-        }
-
-        let resp = request.send().await.map_err(|e| {
-            if e.is_timeout() {
-                format!("request timeout after {}ms", self.timeout.as_millis())
-            } else if e.is_connect() {
-                format!("connect error: {e}")
-            } else {
-                e.to_string()
+        // Retry only what is safe to retry: a transient status or a refused
+        // connection. A read timeout may already have been billed by the
+        // provider, so it returns to the cycle as a hold instead of paying
+        // twice for the same failure.
+        let mut attempt = 0u32;
+        let resp = loop {
+            let mut request = self
+                .client
+                .post(format!(
+                    "{}/chat/completions",
+                    self.base.trim_end_matches('/')
+                ))
+                .timeout(self.timeout)
+                .json(&body);
+            if let Some(key) = &self.api_key {
+                request = request.bearer_auth(key);
             }
-        })?;
+            match request.send().await {
+                Ok(resp) => {
+                    if retryable_status(resp.status()) && attempt < self.retries {
+                        attempt += 1;
+                        tokio::time::sleep(RETRY_BACKOFF).await;
+                        continue;
+                    }
+                    break resp;
+                }
+                Err(err) if retryable_error(&err) && attempt < self.retries => {
+                    attempt += 1;
+                    tokio::time::sleep(RETRY_BACKOFF).await;
+                }
+                Err(err) => return Err(describe_error(&err, self.timeout)),
+            }
+        };
         let status = resp.status();
         if !status.is_success() {
             let detail = resp.text().await.unwrap_or_default();
@@ -234,6 +257,33 @@ impl ChatTransport for HttpChat {
             tool_calls,
             usage,
         })
+    }
+}
+
+const RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Statuses a second attempt can plausibly fix: rate limiting and provider
+/// faults. A 4xx is the request's fault and is returned on the first try.
+fn retryable_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504)
+}
+
+/// A refused connection is safe to retry: the request never reached the
+/// provider, so no turn was billed. A read timeout is not: the provider may
+/// have generated (and charged for) the turn already.
+fn retryable_error(err: &reqwest::Error) -> bool {
+    err.is_connect()
+}
+
+/// The same strings the single-attempt client produced, so the loop's
+/// engine-hold classification (`TRANSPORT_PREFIX`) is unchanged.
+fn describe_error(err: &reqwest::Error, timeout: std::time::Duration) -> String {
+    if err.is_timeout() {
+        format!("request timeout after {}ms", timeout.as_millis())
+    } else if err.is_connect() {
+        format!("connect error: {err}")
+    } else {
+        err.to_string()
     }
 }
 
