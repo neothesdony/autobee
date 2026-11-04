@@ -655,6 +655,29 @@ fn now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// RFC3339 to the second. A model reading a bare time with no date cannot
+/// tell a fresh price from yesterday's, which is exactly how a stale level
+/// gets copied into a new decision.
+fn stamp(ts: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)
+        .map_or_else(|| ts.to_string(), |at| at.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
+/// How long ago a journal line was written, in the coarsest unit that still
+/// distinguishes it from "now".
+fn age_label(now: i64, ts: i64) -> String {
+    let secs = u64::try_from(now.saturating_sub(ts)).unwrap_or(0);
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3_600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h{}m", secs / 3_600, (secs % 3_600) / 60)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+
 fn row_to_journal(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalEntry> {
     Ok(JournalEntry {
         id: row.get(0)?,
@@ -743,6 +766,8 @@ impl Memory {
         budget_tokens: usize,
     ) -> rusqlite::Result<String> {
         let mut out = String::new();
+        let now = now();
+        out.push_str(&format!("CONTEXT AS OF {}\n\n", stamp(now)));
 
         let playbook = self.current_playbook()?;
         if !playbook.body.is_empty() {
@@ -799,8 +824,10 @@ impl Memory {
         let mut kept = 0usize;
         for e in &entries {
             let line = format!(
-                "- [{}] {}: {}\n",
+                "- [{}] {} ({} ago) {}: {}\n",
                 e.kind,
+                stamp(e.ts),
+                age_label(now, e.ts),
                 e.coin.as_deref().unwrap_or("macro"),
                 e.text
             );
@@ -884,5 +911,29 @@ impl Memory {
             })
         })?;
         rows.collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_journal_line_carries_a_timestamp_and_an_age() {
+        let memory = Memory::in_memory().unwrap();
+        memory
+            .guard()
+            .execute(
+                "INSERT INTO queen_journal (ts, kind, coin, text, tags, decision_id)
+                 VALUES (?1, 'thought', 'HYPEUSDT', 'price 87.487', '', NULL)",
+                rusqlite::params![now() - 3600],
+            )
+            .unwrap();
+
+        let pack = memory.context_pack(None, 4000).unwrap();
+
+        assert!(pack.contains("CONTEXT AS OF"), "pack: {pack}");
+        assert!(pack.contains("(1h0m ago)"), "pack: {pack}");
+        assert!(pack.contains("price 87.487"), "pack: {pack}");
     }
 }
