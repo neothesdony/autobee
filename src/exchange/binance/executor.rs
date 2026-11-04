@@ -353,26 +353,16 @@ impl BinanceExecutor {
         symbol: &str,
         side: Side,
         kind: &str,
-        stop: Decimal,
+        trigger: Decimal,
+        client_id: &str,
     ) -> Result<(), ExchangeError> {
         let tick = self
             .filters(symbol)
             .await
             .map_or(Decimal::new(1, 2), |(_, tick)| tick);
-        let stop = round_step(stop, tick);
-        if stop <= Decimal::ZERO {
-            return Err(ExchangeError::Other(format!(
-                "protective price for {symbol} rounds to zero"
-            )));
-        }
-        let exit_side = match side {
-            Side::Long => "SELL",
-            Side::Short => "BUY",
-        };
-        let query = format!(
-            "symbol={symbol}&side={exit_side}&type={kind}&stopPrice={stop}&closePosition=true&workingType=MARK_PRICE"
-        );
-        self.signed(SignedMethod::Post, "/fapi/v1/order", &query)
+        let body = protective_body(symbol, side, kind, trigger, tick, client_id)
+            .map_err(ExchangeError::Other)?;
+        self.signed(SignedMethod::Post, "/fapi/v1/algoOrder", &body)
             .await
             .map(|_| ())
     }
@@ -474,7 +464,7 @@ impl Executor for BinanceExecutor {
             .signed(SignedMethod::Get, "/fapi/v2/positionRisk", "")
             .await?;
         let orders = self
-            .signed(SignedMethod::Get, "/fapi/v1/openOrders", "")
+            .signed(SignedMethod::Get, "/fapi/v1/openAlgoOrders", "")
             .await?;
         assemble_account(&account, &risk, &orders)
             .map(Some)
@@ -510,9 +500,10 @@ impl Executor for BinanceExecutor {
     ) -> Result<(), ExchangeError> {
         let query = format!("symbol={symbol}");
         // Cancel first, always: an add or a re-open that placed a second
-        // close-all order would otherwise be closed by the stale one.
+        // close-all order would otherwise be closed by the stale one. Algo
+        // orders are their own book; `allOpenOrders` would not touch them.
         if let Err(err) = self
-            .signed(SignedMethod::Delete, "/fapi/v1/allOpenOrders", &query)
+            .signed(SignedMethod::Delete, "/fapi/v1/algoOpenOrders", &query)
             .await
         {
             // -2011 is "unknown order": there was nothing to cancel.
@@ -523,13 +514,27 @@ impl Executor for BinanceExecutor {
         if qty <= Decimal::ZERO {
             return Ok(());
         }
+        let now = local_ms();
+        let base = &symbol[..symbol.len().min(16)];
         if let Some(stop) = stop_px {
-            self.place_protective(symbol, side, "STOP_MARKET", stop)
-                .await?;
+            self.place_protective(
+                symbol,
+                side,
+                "STOP_MARKET",
+                stop,
+                &format!("abp{base}{now}S"),
+            )
+            .await?;
         }
         if let Some(take_profit) = take_profit_px {
-            self.place_protective(symbol, side, "TAKE_PROFIT_MARKET", take_profit)
-                .await?;
+            self.place_protective(
+                symbol,
+                side,
+                "TAKE_PROFIT_MARKET",
+                take_profit,
+                &format!("abp{base}{now}T"),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -549,6 +554,34 @@ pub fn round_step(value: Decimal, step: Decimal) -> Decimal {
         return value;
     }
     (value / step).floor() * step
+}
+
+/// The urlencoded body of a protective conditional order.
+///
+/// `closePosition=true` closes whatever position exists when the trigger
+/// fires, so the order carries no `quantity` and no `reduceOnly` (the venue
+/// forbids both). `workingType=MARK_PRICE` matches the price the local guard
+/// judges stops against.
+pub fn protective_body(
+    symbol: &str,
+    side: Side,
+    kind: &str,
+    trigger: Decimal,
+    tick: Decimal,
+    client_id: &str,
+) -> Result<String, String> {
+    let exit_side = match side {
+        Side::Long => "SELL",
+        Side::Short => "BUY",
+    };
+    let trigger = round_step(trigger, tick);
+    if trigger <= Decimal::ZERO {
+        return Err(format!("protective price for {symbol} rounds to zero"));
+    }
+    Ok(format!(
+        "algoType=CONDITIONAL&symbol={symbol}&side={exit_side}&type={kind}&triggerPrice={}&closePosition=true&workingType=MARK_PRICE&clientAlgoId={client_id}",
+        trigger.normalize()
+    ))
 }
 
 /// The urlencoded body of a market order.

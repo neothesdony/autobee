@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use rust_decimal::Decimal;
 use serde_json::Value;
 
-use crate::exchange::types::{Candle, Funding, Instrument, Side, Ticker, VenueAccount, VenuePosition};
+use crate::exchange::types::{
+    Candle, Funding, Instrument, Side, Ticker, VenueAccount, VenuePosition,
+};
 
 fn dec(value: &Value) -> Result<Decimal, String> {
     value
@@ -106,11 +108,7 @@ pub fn parse_ticker(value: &Value) -> Result<Ticker, String> {
     let mark = value["markPrice"]
         .as_str()
         .and_then(|s| s.parse().ok())
-        .or_else(|| {
-            value["indexPrice"]
-                .as_str()
-                .and_then(|s| s.parse().ok())
-        });
+        .or_else(|| value["indexPrice"].as_str().and_then(|s| s.parse().ok()));
     Ok(Ticker {
         last: raw.parse().map_err(|e| format!("ticker: {e}"))?,
         mark,
@@ -242,32 +240,46 @@ pub struct RestingOrder {
     pub stop_px: Decimal,
 }
 
-/// `/fapi/v1/openOrders` → the protective orders that matter.
+/// `/fapi/v1/openAlgoOrders` → the protective orders that matter.
 ///
-/// Everything else (a limit order someone placed by hand, a trailing stop) is
-/// ignored: the engine owns stop and take-profit only.
-pub fn parse_open_orders(value: &Value) -> Result<Vec<RestingOrder>, String> {
-    let rows = value.as_array().ok_or("openOrders: not an array")?;
+/// Conditional orders are algo orders: the trigger is `triggerPrice`, the kind
+/// is `orderType`, and the state is `algoStatus`. Everything else (a limit
+/// order someone placed by hand, a trailing stop) is ignored: the engine owns
+/// stop and take-profit only.
+pub fn parse_algo_orders(value: &Value) -> Result<Vec<RestingOrder>, String> {
+    let rows = value.as_array().ok_or("openAlgoOrders: not an array")?;
     let mut out = Vec::new();
     for row in rows {
         let Some(symbol) = row["symbol"].as_str() else {
             continue;
         };
-        let kind = match row["type"].as_str() {
+        let kind = match row["orderType"].as_str() {
             Some("STOP_MARKET" | "STOP") => RestingKind::Stop,
             Some("TAKE_PROFIT_MARKET" | "TAKE_PROFIT") => RestingKind::TakeProfit,
             _ => continue,
         };
-        let Some(stop_px) = row["stopPrice"].as_str().and_then(|s| s.parse().ok()) else {
+        let status = row["algoStatus"].as_str().unwrap_or_default();
+        if !matches!(status, "NEW" | "PARTIALLY_FILLED") {
+            continue;
+        }
+        let trigger = row["triggerPrice"]
+            .as_str()
+            .and_then(|s| s.parse::<Decimal>().ok())
+            .or_else(|| {
+                row["triggerPrice"]
+                    .as_f64()
+                    .and_then(|f| Decimal::try_from(f).ok())
+            });
+        let Some(trigger) = trigger else {
             continue;
         };
-        if stop_px <= Decimal::ZERO {
+        if trigger <= Decimal::ZERO {
             continue;
         }
         out.push(RestingOrder {
             symbol: symbol.to_string(),
             kind,
-            stop_px,
+            stop_px: trigger,
         });
     }
     Ok(out)
@@ -287,7 +299,7 @@ pub fn assemble_account(
 ) -> Result<VenueAccount, String> {
     let balance = parse_account(account)?;
     let positions = parse_position_risk(risk)?;
-    let resting = parse_open_orders(orders)?;
+    let resting = parse_algo_orders(orders)?;
 
     let mut out = Vec::with_capacity(positions.len());
     for raw in &positions {
@@ -385,7 +397,10 @@ pub fn parse_funding_income(value: &Value) -> Result<Decimal, String> {
     let rows = value.as_array().ok_or("income: not an array")?;
     let mut total = Decimal::ZERO;
     for row in rows {
-        if row["incomeType"].as_str().is_some_and(|k| k != "FUNDING_FEE") {
+        if row["incomeType"]
+            .as_str()
+            .is_some_and(|k| k != "FUNDING_FEE")
+        {
             continue;
         }
         total += dec(&row["income"]).unwrap_or(Decimal::ZERO);
@@ -411,8 +426,8 @@ pub fn parse_dual_side(value: &Value) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        RestingKind, assemble_account, parse_account, parse_dual_side, parse_funding_income,
-        parse_open_orders, parse_order_fill, parse_position_risk, parse_quote_volumes,
+        RestingKind, assemble_account, parse_account, parse_algo_orders, parse_dual_side,
+        parse_funding_income, parse_order_fill, parse_position_risk, parse_quote_volumes,
         parse_user_trades_fee,
     };
     use crate::exchange::types::Side;
@@ -467,14 +482,15 @@ mod tests {
     }
 
     #[test]
-    fn open_orders_keep_only_stops_and_take_profits() {
+    fn algo_orders_keep_only_stops_and_take_profits() {
         let value = json!([
-            {"symbol": "BTCUSDT", "type": "STOP_MARKET", "stopPrice": "60000"},
-            {"symbol": "BTCUSDT", "type": "TAKE_PROFIT_MARKET", "stopPrice": "72000"},
-            {"symbol": "BTCUSDT", "type": "LIMIT", "stopPrice": "0"},
-            {"symbol": "ETHUSDT", "type": "STOP_MARKET", "stopPrice": "0"}
+            {"symbol": "BTCUSDT", "orderType": "STOP_MARKET", "algoStatus": "NEW", "triggerPrice": "60000"},
+            {"symbol": "BTCUSDT", "orderType": "TAKE_PROFIT_MARKET", "algoStatus": "NEW", "triggerPrice": "72000"},
+            {"symbol": "BTCUSDT", "orderType": "LIMIT", "algoStatus": "NEW", "triggerPrice": "0"},
+            {"symbol": "ETHUSDT", "orderType": "STOP_MARKET", "algoStatus": "CANCELLED", "triggerPrice": "2800"},
+            {"symbol": "ETHUSDT", "orderType": "STOP_MARKET", "algoStatus": "NEW", "triggerPrice": "0"}
         ]);
-        let rows = parse_open_orders(&value).unwrap();
+        let rows = parse_algo_orders(&value).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].kind, RestingKind::Stop);
         assert_eq!(rows[1].kind, RestingKind::TakeProfit);
@@ -495,9 +511,9 @@ mod tests {
             {"symbol": "ETHUSDT", "positionAmt": "0", "entryPrice": "0", "leverage": "20"}
         ]);
         let orders = json!([
-            {"symbol": "BTCUSDT", "type": "STOP_MARKET", "stopPrice": "57000"},
-            {"symbol": "BTCUSDT", "type": "TAKE_PROFIT_MARKET", "stopPrice": "66000"},
-            {"symbol": "ETHUSDT", "type": "STOP_MARKET", "stopPrice": "2800"}
+            {"symbol": "BTCUSDT", "orderType": "STOP_MARKET", "algoStatus": "NEW", "triggerPrice": "57000"},
+            {"symbol": "BTCUSDT", "orderType": "TAKE_PROFIT_MARKET", "algoStatus": "NEW", "triggerPrice": "66000"},
+            {"symbol": "ETHUSDT", "orderType": "STOP_MARKET", "algoStatus": "NEW", "triggerPrice": "2800"}
         ]);
 
         let venue = assemble_account(&account, &risk, &orders).unwrap();
@@ -565,10 +581,7 @@ mod tests {
             {"incomeType": "FUNDING_FEE", "income": "0.10"},
             {"incomeType": "COMMISSION", "income": "-0.99"}
         ]);
-        assert_eq!(
-            parse_funding_income(&value).unwrap(),
-            Decimal::new(-32, 2)
-        );
+        assert_eq!(parse_funding_income(&value).unwrap(), Decimal::new(-32, 2));
     }
 
     #[test]
