@@ -549,7 +549,15 @@ impl QueenLoop {
                 .get(&position.symbol)
                 .copied()
                 .unwrap_or(position.entry);
-            let req = crate::agent::guard::close_order(&position, mark);
+            let req = crate::agent::guard::close_order(
+                &position,
+                mark,
+                format!(
+                    "abf{}{}",
+                    &position.symbol[..position.symbol.len().min(16)],
+                    chrono::Utc::now().timestamp_millis()
+                ),
+            );
             match self.exec.place(req).await {
                 Ok(fill) if !fill.qty.is_zero() => {
                     if self.ledger.write().await.apply_fill(&fill).is_ok() {

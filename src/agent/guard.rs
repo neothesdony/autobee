@@ -60,18 +60,31 @@ pub fn exit_side(side: Side) -> Side {
 /// notional-sized close is only correct at one price, and the venue fills at
 /// its own price, which would leave a dust position that re-triggers this
 /// same guard on the next tick.
-pub fn close_order(pos: &Position, mark: Decimal) -> OrderReq {
+pub fn close_order(pos: &Position, mark: Decimal, client_order_id: String) -> OrderReq {
     OrderReq {
         symbol: pos.symbol.clone(),
         side: exit_side(pos.side),
         notional: pos.qty.abs() * mark,
         qty: pos.qty.abs(),
         leverage: pos.leverage,
-        client_order_id: None,
+        client_order_id: Some(client_order_id),
         stop_px: None,
         take_profit_px: None,
         reduce_only: true,
     }
+}
+
+/// The venue-side idempotency key for a guard close.
+///
+/// A stop-breach close has no decision id to borrow, but a timed-out close is
+/// still an order that may have filled. `abg` + at most 16 symbol characters +
+/// 13 milliseconds is under the venue's 36-character limit.
+fn guard_close_id(symbol: &str) -> String {
+    format!(
+        "abg{}{}",
+        &symbol[..symbol.len().min(16)],
+        chrono::Utc::now().timestamp_millis()
+    )
 }
 
 pub struct Guard {
@@ -109,7 +122,11 @@ impl Guard {
             if !exited {
                 continue;
             }
-            if let Ok(fill) = self.exec.place(close_order(pos, mark)).await {
+            if let Ok(fill) = self
+                .exec
+                .place(close_order(pos, mark, guard_close_id(&pos.symbol)))
+                .await
+            {
                 fills.push(fill);
             }
         }

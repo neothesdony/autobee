@@ -197,13 +197,7 @@ impl BinanceExecutor {
             .header("X-MBX-APIKEY", &self.api_key)
             .send()
             .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    ExchangeError::Timeout(e.to_string())
-                } else {
-                    ExchangeError::Other(e.to_string())
-                }
-            })?;
+            .map_err(|e| ExchangeError::Transport(e.to_string()))?;
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -212,9 +206,14 @@ impl BinanceExecutor {
             if body.contains("-1021") {
                 self.offset_at.store(0, Ordering::Relaxed);
             }
-            return Err(ExchangeError::Other(format!(
-                "binance {path} {status}: {body}"
-            )));
+            let message = format!("binance {path} {status}: {body}");
+            // A server-side failure is not a refusal. The order the venue was
+            // asked to place may be resting. Only a 4xx is "no".
+            return Err(if status.is_server_error() {
+                ExchangeError::Transport(message)
+            } else {
+                ExchangeError::Other(message)
+            });
         }
         serde_json::from_str(&body)
             .map_err(|e| ExchangeError::Other(format!("{path}: {e}: {body}")))
@@ -417,9 +416,9 @@ impl Executor for BinanceExecutor {
             .await
         {
             Ok(value) => value,
-            Err(ExchangeError::Timeout(msg)) => match &req.client_order_id {
+            Err(err) if err.is_ambiguous() => match &req.client_order_id {
                 Some(cid) => self.recover_order(&req.symbol, cid).await?,
-                None => return Err(ExchangeError::Timeout(msg)),
+                None => return Err(err),
             },
             Err(err) => return Err(err),
         };

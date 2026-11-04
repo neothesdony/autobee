@@ -164,6 +164,20 @@ pub enum ExchangeError {
     /// before the engine is allowed to believe anything about it.
     #[error("exchange timeout: {0}")]
     Timeout(String),
+    /// The venue did not answer, or answered from the server side. Like a
+    /// timeout, this is not a refusal: the order may be resting or filled.
+    #[error("exchange transport: {0}")]
+    Transport(String),
+}
+
+impl ExchangeError {
+    /// True when the venue may have acted even though no successful response
+    /// came back. Only these are resolved by lookup; a `4xx` is the venue
+    /// saying no.
+    #[must_use]
+    pub fn is_ambiguous(&self) -> bool {
+        matches!(self, Self::Timeout(_) | Self::Transport(_))
+    }
 }
 
 #[async_trait]
