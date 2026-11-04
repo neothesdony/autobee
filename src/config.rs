@@ -126,6 +126,10 @@ pub struct Config {
     pub agent_tick_secs: u64,
     pub agent_move_atr: f64,
     pub agent_stop_proximity_atr: f64,
+    /// A protection change is refused when the mark is older than this.
+    pub agent_protection_max_mark_age_secs: u64,
+    /// Owner bypass for the never-widen rule. Every use is journaled.
+    pub agent_allow_protection_widen: bool,
     pub agent_review_min: u64,
     pub agent_context_tokens: usize,
     pub agent_perception_gate: f64,
@@ -276,6 +280,11 @@ impl Config {
             agent_tick_secs: parse_or("AGENT_TICK_SECS", 10)?,
             agent_move_atr: parse_or("AGENT_MOVE_ATR", 1.0)?,
             agent_stop_proximity_atr: parse_or("AGENT_STOP_PROXIMITY_ATR", 0.3)?,
+            agent_protection_max_mark_age_secs: parse_or(
+                "AGENT_PROTECTION_MAX_MARK_AGE_SECS",
+                120,
+            )?,
+            agent_allow_protection_widen: parse_or("AGENT_ALLOW_PROTECTION_WIDEN", false)?,
             agent_review_min: parse_or("AGENT_REVIEW_MIN", 60)?,
             agent_context_tokens: parse_or("AGENT_CONTEXT_TOKENS", 4000)?,
             agent_perception_gate: parse_or("AGENT_PERCEPTION_GATE", 0.5)?,

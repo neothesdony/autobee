@@ -10,6 +10,7 @@ pub mod memory;
 pub mod metrics;
 pub mod perception;
 pub mod position_view;
+pub mod protection;
 pub mod runtime;
 pub mod sizing;
 pub mod spend;

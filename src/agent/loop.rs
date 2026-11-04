@@ -64,6 +64,11 @@ pub struct LoopConfig {
     pub trigger_candle: String,
     pub move_atr: f64,
     pub stop_proximity_atr: f64,
+    /// A protection change is refused when the mark is older than this.
+    /// `0` disables the age check.
+    pub protection_max_mark_age_secs: u64,
+    /// The playbook says never widen. This is the owner's explicit bypass.
+    pub allow_protection_widen: bool,
     pub evolve_trades: usize,
     pub shadow_trades: usize,
     pub supersede_brier: f64,
@@ -99,6 +104,8 @@ impl Default for LoopConfig {
             trigger_candle: "15m".into(),
             move_atr: 1.0,
             stop_proximity_atr: 0.3,
+            protection_max_mark_age_secs: 120,
+            allow_protection_widen: false,
             evolve_trades: 50,
             shadow_trades: 25,
             supersede_brier: 0.35,
@@ -1250,6 +1257,47 @@ impl QueenLoop {
                         if clamped.action == Action::Hold {
                             if clamped.stop_px.is_some() || clamped.take_profit_px.is_some() {
                                 let symbol = clamped.coin.clone().unwrap_or_default();
+                                let position =
+                                    self.ledger.read().await.positions.get(&symbol).cloned();
+                                let Some(position) = position else {
+                                    continue;
+                                };
+                                let mark = marks.get(&symbol).copied();
+                                let updated_at = self.market_updated_at.load(Ordering::Relaxed);
+                                let age = if updated_at > 0 {
+                                    u64::try_from(
+                                        chrono::Utc::now()
+                                            .timestamp()
+                                            .saturating_sub(updated_at),
+                                    )
+                                    .unwrap_or(u64::MAX)
+                                } else {
+                                    u64::MAX
+                                };
+                                match crate::agent::protection::check(
+                                    &position,
+                                    mark,
+                                    age,
+                                    self.cfg.protection_max_mark_age_secs,
+                                    clamped.stop_px,
+                                    clamped.take_profit_px,
+                                    self.cfg.allow_protection_widen,
+                                ) {
+                                    crate::agent::protection::ProtectionDecision::NoChange => {
+                                        continue;
+                                    }
+                                    crate::agent::protection::ProtectionDecision::Reject(
+                                        reject,
+                                    ) => {
+                                        self.record_code_veto(
+                                            &symbol,
+                                            reject.code(),
+                                            decision_id,
+                                        );
+                                        continue;
+                                    }
+                                    crate::agent::protection::ProtectionDecision::Allow => {}
+                                }
                                 let updated = self.ledger.write().await.set_protection(
                                     &symbol,
                                     clamped.stop_px,

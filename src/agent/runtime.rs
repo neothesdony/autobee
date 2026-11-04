@@ -403,6 +403,8 @@ pub fn init(
             trigger_candle: cfg.agent_trigger_candle.clone(),
             move_atr: cfg.agent_move_atr,
             stop_proximity_atr: cfg.agent_stop_proximity_atr,
+            protection_max_mark_age_secs: cfg.agent_protection_max_mark_age_secs,
+            allow_protection_widen: cfg.agent_allow_protection_widen,
             evolve_trades: cfg.agent_evolve_trades,
             shadow_trades: cfg.agent_shadow_trades,
             supersede_brier: cfg.agent_supersede_brier,
