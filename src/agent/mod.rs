@@ -9,6 +9,7 @@ pub mod r#loop;
 pub mod memory;
 pub mod metrics;
 pub mod perception;
+pub mod position_view;
 pub mod runtime;
 pub mod sizing;
 pub mod spend;

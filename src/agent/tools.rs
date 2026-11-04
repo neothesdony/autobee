@@ -461,7 +461,9 @@ async fn call_inner(
             }
             Ok(ToolOutput(json!(instruments)))
         }
-        ToolName::Positions => Ok(ToolOutput(json!(ctx.ledger.positions))),
+        ToolName::Positions => Ok(ToolOutput(json!(
+            crate::agent::position_view::view_all(ctx.ledger, ctx.marks)
+        ))),
         ToolName::Equity => Ok(ToolOutput(json!(ctx.ledger.equity(ctx.marks)))),
         ToolName::History | ToolName::JournalRead => {
             let n = args.get("n").and_then(Value::as_u64).unwrap_or(20) as usize;
