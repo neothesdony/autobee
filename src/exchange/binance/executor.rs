@@ -406,36 +406,11 @@ impl Executor for BinanceExecutor {
             .prepare(&req.symbol, req.notional, req.leverage)
             .await?;
 
-        let side = match req.side {
-            Side::Long => "BUY",
-            Side::Short => "SELL",
-        };
-        // A reduction trades an exact base quantity, so the fill covers the
-        // whole position. A notional order would leave dust whenever the fill
-        // price differs from the price the notional was computed at.
-        let mut query = if req.reduce_only {
-            let (lot, _) = self
-                .filters(&req.symbol)
-                .await
-                .unwrap_or((Decimal::new(1, 3), Decimal::new(1, 2)));
-            let qty = round_step(req.qty, lot);
-            format!(
-                "symbol={}&side={side}&type=MARKET&quantity={}&newOrderRespType=RESULT",
-                req.symbol, qty
-            )
-        } else {
-            format!(
-                "symbol={}&side={side}&type=MARKET&quoteOrderQty={}&newOrderRespType=RESULT",
-                req.symbol, req.notional
-            )
-        };
-        if req.reduce_only {
-            query.push_str("&reduceOnly=true");
-        }
-        if let Some(cid) = &req.client_order_id {
-            use std::fmt::Write as _;
-            let _ = write!(query, "&newClientOrderId={cid}");
-        }
+        let lot = self
+            .filters(&req.symbol)
+            .await
+            .map_or(Decimal::new(1, 3), |(lot, _)| lot);
+        let query = market_body(&req, lot)?;
 
         let value = match self
             .signed(SignedMethod::Post, "/fapi/v1/order", &query)
@@ -566,6 +541,39 @@ pub fn round_step(value: Decimal, step: Decimal) -> Decimal {
         return value;
     }
     (value / step).floor() * step
+}
+
+/// The urlencoded body of a market order.
+///
+/// `quantity` is the unit: a USDⓈ-M `MARKET` order requires it, and the venue
+/// has no `quoteOrderQty` for this market. The quantity is rounded down to the
+/// symbol's step so a position's full precision survives the trip, and
+/// normalised so the venue sees `10`, not `10.000`.
+pub fn market_body(req: &OrderReq, lot: Decimal) -> Result<String, ExchangeError> {
+    let side = match req.side {
+        Side::Long => "BUY",
+        Side::Short => "SELL",
+    };
+    let qty = round_step(req.qty, lot);
+    if qty <= Decimal::ZERO {
+        return Err(ExchangeError::Other(format!(
+            "quantity for {} rounds to zero at the venue step",
+            req.symbol
+        )));
+    }
+    let mut body = format!(
+        "symbol={}&side={side}&type=MARKET&quantity={}&newOrderRespType=RESULT",
+        req.symbol,
+        qty.normalize()
+    );
+    if req.reduce_only {
+        body.push_str("&reduceOnly=true");
+    }
+    if let Some(cid) = &req.client_order_id {
+        body.push_str("&newClientOrderId=");
+        body.push_str(cid);
+    }
+    Ok(body)
 }
 
 fn local_ms() -> i64 {
