@@ -795,6 +795,20 @@ impl Memory {
             "CALIBRATION: {count} samples, mean brier {brier:.3}\n\n"
         ));
 
+        // Which declared edge actually made money. Calibration says how
+        // honest the Queen's confidence is; this says which of her stories
+        // the market paid for. Both belong in front of the journal, so a long
+        // activity feed cannot crowd them out.
+        let trades = self.closed_trades(500).unwrap_or_default();
+        let attribution = crate::agent::attribution::render(
+            &crate::agent::attribution::summarize(&trades),
+            crate::agent::attribution::MAX_RENDERED,
+        );
+        if !attribution.is_empty() {
+            out.push_str(&attribution);
+            out.push_str("\n\n");
+        }
+
         let memos = self.recent_memos(4 + skip_recent_memos)?;
         let memos: Vec<_> = memos.into_iter().skip(skip_recent_memos).collect();
         if !memos.is_empty() {
