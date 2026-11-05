@@ -165,7 +165,21 @@ pub struct Config {
     pub agent_provider_base_url: Option<String>,
     pub agent_provider_api_key: Option<String>,
     pub agent_provider_model: Option<String>,
-    pub agent_provider_timeout_ms: u64,    pub deep_timeout_ms: u64,
+    pub agent_provider_timeout_ms: u64,
+    /// Base URL of an LM Studio server hosting a System One model. The SDK
+    /// appends `/v1/systemone`; do not include it here.
+    pub lmstudio_base_url: String,
+    /// The model the endpoint answers the System One route with. This server
+    /// rejects every model but the one it was started with, so the value is
+    /// part of the deployment, not a hint.
+    pub lmstudio_model: String,
+    /// Per-call timeout. A 0 is clamped to 100 ms by the judge, so every call
+    /// fails closed; set a real value for a 2-4B local model.
+    pub lmstudio_timeout_ms: u64,
+    /// Sent as a bearer token. Blank is the SDK's harmless `local` placeholder,
+    /// which is what a local server that checks nothing expects.
+    pub lmstudio_api_key: Option<String>,
+    pub deep_timeout_ms: u64,
     pub archive_enabled: bool,
     pub archive_retention_days: u64,
     pub agent_trace: bool,
@@ -320,6 +334,10 @@ impl Config {
             agent_provider_api_key: get("AGENT_PROVIDER_API_KEY"),
             agent_provider_model: get("AGENT_PROVIDER_MODEL"),
             agent_provider_timeout_ms: parse_or("AGENT_PROVIDER_TIMEOUT_MS", 2_000)?,
+            lmstudio_base_url: get_or("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234"),
+            lmstudio_model: get_or("LMSTUDIO_MODEL", "laya-beebots-futures"),
+            lmstudio_timeout_ms: parse_or("LMSTUDIO_TIMEOUT_MS", 10_000)?,
+            lmstudio_api_key: get("LMSTUDIO_API_KEY"),
             deep_timeout_ms: parse_or("AGENT_DEEP_TIMEOUT_MS", 45_000)?,
             archive_enabled: parse_or("ARCHIVE_MARKET", true)?,
             archive_retention_days: parse_or("ARCHIVE_RETENTION_DAYS", 365)?,
