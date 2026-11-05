@@ -159,7 +159,7 @@ const SYSTEM: &str = r#"You are the Queen, an autonomous trader on Binance USDâ“
 Return ONLY the final JSON object when you are done; no prose before or after.
 Return a final JSON decision:
 {"actions":[{"action":"open|add|trim|close|hold","coin":"BTCUSDT","side":"long|short",
-"size_usd":"100","leverage":5,"stop_px":"90","take_profit_px":null,
+"size_usd":"2000","leverage":5,"stop_px":"90","take_profit_px":null,
 "edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
 "thesis":"one sentence","invalidation":"one sentence","confidence":0.6,"evidence":[]}],"rationale":"..."}
 Use tools to read data. If you cannot state an edge, return {"actions":[],"rationale":"why not"}.
@@ -174,7 +174,15 @@ close (or trim) for that coin. The guard enforces stop_px only; it does not
 close at take_profit_px.
 The JSON must be valid: close every action object with `}` before closing the
 actions array. No prose and no trailing commas.
-Never invent a declared edge. Size from account equity.
+Never invent a declared edge. Size from account equity: call `equity` before
+opening, and set `size_usd` from it. `size_usd` is the order's NOTIONAL, not the
+margin posted; the margin is size_usd / leverage. The minimum notional for any
+new position is 10% of equity â€” never open smaller. When the code scores the
+quorum it halves `size_usd` at exactly two agreeing channels, so propose 20% of
+equity on a two-channel trade and 10% when all three agree; the executed
+notional then lands at the 10% floor either way. The size in the example above
+presumes a 10000 account; compute yours from your own equity, never below the
+floor.
 Open a new position only when at least two of the three evidence channels
 support the same side. The channels are price structure, positioning and
 news flow. The price structure supports a long when price is rising with
@@ -501,6 +509,23 @@ mod tests {
         assert!(SYSTEM.contains("not a different count"));
         assert!(SYSTEM.contains("opportunity, not confidence"));
         assert!(SYSTEM.contains("Confidence is recorded, never a veto"));
+    }
+
+    #[test]
+    fn the_system_prompt_states_the_equity_size_floor() {
+        assert!(SYSTEM.contains("call `equity` before"));
+        assert!(
+            SYSTEM.contains("minimum notional for any\nnew position is 10% of equity"),
+            "the prompt must state the 10% floor"
+        );
+        assert!(
+            SYSTEM.contains("propose 20% of\nequity on a two-channel trade"),
+            "the prompt must pre-double the size the quorum will halve"
+        );
+        assert!(
+            SYSTEM.contains("\"size_usd\":\"2000\""),
+            "the example anchor must not sit below the 10% floor"
+        );
     }
 
     #[test]
