@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
 use rust_decimal::Decimal;
+use rust_decimal::prelude::Signed;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::memory::{Memory, Playbook};
-use crate::agent::types::{Action, QueenDecision, QueenIntent, Side};
+use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
 use crate::exchange::types::Fill;
 use crate::ledger::Ledger;
 
@@ -39,6 +40,9 @@ pub struct ShadowResult {
     pub pnl: Decimal,
     pub max_drawdown: Decimal,
     pub intended: Vec<QueenIntent>,
+    /// What each declared edge class actually contributed to the book,
+    /// net of fees. A class that never traded has no entry.
+    pub edge_pnl: HashMap<EdgeClass, Decimal>,
 }
 
 /// Store an inactive candidate. Never changes the active version.
@@ -100,6 +104,7 @@ pub fn shadow_run_with_fees(
     let mut peak = starting_cash;
     let mut max_drawdown = Decimal::ZERO;
     let mut applied = Vec::new();
+    let mut edge_pnl: HashMap<EdgeClass, Decimal> = HashMap::new();
 
     for (i, intent) in intents.iter().take(trades).enumerate() {
         let Some(step_marks) = marks.get(i) else {
@@ -156,6 +161,21 @@ pub fn shadow_run_with_fees(
         }
         let notional = qty * mark;
         let fee = notional * fee_bps / Decimal::from(10_000);
+        // Attribute only what this fill *realises*. Equity cannot be used
+        // here: a close turns an already-unrealised gain into cash, so the
+        // equity delta across it is zero even when the trade made money. An
+        // opening fill therefore contributes its fee and nothing else, and a
+        // reducing fill contributes its realised PnL net of the fee.
+        let (old_qty, entry) = ledger
+            .positions
+            .get(&symbol)
+            .map_or((Decimal::ZERO, Decimal::ZERO), |pos| (pos.qty, pos.entry));
+        let realised = if !old_qty.is_zero() && old_qty.signum() != side.signum() {
+            let close_qty = qty.min(old_qty.abs());
+            (mark - entry) * close_qty * old_qty.signum()
+        } else {
+            Decimal::ZERO
+        };
         let _ = ledger.apply_fill(&Fill {
             symbol: symbol.clone(),
             side,
@@ -164,6 +184,7 @@ pub fn shadow_run_with_fees(
             fee,
             leverage: intent.leverage.unwrap_or(1.0),
         });
+        *edge_pnl.entry(intent.edge_class).or_insert(Decimal::ZERO) += realised - fee;
         applied.push(intent.clone());
         let equity = ledger.equity(step_marks);
         peak = peak.max(equity);
@@ -180,6 +201,7 @@ pub fn shadow_run_with_fees(
         pnl: ending - starting_cash,
         max_drawdown,
         intended: applied,
+        edge_pnl,
     }
 }
 
@@ -317,6 +339,18 @@ impl ShadowWindow {
     }
 }
 
+/// Whether the candidate stopped trading an edge class the live book lost on.
+///
+/// Dropping a losing story is an edit to the edge thesis, and the gate treats
+/// it as a claim that still has to win the shifted window before it can
+/// promote. Keeping the class — however profitable the candidate looks — is
+/// not an edit.
+pub fn dropped_losing_edge(live: &ShadowResult, cand: &ShadowResult) -> bool {
+    live.edge_pnl.iter().any(|(edge, pnl)| {
+        *pnl < Decimal::ZERO && !cand.edge_pnl.contains_key(edge)
+    })
+}
+
 /// Compare the two replayed books. A candidate that never trades cannot win.
 pub fn build_promo_metrics(live: &ShadowResult, cand: &ShadowResult) -> PromoMetrics {
     let expectancy = |result: &ShadowResult| {
@@ -334,7 +368,7 @@ pub fn build_promo_metrics(live: &ShadowResult, cand: &ShadowResult) -> PromoMet
         account_equity: cand.starting_equity.max(live.starting_equity),
         calibration_delta: 0.0,
         selectivity_delta: 0.0,
-        edge_thesis_edit: false,
+        edge_thesis_edit: dropped_losing_edge(live, cand),
         shifted_window_win: cand.pnl > live.pnl,
     }
 }
