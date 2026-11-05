@@ -10,6 +10,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::channels;
+use crate::agent::diagnose;
 use crate::agent::evolution;
 use crate::agent::guard::Guard;
 use crate::agent::memory::{Memory, Playbook, Thesis};
@@ -1682,7 +1683,55 @@ impl QueenLoop {
         self.snapshot.write().await.last_thought = Some(decision.rationale.clone());
         self.archive_equity().await;
         self.archive_metrics().await;
+        self.diagnose();
         decision
+    }
+
+    /// Report a fault the engine keeps repeating, once per window.
+    ///
+    /// This is the engine's own defect record: not the Queen's judgement about
+    /// the market, but the code's repeated inability to act. It is written to
+    /// the journal and the archive so an external coding agent can consume it
+    /// and patch the mechanism — a compiled binary cannot safely rewrite
+    /// itself mid-flight, and pretending otherwise would be the dangerous
+    /// version of "self-repairing".
+    fn diagnose(&self) {
+        let now = chrono::Utc::now().timestamp();
+        let window = i64::try_from(self.cfg.review_secs.max(60)).unwrap_or(60);
+        let entries = self
+            .memory
+            .recent_journal_kinds(&["code_veto"], 200)
+            .unwrap_or_default();
+        for fault in diagnose::summarize(&entries, window, now, 3) {
+            let key = format!("diagnosis:last:{}", diagnose::meta_key(&fault.reason));
+            let last = self.memory.meta(&key).ok().flatten();
+            if !diagnose::should_report(last.as_deref(), now, window) {
+                continue;
+            }
+            let line = diagnose::render(std::slice::from_ref(&fault));
+            let _ = self
+                .memory
+                .append_journal("engine_defect", None, &line, "engine", None);
+            let _ = self.memory.set_meta(&key, &now.to_string());
+            self.bus.publish(
+                "engine_defect",
+                serde_json::json!({
+                    "reason": fault.reason,
+                    "count": fault.count,
+                    "action": diagnose::action_for(&fault.reason),
+                }),
+            );
+            if let Some(archive) = &self.archive {
+                archive.write_json(
+                    &format!("diagnostics/defects-{now}.json"),
+                    &serde_json::json!([{
+                        "reason": fault.reason,
+                        "count": fault.count,
+                        "action": diagnose::action_for(&fault.reason),
+                    }]),
+                );
+            }
+        }
     }
 
     async fn propose_playbook(&self, marks: &HashMap<String, Decimal>) -> Option<String> {

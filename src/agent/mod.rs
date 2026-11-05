@@ -4,6 +4,7 @@
 pub mod attribution;
 pub mod brain;
 pub mod channels;
+pub mod diagnose;
 pub mod evolution;
 pub mod guard;
 pub mod r#loop;
