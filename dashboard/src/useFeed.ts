@@ -120,6 +120,8 @@ export interface Snapshot {
   recent_activity: JournalEntry[];
   recent_decisions: JournalEntry[];
   recent_rejects: JournalEntry[];
+  /** Faults the engine keeps repeating, diagnosed from its own vetoes. */
+  engine_defects: JournalEntry[];
   workers_recent: WorkerRow[];
   tool_stats: ToolStat[];
   calibration_rows: CalibrationRow[];
@@ -146,6 +148,7 @@ const KINDS = [
   "worker_memo",
   "playbook_change",
   "code_veto",
+  "engine_defect",
   "review_due"
 ];
 

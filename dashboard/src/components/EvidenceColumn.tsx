@@ -18,7 +18,12 @@ export const evidenceCards: CardDef[] = [
     title: "Workers",
     render: ({ snapshot, events }) => <WorkersCard snapshot={snapshot} events={events} />
   },
-  { id: "evidence.rejects", title: "Code vetoes", render: ({ snapshot }) => <RejectsCard snapshot={snapshot} /> }
+  { id: "evidence.rejects", title: "Code vetoes", render: ({ snapshot }) => <RejectsCard snapshot={snapshot} /> },
+  {
+    id: "evidence.defects",
+    title: "Self-diagnosis",
+    render: ({ snapshot }) => <DefectsCard snapshot={snapshot} />
+  }
 ];
 
 export function EvidenceHead() {
@@ -263,8 +268,7 @@ function WorkersCard({
   );
 }
 
-function RejectsCard({ snapshot }: { snapshot: Snapshot | null }) {
-  const rows = snapshot?.recent_rejects ?? [];
+function RejectsCard({ snapshot }: { snapshot: Snapshot | null }) {  const rows = snapshot?.recent_rejects ?? [];
   return (
     <Card className="rejects-card">
       <CardHead eyebrow="code vetoes" value={rows.length} sub="refused by code" tone="red" />
@@ -278,6 +282,42 @@ function RejectsCard({ snapshot }: { snapshot: Snapshot | null }) {
             <div className="reject-row" key={j.id}>
               <div className="reject-top">
                 <span className="coin">{j.coin ?? "—"}</span>
+                <span className="dim num">{ago(j.ts)}</span>
+              </div>
+              <p>{j.text}</p>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * The engine's own defect record. A code veto is a normal no; the same veto
+ * repeated every cycle is a mechanism that is broken. The row is what the
+ * engine thinks its owner should look at first.
+ */
+function DefectsCard({ snapshot }: { snapshot: Snapshot | null }) {
+  const rows = snapshot?.engine_defects ?? [];
+  return (
+    <Card className="rejects-card">
+      <CardHead
+        eyebrow="self-diagnosis"
+        value={rows.length}
+        sub="repeated by the engine"
+        tone="red"
+      />
+      {rows.length === 0 ? (
+        <Empty>
+          <span className="dim">No repeated faults. The engine is not stuck.</span>
+        </Empty>
+      ) : (
+        <div className="rejects">
+          {rows.map((j) => (
+            <div className="reject-row" key={j.id}>
+              <div className="reject-top">
+                <span className="coin">engine</span>
                 <span className="dim num">{ago(j.ts)}</span>
               </div>
               <p>{j.text}</p>

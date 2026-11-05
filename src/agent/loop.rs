@@ -2175,6 +2175,10 @@ impl QueenLoop {
             .memory
             .recent_journal_kinds(&["code_veto"], 6)
             .unwrap_or_default();
+        snap.engine_defects = self
+            .memory
+            .recent_journal_kinds(&["engine_defect"], 4)
+            .unwrap_or_default();
         snap.workers_recent = self.memory.recent_workers(12).unwrap_or_default();
         snap.tool_stats = self.memory.tool_stats(8).unwrap_or_default();
         snap.calibration_rows = self.memory.calibration_rows(8).unwrap_or_default();

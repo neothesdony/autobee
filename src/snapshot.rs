@@ -71,6 +71,10 @@ pub struct Snapshot {
     pub recent_activity: Vec<JournalEntry>,
     pub recent_decisions: Vec<JournalEntry>,
     pub recent_rejects: Vec<JournalEntry>,
+    /// Faults the engine keeps repeating, diagnosed from its own code vetoes.
+    /// Empty until a fault crosses the reporting threshold.
+    #[serde(default)]
+    pub engine_defects: Vec<JournalEntry>,
     pub workers_recent: Vec<WorkerRow>,
     pub tool_stats: Vec<ToolStat>,
     pub calibration_rows: Vec<CalibrationRow>,
