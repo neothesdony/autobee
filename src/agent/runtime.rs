@@ -260,6 +260,56 @@ fn auto_approve_pending_playbook(memory: &Memory, archive: Option<&Archive>) {
     );
 }
 
+/// The perception judge `AGENT_PROVIDER` selects.
+///
+/// `None` is a real configuration: `none`, an unknown name, or a hosted
+/// provider whose key is missing. The engine then runs without perception and
+/// fails closed. It is separate from [`init`] so the provider table can be
+/// checked without building a whole Queen.
+pub fn build_judge(cfg: &Config) -> Option<Arc<dyn crate::agent::perception::Judge>> {
+    match cfg.agent_provider.as_str() {
+        "laya" => HttpJudge::new(
+            cfg.laya_base_url.clone(),
+            None,
+            cfg.laya_model.clone(),
+            cfg.laya_timeout_ms,
+        )
+        .ok()
+        .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>),
+        "typesafe" | "jev" | "jev-server" => cfg.typesafe_api_key.as_ref().and_then(|key| {
+            HttpJudge::new(
+                cfg.typesafe_api_base.clone(),
+                Some(key.clone()),
+                cfg.jev_model.clone(),
+                cfg.jev_timeout_ms,
+            )
+            .ok()
+            .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>)
+        }),
+        "lmstudio" | "systemone-lmstudio" => HttpJudge::new(
+            cfg.lmstudio_base_url.clone(),
+            cfg.lmstudio_api_key.clone(),
+            cfg.lmstudio_model.clone(),
+            cfg.lmstudio_timeout_ms,
+        )
+        .ok()
+        .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>),
+        "other" => cfg.agent_provider_base_url.as_ref().and_then(|base| {
+            HttpJudge::new(
+                base.clone(),
+                cfg.agent_provider_api_key.clone(),
+                cfg.agent_provider_model
+                    .clone()
+                    .unwrap_or_else(|| "default".into()),
+                cfg.agent_provider_timeout_ms,
+            )
+            .ok()
+            .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>)
+        }),
+        _ => None,
+    }
+}
+
 /// Construct the Queen only when enabled. The disabled path initialises none
 /// of this and boots with the reference line.
 #[allow(clippy::needless_pass_by_value)]
@@ -348,48 +398,7 @@ pub fn init(
     };
 
     // Built before the worker pool so a worker can score its own memo.
-    let judge: Option<Arc<dyn crate::agent::perception::Judge>> = match cfg.agent_provider.as_str()
-    {
-        "laya" => HttpJudge::new(
-            cfg.laya_base_url.clone(),
-            None,
-            cfg.laya_model.clone(),
-            cfg.laya_timeout_ms,
-        )
-        .ok()
-        .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>),
-        "typesafe" | "jev" | "jev-server" => cfg.typesafe_api_key.as_ref().and_then(|key| {
-            HttpJudge::new(
-                cfg.typesafe_api_base.clone(),
-                Some(key.clone()),
-                cfg.jev_model.clone(),
-                cfg.jev_timeout_ms,
-            )
-            .ok()
-            .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>)
-        }),
-        "lmstudio" | "systemone-lmstudio" => HttpJudge::new(
-            cfg.lmstudio_base_url.clone(),
-            cfg.lmstudio_api_key.clone(),
-            cfg.lmstudio_model.clone(),
-            cfg.lmstudio_timeout_ms,
-        )
-        .ok()
-        .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>),
-        "other" => cfg.agent_provider_base_url.as_ref().and_then(|base| {
-            HttpJudge::new(
-                base.clone(),
-                cfg.agent_provider_api_key.clone(),
-                cfg.agent_provider_model
-                    .clone()
-                    .unwrap_or_else(|| "default".into()),
-                cfg.agent_provider_timeout_ms,
-            )
-            .ok()
-            .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>)
-        }),
-        _ => None,
-    };
+    let judge = build_judge(cfg);
 
     let workers = Arc::new(BrainWorkerService {
         pool: Arc::new(WorkerPool::new(cfg.agent_workers_max)),
