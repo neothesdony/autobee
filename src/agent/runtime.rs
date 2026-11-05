@@ -368,6 +368,14 @@ pub fn init(
             .ok()
             .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>)
         }),
+        "lmstudio" | "systemone-lmstudio" => HttpJudge::new(
+            cfg.lmstudio_base_url.clone(),
+            cfg.lmstudio_api_key.clone(),
+            cfg.lmstudio_model.clone(),
+            cfg.lmstudio_timeout_ms,
+        )
+        .ok()
+        .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>),
         "other" => cfg.agent_provider_base_url.as_ref().and_then(|base| {
             HttpJudge::new(
                 base.clone(),
