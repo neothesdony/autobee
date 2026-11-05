@@ -41,8 +41,14 @@ pub struct ShadowResult {
     pub max_drawdown: Decimal,
     pub intended: Vec<QueenIntent>,
     /// What each declared edge class actually contributed to the book,
-    /// net of fees. A class that never traded has no entry.
+    /// realised and net of fees. A position still open when the window ends
+    /// contributes its entry fee only, so this sums to `pnl` only when every
+    /// position was closed inside the window.
     pub edge_pnl: HashMap<EdgeClass, Decimal>,
+    /// How many reducing fills each edge class made. A class with none has
+    /// paid fees but has not yet produced a result, so its negative net is
+    /// not evidence that the thesis lost.
+    pub edge_exits: HashMap<EdgeClass, usize>,
 }
 
 /// Store an inactive candidate. Never changes the active version.
@@ -105,6 +111,7 @@ pub fn shadow_run_with_fees(
     let mut max_drawdown = Decimal::ZERO;
     let mut applied = Vec::new();
     let mut edge_pnl: HashMap<EdgeClass, Decimal> = HashMap::new();
+    let mut edge_exits: HashMap<EdgeClass, usize> = HashMap::new();
 
     for (i, intent) in intents.iter().take(trades).enumerate() {
         let Some(step_marks) = marks.get(i) else {
@@ -170,7 +177,8 @@ pub fn shadow_run_with_fees(
             .positions
             .get(&symbol)
             .map_or((Decimal::ZERO, Decimal::ZERO), |pos| (pos.qty, pos.entry));
-        let realised = if !old_qty.is_zero() && old_qty.signum() != side.signum() {
+        let reducing = !old_qty.is_zero() && old_qty.signum() != side.signum();
+        let realised = if reducing {
             let close_qty = qty.min(old_qty.abs());
             (mark - entry) * close_qty * old_qty.signum()
         } else {
@@ -185,6 +193,9 @@ pub fn shadow_run_with_fees(
             leverage: intent.leverage.unwrap_or(1.0),
         });
         *edge_pnl.entry(intent.edge_class).or_insert(Decimal::ZERO) += realised - fee;
+        if reducing {
+            *edge_exits.entry(intent.edge_class).or_insert(0) += 1;
+        }
         applied.push(intent.clone());
         let equity = ledger.equity(step_marks);
         peak = peak.max(equity);
@@ -202,6 +213,7 @@ pub fn shadow_run_with_fees(
         max_drawdown,
         intended: applied,
         edge_pnl,
+        edge_exits,
     }
 }
 
@@ -345,9 +357,16 @@ impl ShadowWindow {
 /// it as a claim that still has to win the shifted window before it can
 /// promote. Keeping the class — however profitable the candidate looks — is
 /// not an edit.
+///
+/// "Lost" means realised: the class must have made at least one reducing fill
+/// and still net negative. A class that only opened positions has paid entry
+/// fees but has not produced a result, so it is not evidence against the
+/// thesis and dropping it is not an edit.
 pub fn dropped_losing_edge(live: &ShadowResult, cand: &ShadowResult) -> bool {
     live.edge_pnl.iter().any(|(edge, pnl)| {
-        *pnl < Decimal::ZERO && !cand.edge_pnl.contains_key(edge)
+        *pnl < Decimal::ZERO
+            && live.edge_exits.get(edge).copied().unwrap_or(0) > 0
+            && !cand.edge_pnl.contains_key(edge)
     })
 }
 
@@ -374,6 +393,10 @@ pub fn build_promo_metrics(live: &ShadowResult, cand: &ShadowResult) -> PromoMet
 }
 
 /// Deterministic gate. The Queen proposes; code promotes.
+///
+/// The caller must have already refused a candidate that never traded: a book
+/// with no fills has zero expectancy, which can beat a live book that lost
+/// money. `QueenLoop::maybe_evolve` enforces that precondition.
 pub fn promote(_version: u32, _current: u32, metrics: &PromoMetrics) -> PromoteDecision {
     if metrics.candidate_expectancy <= metrics.current_expectancy {
         return PromoteDecision::Discard;
