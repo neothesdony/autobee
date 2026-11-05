@@ -9,3 +9,7 @@ dashboard/dist/
 # SSH keys. `intel` is an OpenSSH private key and must never be committed.
 /intel
 /intel.pub
+
+# Agent tooling state directories
+/.claude-flow/
+/.swarm/
