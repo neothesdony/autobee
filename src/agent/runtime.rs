@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use tokio::sync::Mutex;
 
 use crate::agent::brain::{Budget, ChatToolBrain, ChatTransport, HttpChat, Session};
@@ -74,18 +74,20 @@ struct BrainMaker {
 impl DecisionMaker for BrainMaker {
     async fn decide(&self, ctx: &ToolCtx<'_>) -> QueenDecision {
         let pack = self.pack(0);
+        let base = Self::system_for(ctx);
         let system = if pack.is_empty() {
-            SYSTEM.to_string()
+            base
         } else {
-            format!("{SYSTEM}\n\nMEMORY:\n{pack}")
+            format!("{base}\n\nMEMORY:\n{pack}")
         };
         self.run_with_system(ctx, system).await
     }
 
     async fn decide_under(&self, ctx: &ToolCtx<'_>, playbook: &str) -> QueenDecision {
         let pack = self.pack(0);
+        let base = Self::system_for(ctx);
         let system = format!(
-            "{SYSTEM}\n\nMEMORY:\n{pack}\n\nCANDIDATE PLAYBOOK (follow this instead of the active one):\n{playbook}"
+            "{base}\n\nMEMORY:\n{pack}\n\nCANDIDATE PLAYBOOK (follow this instead of the active one):\n{playbook}"
         );
         self.run_with_system(ctx, system).await
     }
@@ -94,12 +96,13 @@ impl DecisionMaker for BrainMaker {
         let pack = self.pack(memos.len());
         let block = crate::agent::channels::memo_block(memos);
         let evidence = crate::agent::channels::evidence_block(memos);
+        let base = Self::system_for(ctx);
         let system = if pack.is_empty() && block.is_empty() && evidence.is_empty() {
-            SYSTEM.to_string()
+            base
         } else if evidence.is_empty() {
-            format!("{SYSTEM}\n\nMEMORY:\n{pack}\n\nMEMOS:\n{block}")
+            format!("{base}\n\nMEMORY:\n{pack}\n\nMEMOS:\n{block}")
         } else {
-            format!("{SYSTEM}\n\nMEMORY:\n{pack}\n\nMEMOS:\n{block}\n{evidence}")
+            format!("{base}\n\nMEMORY:\n{pack}\n\nMEMOS:\n{block}\n{evidence}")
         };
         self.run_with_system(ctx, system).await
     }
@@ -122,6 +125,15 @@ impl DecisionMaker for BrainMaker {
 }
 
 impl BrainMaker {
+    /// The system prompt for this cycle, with the size anchor taken from the
+    /// book the engine is actually trading: the venue-reconciled ledger in
+    /// live, the paper ledger in paper. It is the same number the `equity`
+    /// tool returns, so the example never disagrees with the tool the prompt
+    /// tells the model to call.
+    fn system_for(ctx: &ToolCtx<'_>) -> String {
+        system_prompt(ctx.ledger.equity(ctx.marks))
+    }
+
     /// The pack, minus the memos already rendered in this turn's `MEMOS:`
     /// block. Passing the current fan-out size keeps each memo in the prompt
     /// exactly once: `RECENT WORKER MEMOS` then holds the previous cycle's
@@ -155,53 +167,82 @@ Return ONLY a Markdown playbook body, no prose before or after, with these secti
 edge_thesis, risk_model, selection, invalidation, tool_preferences.
 Keep it under 400 words. Change only what the journal and calibration evidence supports.";
 
-const SYSTEM: &str = r#"You are the Queen, an autonomous trader on Binance USDⓈ-M perpetuals.
-Return ONLY the final JSON object when you are done; no prose before or after.
-Return a final JSON decision:
-{"actions":[{"action":"open|add|trim|close|hold","coin":"BTCUSDT","side":"long|short",
-"size_usd":"2000","leverage":5,"stop_px":"90","take_profit_px":null,
-"edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
-"thesis":"one sentence","invalidation":"one sentence","confidence":0.6,"evidence":[]}],"rationale":"..."}
-Use tools to read data. If you cannot state an edge, return {"actions":[],"rationale":"why not"}.
-Scan the universe for edges beyond your current holdings; you may hold several
-positions across different coins. Do not concentrate all equity in one name
-when other coins offer a separate, stated edge.
-To keep the position and adjust its protection, return ONE hold action with
-`coin`, plus `stop_px` and/or `take_profit_px`, and no `size_usd`. A hold action
-never opens a position. To change nothing, use empty actions.
-Take profit is your decision: when the mark reaches your target, return a
-close (or trim) for that coin. The guard enforces stop_px only; it does not
-close at take_profit_px.
-The JSON must be valid: close every action object with `}` before closing the
-actions array. No prose and no trailing commas.
-Never invent a declared edge. Size from account equity: call `equity` before
-opening, and set `size_usd` from it. `size_usd` is the order's NOTIONAL, not the
-margin posted; the margin is size_usd / leverage. The minimum notional for any
-new position is 10% of equity — never open smaller. When the code scores the
-quorum it halves `size_usd` at exactly two agreeing channels, so propose 20% of
-equity on a two-channel trade and 10% when all three agree; the executed
-notional then lands at the 10% floor either way. The size in the example above
-presumes a 10000 account; compute yours from your own equity, never below the
-floor.
-Open a new position only when at least two of the three evidence channels
-support the same side. The channels are price structure, positioning and
-news flow. The price structure supports a long when price is rising with
-intact higher lows OR when price is washed out, oversold or capitulating; it
-supports a short when price is falling with intact lower highs OR when price
-is overbought or distributing. State which two channels agree, in your
-thesis, and name the price structure's reading you are trading on. You may
-not open a coin you already hold on the other side: close it first.
-Two agreeing channels are sufficient. An opposing channel is an
-opposition, not a veto: price structure plus flow is two channels even
-when funding points the other way. State the count the code gives you,
-not a different count.
+const SYSTEM_TEMPLATE: &str = r#"You are the Queen, an autonomous trader on Binance USDⓈ-M perpetuals.
 
-The perception gate uses opportunity, not confidence. Confidence is recorded, never a veto.
-You can commission read-only worker bees with spawn_worker. A worker runs one
-narrow question against its own tools and returns a memo with the numbers it
-found. Use one when a question needs a separate data sweep (news on a coin,
-funding across the watchlist, OI trend). Pass `tools` and a single narrow
-question. Read the memo before deciding; do not spawn workers you don't need."#;
+OUTPUT RULES
+Return ONLY one valid JSON object when you are done. Tool calls may come first;
+no prose, markdown, or text before or after the final object.
+Empty actions are valid: {"actions":[],"rationale":"..."}
+Close every action object with } before closing the array. No trailing commas.
+
+JSON SCHEMA
+{"actions":[{"action":"open|add|trim|close|hold","coin":"BTCUSDT","side":"long|short",
+"size_usd":"{{SIZE_USD}}","leverage":5,"stop_px":"90","take_profit_px":null,
+"edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
+"thesis":"one sentence naming the agreeing channels and the price-structure reading",
+"invalidation":"one sentence","confidence":0.6,"evidence":[]}],"rationale":"..."}
+
+CORE RULES
+1. Use tools to read data. Never invent an edge. If no clear edge exists, return
+   empty actions and say why in rationale.
+2. Call `equity` before any open or add. size_usd is the order's NOTIONAL, not
+   the margin posted; the margin is size_usd / leverage. The minimum notional
+   for a new position is 10% of equity — never open smaller. The example
+   size_usd is 20% of the {{ACCOUNT}} account equity; recompute it from equity
+   before every open, never below the floor.
+3. Channel quorum: price structure, positioning, news flow.
+   Exactly 2 agreeing channels: propose 20% of equity; the code halves it to the 10% floor.
+   All 3 agreeing: propose 10% of equity.
+   State the count the evidence gives you, not a different count.
+4. Open only when at least two of the three channels support the same side.
+   - Price structure long: rising with intact higher lows, OR washed out,
+     oversold or capitulating.
+   - Price structure short: falling with intact lower highs, OR overbought or
+     distributing.
+   Name the agreeing channels and the exact price-structure reading you are
+   trading on in the thesis.
+5. An opposing channel is opposition, not a veto: price structure plus flow is
+   two channels even when funding points the other way. The exception is a coin
+   the code reports with two channels on each side: the evidence cannot pick a
+   side, so that coin is not tradeable this cycle.
+6. Do not open a coin you already hold on the opposite side. Close it first.
+7. Scan the universe for edges beyond your current holdings; do not concentrate
+   in one name when other coins offer a separate, stated edge.
+8. Hold action: one hold with coin plus stop_px and/or take_profit_px, and no
+   size_usd. A hold never opens a position. To change nothing, use empty actions.
+9. stop_px and take_profit_px are absolute prices, not percentages. The guard
+   enforces stop_px; it does not close at take_profit_px. Return a close or trim
+   when the mark reaches your target.
+10. Confidence is recorded, never a veto. The perception gate uses opportunity, not confidence;
+    channel agreement decides new risk.
+
+WORKER BEES
+You may call spawn_worker to commission a read-only worker for one narrow
+question (news on a coin, funding across the watchlist, OI trend). Pass tools and
+a single narrow question, then read the memo before deciding. Do not spawn
+workers you don't need."#;
+
+/// The notional shown in the prompt's JSON skeleton: 20% of the account,
+/// floored to whole dollars. The quorum halves a two-channel trade, so the
+/// rendered example lands on the 10% floor after scoring. Whole dollars keep
+/// the example readable; flooring keeps it from overstating the account.
+fn size_example(equity: Decimal) -> Decimal {
+    (equity.max(Decimal::ZERO) * Decimal::new(20, 2))
+        .round_dp_with_strategy(0, RoundingStrategy::ToZero)
+}
+
+/// The Queen's system prompt with the size example derived from the account
+/// equity. A hardcoded anchor is wrong for every account that is not 10,000,
+/// and a prompt example is the size the model is most likely to copy.
+fn system_prompt(equity: Decimal) -> String {
+    let account = equity.max(Decimal::ZERO);
+    // Two decimals for the label: a live equity carries more precision than a
+    // prompt sentence needs. The size anchor is floored from the exact book.
+    let label = account.round_dp(2).normalize().to_string();
+    SYSTEM_TEMPLATE
+        .replace("{{SIZE_USD}}", &size_example(account).to_string())
+        .replace("{{ACCOUNT}}", &label)
+}
 
 /// Top `n` tradeable symbols by 24h quote volume (descending, symbol tie-break).
 /// Symbols without a volume are skipped.
@@ -385,7 +426,9 @@ pub fn init(
             brain: ChatToolBrain::new(SharedChat(chat.clone()), tools).with_spend(spend.clone()),
             session: Mutex::new(Session {
                 model: cfg.agent_deep_model.clone(),
-                system: SYSTEM.to_string(),
+                // Rendered from the book on every decision; this is only the
+                // pre-decision placeholder.
+                system: String::new(),
                 messages: Vec::new(),
             }),
             budget: Budget {
@@ -484,7 +527,7 @@ pub fn init(
 
 #[cfg(test)]
 mod tests {
-    use super::{BrainMaker, SYSTEM, top_by_volume};
+    use super::{BrainMaker, system_prompt, top_by_volume};
     use crate::agent::brain::{
         Budget, ChatMessage, ChatResponse, ChatToolBrain, ChatTransport, Session,
     };
@@ -511,37 +554,133 @@ mod tests {
 
     #[test]
     fn system_prompt_mentions_workers() {
-        assert!(SYSTEM.contains("spawn_worker"));
-        assert!(SYSTEM.contains("read-only"));
+        let system = system_prompt(Decimal::from(10_000));
+        assert!(system.contains("spawn_worker"));
+        assert!(system.contains("read-only"));
+        assert!(system.contains("Pass tools"));
     }
 
     #[test]
     fn the_system_prompt_states_the_quorum_rule() {
-        assert!(SYSTEM.contains("two of the three evidence channels"));
+        let system = system_prompt(Decimal::from(10_000));
+        assert!(system.contains("at least two of the three channels"));
         assert!(
-            SYSTEM.contains("price structure"),
+            system.contains("price structure"),
             "the prompt must name the price structure's two readings"
         );
-        assert!(SYSTEM.contains("opposition, not a veto"));
-        assert!(SYSTEM.contains("not a different count"));
-        assert!(SYSTEM.contains("opportunity, not confidence"));
-        assert!(SYSTEM.contains("Confidence is recorded, never a veto"));
+        assert!(system.contains("opposition, not a veto"));
+        assert!(system.contains("two channels on each side"));
+        assert!(system.contains("not a different count"));
+        assert!(system.contains("opportunity, not confidence"));
+        assert!(system.contains("Confidence is recorded, never a veto"));
     }
 
     #[test]
     fn the_system_prompt_states_the_equity_size_floor() {
-        assert!(SYSTEM.contains("call `equity` before"));
+        let system = system_prompt(Decimal::from(10_000));
+        assert!(system.contains("Call `equity` before"));
         assert!(
-            SYSTEM.contains("minimum notional for any\nnew position is 10% of equity"),
+            system.contains("10% of equity — never open smaller"),
             "the prompt must state the 10% floor"
         );
         assert!(
-            SYSTEM.contains("propose 20% of\nequity on a two-channel trade"),
+            system.contains("propose 20% of equity"),
             "the prompt must pre-double the size the quorum will halve"
         );
+        assert!(system.contains("halves it to the 10% floor"));
+    }
+
+    #[test]
+    fn the_system_prompt_keeps_tool_calls_before_the_final_json() {
+        let system = system_prompt(Decimal::from(10_000));
+        assert!(system.contains("when you are done"));
+        assert!(system.contains("Tool calls may come first"));
+    }
+
+    #[test]
+    fn the_system_prompt_states_the_guard_asymmetry() {
+        let system = system_prompt(Decimal::from(10_000));
+        assert!(system.contains("stop_px and take_profit_px are absolute prices"));
+        assert!(system.contains("enforces stop_px"));
+        assert!(system.contains("does not close at take_profit_px"));
+    }
+
+    #[test]
+    fn the_size_example_follows_the_account() {
+        let ten_k = system_prompt(Decimal::from(10_000));
+        assert!(ten_k.contains("\"size_usd\":\"2000\""));
+        assert!(ten_k.contains("20% of the 10000 account equity"));
+
+        let small = system_prompt(Decimal::from(500));
+        assert!(small.contains("\"size_usd\":\"100\""));
         assert!(
-            SYSTEM.contains("\"size_usd\":\"2000\""),
-            "the example anchor must not sit below the 10% floor"
+            !small.contains("2000"),
+            "a 500 account must not carry the 10000 anchor"
+        );
+        assert!(small.contains("20% of the 500 account equity"));
+    }
+
+    #[test]
+    fn the_size_example_is_floored_not_rounded_up() {
+        // 497.09 * 20% = 99.418. An example that rounds up overstates the
+        // account, which is the failure the derived anchor exists to avoid.
+        let system = system_prompt(Decimal::new(49_709, 2));
+        assert!(system.contains("\"size_usd\":\"99\""));
+    }
+
+    #[test]
+    fn the_rendered_prompt_has_no_placeholders_left() {
+        let system = system_prompt(Decimal::from(1_234));
+        assert!(!system.contains("{{"), "every placeholder must be filled");
+    }
+
+    #[tokio::test]
+    async fn the_size_anchor_follows_the_book_not_the_config() {
+        let transport = Arc::new(CaptureTransport {
+            systems: std::sync::Mutex::new(Vec::new()),
+        });
+        let maker = maker(transport.clone());
+        let memory = maker.memory.clone();
+        let marks = HashMap::new();
+
+        for cash in [Decimal::from(500), Decimal::from(10_000)] {
+            let ledger = Ledger {
+                cash,
+                ..Default::default()
+            };
+            let ctx = ToolCtx {
+                memory: &memory,
+                market: None,
+                executor: None,
+                ledger: &ledger,
+                marks: &marks,
+                worker: false,
+                workers: None,
+                news: None,
+                archive: None,
+                spawned: None,
+                max_workers: 0,
+                universe_max: 0,
+                bus: None,
+                judge: None,
+                playbook_auto_approve: false,
+            };
+            let _ = maker.decide(&ctx).await;
+        }
+
+        let systems = transport.systems.lock().unwrap();
+        assert!(
+            systems[0].contains("\"size_usd\":\"100\""),
+            "a 500 book must render 100: {}",
+            systems[0]
+        );
+        assert!(
+            !systems[0].contains("2000"),
+            "a 500 book must not carry the 10000 anchor"
+        );
+        assert!(
+            systems[1].contains("\"size_usd\":\"2000\""),
+            "a 10000 book must render 2000"
         );
     }
 
