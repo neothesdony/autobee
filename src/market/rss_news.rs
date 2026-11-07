@@ -298,6 +298,13 @@ const FEED_TIMEOUT: Duration = Duration::from_secs(10);
 /// deadline, and a feed that ignores its own timeout must not outlive it.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Who the engine says it is when it asks a feed for news.
+///
+/// A CDN in front of a feed refuses a request that carries no User-Agent, so
+/// the fetch has to identify itself. Cloudflare answers such a request with a
+/// 403 "Just a moment..." page, and the feed silently contributed nothing.
+const FEED_USER_AGENT: &str = "autobees/0.1 (news reader)";
+
 /// RSS-backed news with a TTL cache and a 15-minute breaker, like beebots.
 pub struct RssNews {
     client: reqwest::Client,
@@ -312,6 +319,7 @@ impl RssNews {
     pub fn new(feeds: Vec<String>, ttl_minutes: u64, lookback_hours: u32) -> Self {
         Self {
             client: reqwest::Client::builder()
+                .user_agent(FEED_USER_AGENT)
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(FEED_TIMEOUT)
                 .build()
@@ -365,13 +373,28 @@ impl RssNews {
             let client = self.client.clone();
             let url = url.clone();
             set.spawn(async move {
-                let Ok(response) = client.get(url).send().await else {
-                    return Vec::new();
+                let response = match client.get(&url).send().await {
+                    Ok(response) => response,
+                    Err(err) => {
+                        tracing::warn!(%url, %err, "news feed unreachable");
+                        return Vec::new();
+                    }
                 };
-                if !response.status().is_success() {
+                let status = response.status();
+                if !status.is_success() {
+                    // A blocked feed is not "no news": it is a feed the desk
+                    // never sees. Say so once per fetch rather than let it
+                    // drop out of the aggregate unnoticed.
+                    tracing::warn!(%url, %status, "news feed refused the fetch");
                     return Vec::new();
                 }
-                let body = response.bytes().await.unwrap_or_default();
+                let body = match response.bytes().await {
+                    Ok(body) => body,
+                    Err(err) => {
+                        tracing::warn!(%url, %err, "news feed body unreadable");
+                        return Vec::new();
+                    }
+                };
                 parse_feed(&body, now)
             });
         }
@@ -474,5 +497,41 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert!(items[0].title.contains("Ethereum"));
         assert!(items[0].ts > 0);
+    }
+
+    /// A feed behind a CDN refuses a request that carries no User-Agent, and
+    /// the merged list then loses that feed without a word. The fetch must
+    /// identify itself or the desk quietly misses the newest stories.
+    #[tokio::test]
+    async fn the_fetch_identifies_itself_to_the_feed() {
+        use axum::http::{HeaderMap, StatusCode, header};
+        use axum::routing::get;
+
+        async fn feed(headers: HeaderMap) -> (StatusCode, &'static str) {
+            const XML: &str = "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel>\
+                <title>t</title><item><title>Ethereum ETF inflow</title></item>\
+                </channel></rss>";
+            if headers.get(header::USER_AGENT).is_none() {
+                return (StatusCode::FORBIDDEN, "Just a moment...");
+            }
+            (StatusCode::OK, XML)
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the test feed");
+        let addr = listener.local_addr().expect("read the test port");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, axum::Router::new().route("/feed", get(feed)))
+                .await
+                .expect("serve the test feed");
+        });
+
+        let news = RssNews::new(vec![format!("http://{addr}/feed")], 45, 24);
+        let items = news.headlines().await;
+        server.abort();
+
+        assert_eq!(items.len(), 1, "the feed answered, so it must be read");
+        assert!(items[0].title.contains("Ethereum"));
     }
 }
