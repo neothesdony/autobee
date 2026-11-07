@@ -18,6 +18,5 @@ dashboard/dist/
 __pycache__/
 *.pyc
 
-# Live provider harnesses: local experiments, not part of the repo
-/tests/deep_model_compare_live.rs
-/tests/deep_provider_live.rs
+# The test suite is local: it is not tracked or pushed.
+/tests/
