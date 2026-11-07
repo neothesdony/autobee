@@ -83,6 +83,13 @@ impl DecisionMaker for BrainMaker {
         } else {
             format!("{base}\n\nMEMORY:\n{pack}")
         };
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            prompt_kind = "decide",
+            pack_chars = pack.chars().count(),
+            system_chars = system.chars().count(),
+            "brain prompt assembled"
+        );
         self.run_with_system(ctx, system).await
     }
 
@@ -91,6 +98,14 @@ impl DecisionMaker for BrainMaker {
         let base = self.system_for(ctx);
         let system = format!(
             "{base}\n\nMEMORY:\n{pack}\n\nCANDIDATE PLAYBOOK (follow this instead of the active one):\n{playbook}"
+        );
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            prompt_kind = "decide_under",
+            pack_chars = pack.chars().count(),
+            playbook_chars = playbook.chars().count(),
+            system_chars = system.chars().count(),
+            "brain prompt assembled"
         );
         self.run_with_system(ctx, system).await
     }
@@ -107,11 +122,25 @@ impl DecisionMaker for BrainMaker {
         } else {
             format!("{base}\n\nMEMORY:\n{pack}\n\nMEMOS:\n{block}\n{evidence}")
         };
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            prompt_kind = "decide_with",
+            memos = memos.len(),
+            pack_chars = pack.chars().count(),
+            memo_chars = block.chars().count(),
+            evidence_chars = evidence.chars().count(),
+            system_chars = system.chars().count(),
+            "brain prompt assembled"
+        );
         self.run_with_system(ctx, system).await
     }
 
     async fn propose_playbook(&self, _ctx: &ToolCtx<'_>) -> Option<String> {
         if self.spend.remaining() <= Decimal::ZERO {
+            tracing::debug!(
+                target: crate::agent::brain::BRAIN_LOG_TARGET,
+                "brain playbook proposal skipped: daily spend cap"
+            );
             return None;
         }
         let pack = self.pack(0);
@@ -123,7 +152,21 @@ impl DecisionMaker for BrainMaker {
             content: Some("Propose the next playbook version now.".into()),
             ..Default::default()
         });
-        self.brain.complete(&session).await
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            prompt_kind = "propose_playbook",
+            pack_chars = pack.chars().count(),
+            system_chars = session.system.chars().count(),
+            "brain playbook proposal request"
+        );
+        let body = self.brain.complete(&session).await;
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            prompt_kind = "propose_playbook",
+            response_chars = body.as_deref().map_or(0, |body| body.chars().count()),
+            "brain playbook proposal response"
+        );
+        body
     }
 }
 
@@ -149,6 +192,10 @@ impl BrainMaker {
 
     async fn run_with_system(&self, ctx: &ToolCtx<'_>, system: String) -> QueenDecision {
         if self.spend.remaining() <= Decimal::ZERO {
+            tracing::debug!(
+                target: crate::agent::brain::BRAIN_LOG_TARGET,
+                "brain decision skipped: daily spend cap"
+            );
             return QueenDecision::hold(crate::agent::brain::DAILY_CAP_HOLD);
         }
         let mut session = self.session.lock().await;
@@ -161,7 +208,22 @@ impl BrainMaker {
             content: Some(crate::agent::brain::WAKE.into()),
             ..Default::default()
         });
-        self.brain.run(&mut session, self.budget.clone(), ctx).await
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            model = %session.model,
+            steps = self.budget.steps,
+            system_chars = session.system.chars().count(),
+            "brain decision start"
+        );
+        let decision = self.brain.run(&mut session, self.budget.clone(), ctx).await;
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            model = %session.model,
+            actions = decision.actions.len(),
+            rationale = %crate::redact::redact(&decision.rationale),
+            "brain decision end"
+        );
+        decision
     }
 }
 
@@ -393,6 +455,21 @@ pub fn init(
     if !cfg.agent_enabled {
         return None;
     }
+
+    tracing::debug!(
+        mode = %cfg.mode,
+        deep_provider = %cfg.agent_deep_provider,
+        deep_model = %cfg.agent_deep_model,
+        reasoning_effort = cfg.reasoning_effort.wire_value().unwrap_or("provider default"),
+        temperature = cfg.agent_deep_temperature,
+        max_steps = cfg.agent_max_steps,
+        context_tokens = cfg.agent_context_tokens,
+        max_positions = cfg.agent_max_positions,
+        workers_max = cfg.agent_workers_max,
+        workers_per_decision = cfg.agent_workers_per_decision,
+        watchlist = ?watchlist,
+        "agent runtime configuration"
+    );
 
     let spend = Arc::new(
         SpendTracker::new(

@@ -314,6 +314,12 @@ impl QueenLoop {
     /// not belong in the `hold` kind with her rationales, and it is what the
     /// dashboard's "Code vetoes" card reads.
     fn record_code_veto(&self, coin: &str, reason: &str, decision_id: Option<i64>) {
+        tracing::debug!(
+            coin,
+            reason,
+            decision_id = decision_id.unwrap_or(0),
+            "engine veto"
+        );
         let _ = self
             .memory
             .append_journal("code_veto", Some(coin), reason, "", decision_id);
@@ -331,6 +337,7 @@ impl QueenLoop {
     async fn sync_venue_protection(&self, symbol: &str) {
         if !self.exec.has_venue() {
             // Paper has no venue orders: the guard is the only exit authority.
+            tracing::debug!(symbol, "venue protection skipped: paper book");
             return;
         }
         let (side, qty, stop, take_profit) = {
@@ -340,11 +347,20 @@ impl QueenLoop {
                 None => (Side::Long, Decimal::ZERO, None, None),
             }
         };
+        tracing::debug!(
+            symbol,
+            ?side,
+            qty = %qty,
+            stop = ?stop,
+            take_profit = ?take_profit,
+            "syncing venue protection"
+        );
         if let Err(err) = self
             .exec
             .sync_protection(symbol, side, qty, stop, take_profit)
             .await
         {
+            tracing::debug!(symbol, error = %err, "venue protection sync failed");
             let text = format!("protection not synced for {symbol}: {err}");
             let _ = self
                 .memory
@@ -369,11 +385,13 @@ impl QueenLoop {
         if self.cfg.mode != "live" {
             return true;
         }
+        tracing::debug!("reconciling the local book with the venue");
         let account = match self.exec.account().await {
             Ok(Some(account)) => account,
             Ok(None) => {
                 self.venue_ok.store(false, Ordering::Relaxed);
                 let text = "live executor has no venue account; refusing new risk";
+                tracing::debug!("{text}");
                 let _ = self
                     .memory
                     .append_journal("reconcile", None, text, "", None);
@@ -383,6 +401,7 @@ impl QueenLoop {
             Err(err) => {
                 self.venue_ok.store(false, Ordering::Relaxed);
                 let text = format!("venue account unreadable: {err}; refusing new risk");
+                tracing::debug!("{text}");
                 let _ = self
                     .memory
                     .append_journal("reconcile", None, &text, "", None);
@@ -390,6 +409,13 @@ impl QueenLoop {
                 return false;
             }
         };
+        tracing::debug!(
+            wallet = %account.wallet,
+            equity = %account.equity,
+            positions = account.positions.len(),
+            orphan_orders = ?account.orphan_orders,
+            "venue account read"
+        );
 
         // A close-all order left on a flat coin would close the next position
         // opened there, at a price nobody chose today.
@@ -462,6 +488,12 @@ impl QueenLoop {
                     position.take_profit_px = local_position.take_profit_px;
                 }
             }
+            tracing::debug!(
+                cash = %adopted.cash,
+                positions = adopted.positions.len(),
+                divergence = ?notes,
+                "adopted the venue book"
+            );
             *self.ledger.write().await = adopted;
         }
 
@@ -555,6 +587,7 @@ impl QueenLoop {
             .values()
             .cloned()
             .collect();
+        tracing::debug!(positions = positions.len(), "flatten all requested");
         let mut closed = 0;
         for position in positions {
             let mark = marks
@@ -572,6 +605,13 @@ impl QueenLoop {
             );
             match self.exec.place(req).await {
                 Ok(fill) if !fill.qty.is_zero() => {
+                    tracing::debug!(
+                        symbol = %fill.symbol,
+                        side = ?fill.side,
+                        qty = %fill.qty,
+                        price = %fill.price,
+                        "flatten fill"
+                    );
                     if self.ledger.write().await.apply_fill(&fill).is_ok() {
                         let _ = self.memory.append_journal(
                             "flatten",
@@ -639,6 +679,12 @@ impl QueenLoop {
         let _exec = self.exec_lock.lock().await;
         let marks = self.marks.read().await.clone();
         let ledger = self.ledger.read().await.clone();
+        tracing::debug!(
+            positions = ledger.positions.len(),
+            marks = marks.len(),
+            stale = self.marks_are_stale(),
+            "guard tick"
+        );
         if !ledger.positions.is_empty() && self.marks_are_stale() {
             if !self.stale_warned.swap(true, Ordering::Relaxed) {
                 let text = "marks are stale; the stop guard will not close on an old price";
@@ -657,6 +703,11 @@ impl QueenLoop {
                 .is_some_and(|mark| crate::agent::guard::stop_breached(position, *mark))
         });
         let fills = guard.run(&ledger, &marks).await;
+        tracing::debug!(
+            breached,
+            fills = fills.len(),
+            "guard evaluated stops"
+        );
         if breached && fills.is_empty() && self.exec.has_venue() {
             self.reconcile_due.store(true, Ordering::Relaxed);
         }
@@ -705,6 +756,15 @@ impl QueenLoop {
             let cash_after = self.ledger.read().await.cash;
             if applied.is_ok() {
                 let pnl = cash_after - cash_before;
+                tracing::debug!(
+                    symbol = %fill.symbol,
+                    side = ?fill.side,
+                    qty = %fill.qty,
+                    price = %fill.price,
+                    fee = %fill.fee,
+                    pnl = %pnl,
+                    "guard close applied"
+                );
                 let _ = self.memory.record_trade(&fill.symbol, &edge, pnl);
                 // A stop exit is a closed trade, so it must be scored like
                 // one. The Queen said how confident she was when she opened
@@ -803,12 +863,14 @@ impl QueenLoop {
         scheduled_review: bool,
     ) -> QueenDecision {
         if !self.cfg.agent_enabled {
+            tracing::debug!("queen cycle skipped: agent disabled");
             return QueenDecision::hold("agent disabled");
         }
         // The owner's pause stops new decisions and new risk. It never stops
         // the exit guard: a pause must not strand a position without a stop.
         if self.paused.load(Ordering::Relaxed) {
             let text = "paused by owner";
+            tracing::debug!("queen cycle skipped: paused by owner");
             let _ = self.memory.append_journal("hold", None, text, "", None);
             self.bus
                 .publish("thought", serde_json::json!({ "rationale": text }));
@@ -821,6 +883,20 @@ impl QueenLoop {
         // Keep the matching ledger reading next to it: the execution phase
         // measures what the guard did during the turn as a delta against this.
         let margin_at_start = self.ledger.read().await.free_margin(&marks);
+        let equity_at_start = self.ledger.read().await.equity(&marks);
+        let positions_at_start = self.ledger.read().await.positions.len();
+        let cycle_no = self.cycle_count.load(Ordering::Relaxed);
+        tracing::debug!(
+            cycle = cycle_no,
+            scheduled_review,
+            margin = %margin,
+            margin_at_start = %margin_at_start,
+            equity = %equity_at_start,
+            positions = positions_at_start,
+            marks = marks.len(),
+            watchlist = self.cfg.watchlist.len(),
+            "queen cycle start"
+        );
 
         let perception = match &self.judge {
             Some(judge) => {
@@ -873,6 +949,12 @@ impl QueenLoop {
                 && perception.opportunity < self.cfg.perception_gate
             {
                 let reason = "perception gate: no edge";
+                tracing::debug!(
+                    opportunity = perception.opportunity,
+                    confidence = perception.confidence,
+                    gate = self.cfg.perception_gate,
+                    "{reason}"
+                );
                 let _ = self.memory.append_journal("hold", None, reason, "", None);
                 self.bus
                     .publish("thought", serde_json::json!({ "rationale": reason }));
@@ -885,6 +967,13 @@ impl QueenLoop {
         }
 
         let spawned = AtomicUsize::new(0);
+        tracing::debug!(
+            opportunity = perception.as_ref().map(|p| p.opportunity),
+            confidence = perception.as_ref().map(|p| p.confidence),
+            open_positions,
+            scheduled_review,
+            "perception gate passed"
+        );
         // The ledger is cloned so no lock is held across the worker awaits.
         let ledger_snapshot = self.ledger.read().await.clone();
         let round = self
@@ -912,6 +1001,12 @@ impl QueenLoop {
                 playbook_auto_approve: self.cfg.playbook_auto_approve,
             };
             let specs = fanout_specs(&ledger_snapshot, &self.cfg.watchlist, round as usize);
+            tracing::debug!(
+                cycle = round,
+                specs = specs.len(),
+                coins = ?specs.iter().map(|spec| spec.coin.as_str()).collect::<Vec<_>>(),
+                "fan-out planned"
+            );
             channels::collect(
                 workers.as_ref(),
                 &specs,
@@ -944,7 +1039,20 @@ impl QueenLoop {
             self.maker.decide_with(&ctx, &memos).await
         };
 
+        tracing::debug!(
+            cycle = round,
+            memos = memos.len(),
+            actions = decision.actions.len(),
+            rationale = %crate::redact::redact(&decision.rationale),
+            "queen decision"
+        );
+
         if engine_hold(&decision).is_some() {
+            tracing::debug!(
+                cycle = round,
+                rationale = %crate::redact::redact(&decision.rationale),
+                "engine hold; decision not recorded"
+            );
             let _ = self
                 .memory
                 .append_journal("hold", None, &decision.rationale, "engine", None);
@@ -972,6 +1080,12 @@ impl QueenLoop {
                 memos.iter().map(|m| m.coin.as_str()).collect();
             let specs = decision_specs(&decision, &covered, self.cfg.decision_max_coins);
             if !specs.is_empty() {
+                tracing::debug!(
+                    cycle = round,
+                    specs = specs.len(),
+                    coins = ?specs.iter().map(|spec| spec.coin.as_str()).collect::<Vec<_>>(),
+                    "post-decision fan-out planned"
+                );
                 let extra = channels::collect(
                     workers.as_ref(),
                     &specs,
@@ -1017,6 +1131,7 @@ impl QueenLoop {
         // or when a surviving action breaks a rule.
         let (actions, dropped) = partition_actions(&decision);
         if !dropped.is_empty() {
+            tracing::debug!(cycle = round, dropped = ?dropped, "dropped unknown actions");
             let text = dropped.join("; ");
             let _ = self.memory.append_journal("hold", None, &text, "", None);
             if let Some(archive) = &self.archive {
@@ -1028,6 +1143,7 @@ impl QueenLoop {
         }
         decision.actions = actions;
         if let Err(reasons) = check_decision(&decision) {
+            tracing::debug!(cycle = round, reasons = ?reasons, "decision failed schema validation");
             let text = reasons.join("; ");
             let _ = self.memory.append_journal("hold", None, &text, "", None);
             if let Some(archive) = &self.archive {
@@ -1048,6 +1164,12 @@ impl QueenLoop {
 
         // Persist the decision BEFORE any order is sent.
         let decision_id = self.memory.record_decision(&decision).ok();
+        tracing::debug!(
+            cycle = round,
+            decision_id = decision_id.unwrap_or(0),
+            actions = decision.actions.len(),
+            "decision persisted"
+        );
         if let Some(archive) = &self.archive {
             archive.append_daily(
                 "decisions",
@@ -1058,6 +1180,12 @@ impl QueenLoop {
         self.maybe_evolve(&marks, &decision).await;
 
         if decision.actions.is_empty() {
+            tracing::debug!(
+                cycle = round,
+                decision_id = decision_id.unwrap_or(0),
+                rationale = %crate::redact::redact(&decision.rationale),
+                "decision holds with no actions"
+            );
             let _ = self
                 .memory
                 .append_journal("hold", None, &decision.rationale, "", decision_id);
@@ -1092,7 +1220,27 @@ impl QueenLoop {
             let marks = self.marks.read().await.clone();
             let margin_now = self.ledger.read().await.free_margin(&marks);
             let mut remaining = margin + (margin_now - margin_at_start);
+            tracing::debug!(
+                cycle = round,
+                actions = decision.actions.len(),
+                margin = %margin,
+                margin_now = %margin_now,
+                remaining = %remaining,
+                "execution phase start"
+            );
             for (index, planned) in decision.actions.iter().enumerate() {
+                tracing::debug!(
+                    cycle = round,
+                    index,
+                    action = ?planned.action,
+                    coin = ?planned.coin,
+                    side = ?planned.side,
+                    size_usd = ?planned.size_usd,
+                    leverage = ?planned.leverage,
+                    stop_px = ?planned.stop_px,
+                    take_profit_px = ?planned.take_profit_px,
+                    "executing planned action"
+                );
                 // The book changes as this loop executes. Rebuild the venue view
                 // from the live ledger for every action, or the second close of a
                 // coin validates against the position the first close removed.
@@ -1169,6 +1317,15 @@ impl QueenLoop {
                             // judgement that chose the scoring key was choosing
                             // the rule, and it was measured unreliable.
                             let report = sizing::evidence_report(&coin, &memos);
+                            tracing::debug!(
+                                coin = %coin,
+                                sensed = report.sensed,
+                                covered = report.covered,
+                                long_votes = ?report.long_votes,
+                                short_votes = ?report.short_votes,
+                                side = ?intent.side,
+                                "evidence report"
+                            );
                             if !report.sensed {
                                 // The code refused this trade, so it is a code
                                 // veto: the dashboard's veto card reads this
@@ -1225,11 +1382,21 @@ impl QueenLoop {
                                 // put below the floor stays clamped so
                                 // `physical_validate` reports it.
                                 let floor = venue_view.min_notional(&coin);
-                                intent.size_usd = Some(if clamped < floor && size >= floor {
+                                let final_size = if clamped < floor && size >= floor {
                                     floor
                                 } else {
                                     clamped
-                                });
+                                };
+                                intent.size_usd = Some(final_size);
+                                tracing::debug!(
+                                    coin = %coin,
+                                    requested = %size,
+                                    agreements,
+                                    clamped = %clamped,
+                                    floor = %floor,
+                                    final_size = %final_size,
+                                    "sizing clamp"
+                                );
                             }
                         }
                     }
@@ -1244,6 +1411,18 @@ impl QueenLoop {
                     &view,
                 ) {
                     Ok(mut clamped) => {
+                        tracing::debug!(
+                            cycle = round,
+                            index,
+                            action = ?clamped.action,
+                            coin = ?clamped.coin,
+                            side = ?clamped.side,
+                            size_usd = ?clamped.size_usd,
+                            leverage = ?clamped.leverage,
+                            stop_px = ?clamped.stop_px,
+                            take_profit_px = ?clamped.take_profit_px,
+                            "physical validation passed"
+                        );
                         // A close is always the full position, sized at the
                         // current mark. The model may omit size_usd or repeat the
                         // position side, and entry notional drifts from market
@@ -1265,6 +1444,10 @@ impl QueenLoop {
                                 let position =
                                     self.ledger.read().await.positions.get(&symbol).cloned();
                                 let Some(position) = position else {
+                                    tracing::debug!(
+                                        symbol = %symbol,
+                                        "protection hold skipped: no position"
+                                    );
                                     continue;
                                 };
                                 let mark = marks.get(&symbol).copied();
@@ -1279,6 +1462,14 @@ impl QueenLoop {
                                 } else {
                                     u64::MAX
                                 };
+                                tracing::debug!(
+                                    symbol = %symbol,
+                                    mark = ?mark,
+                                    mark_age_secs = age,
+                                    requested_stop = ?clamped.stop_px,
+                                    requested_take_profit = ?clamped.take_profit_px,
+                                    "checking protection change"
+                                );
                                 match crate::agent::protection::check(
                                     &position,
                                     mark,
@@ -1311,8 +1502,20 @@ impl QueenLoop {
                                     continue;
                                 };
                                 if !change.changed {
+                                    tracing::debug!(
+                                        symbol = %symbol,
+                                        "protection unchanged"
+                                    );
                                     continue;
                                 }
+                                tracing::debug!(
+                                    symbol = %symbol,
+                                    old_stop = ?change.old_stop,
+                                    new_stop = ?clamped.stop_px,
+                                    old_take_profit = ?change.old_take_profit,
+                                    new_take_profit = ?clamped.take_profit_px,
+                                    "protection updated"
+                                );
                                 {
                                     if self.cfg.mode == "paper" {
                                         let ledger = self.ledger.read().await.clone();
@@ -1362,15 +1565,53 @@ impl QueenLoop {
                         let req = match req {
                             Ok(req) => req,
                             Err(reason) => {
+                                tracing::debug!(
+                                    cycle = round,
+                                    index,
+                                    coin = ?clamped.coin,
+                                    reason = %reason,
+                                    "order build refused"
+                                );
                                 if let Some(coin) = clamped.coin.as_deref() {
                                     self.record_code_veto(coin, &reason, decision_id);
                                 }
                                 continue;
                             }
                         };
+                        tracing::debug!(
+                            cycle = round,
+                            index,
+                            symbol = %req.symbol,
+                            side = ?req.side,
+                            qty = %req.qty,
+                            notional = %req.notional,
+                            leverage = req.leverage,
+                            reduce_only = req.reduce_only,
+                            client_order_id = ?req.client_order_id,
+                            stop_px = ?req.stop_px,
+                            take_profit_px = ?req.take_profit_px,
+                            "placing order"
+                        );
                         match self.exec.place(req).await {
                             Ok(fill) => {
+                                tracing::debug!(
+                                    cycle = round,
+                                    index,
+                                    symbol = %fill.symbol,
+                                    side = ?fill.side,
+                                    qty = %fill.qty,
+                                    price = %fill.price,
+                                    fee = %fill.fee,
+                                    leverage = fill.leverage,
+                                    "order filled"
+                                );
                                 if fill.qty.is_zero() {
+                                    tracing::debug!(
+                                        cycle = round,
+                                        index,
+                                        symbol = %fill.symbol,
+                                        "zero fill; order skipped"
+                                    );
                                     let _ = self.memory.append_journal(
                                         "hold",
                                         clamped.coin.as_deref(),
@@ -1421,6 +1662,17 @@ impl QueenLoop {
                                     applied
                                 };
                                 let cash_after = self.ledger.read().await.cash;
+                                tracing::debug!(
+                                    cycle = round,
+                                    index,
+                                    symbol = %fill.symbol,
+                                    applied = applied.is_ok(),
+                                    error = ?applied.as_ref().err(),
+                                    cash_before = %cash_before,
+                                    cash_after = %cash_after,
+                                    released = %released,
+                                    "fill applied to the ledger"
+                                );
                                 if applied.is_ok() {
                                     remaining += released;
                                 }
@@ -1449,6 +1701,16 @@ impl QueenLoop {
                                     });
                                     let (edge, stated) = exit_score(thesis.as_ref(), &clamped);
                                     let pnl = cash_after - cash_before;
+                                    tracing::debug!(
+                                        cycle = round,
+                                        index,
+                                        coin = ?clamped.coin,
+                                        action = ?clamped.action,
+                                        edge = %edge.as_str(),
+                                        stated_confidence = ?stated,
+                                        pnl = %pnl,
+                                        "reduction realised pnl"
+                                    );
                                     // A trim that leaves a position is a partial exit: its
                                     // PnL belongs in edge attribution but must not advance the
                                     // evolution cadence or score the same entry twice. A close
@@ -1586,6 +1848,14 @@ impl QueenLoop {
                                 );
                             }
                             Err(err) => {
+                                tracing::debug!(
+                                    cycle = round,
+                                    index,
+                                    coin = ?clamped.coin,
+                                    symbol = ?clamped.coin,
+                                    error = %err,
+                                    "order placement failed"
+                                );
                                 // The venue may have moved without the engine
                                 // (a rejected order is not a no-op). Ask it
                                 // what is true before the next decision.
@@ -1611,6 +1881,14 @@ impl QueenLoop {
                         }
                     }
                     Err(reason) => {
+                        tracing::debug!(
+                            cycle = round,
+                            index,
+                            coin = ?intent.coin,
+                            action = ?intent.action,
+                            reason = reason.code(),
+                            "physical validation refused"
+                        );
                         if let Some(coin) = intent.coin.as_deref() {
                             if reason == RejectReason::NoPosition {
                                 // The guard may have closed the coin while the
@@ -1675,6 +1953,18 @@ impl QueenLoop {
             }
         }
 
+        let final_equity = self.ledger.read().await.equity(&marks);
+        let final_cash = self.ledger.read().await.cash;
+        let final_positions = self.ledger.read().await.positions.len();
+        tracing::debug!(
+            cycle = round,
+            decision_id = decision_id.unwrap_or(0),
+            actions = decision.actions.len(),
+            equity = %final_equity,
+            cash = %final_cash,
+            positions = final_positions,
+            "queen cycle end"
+        );
         self.bus.publish(
             "thought",
             serde_json::json!({ "rationale": decision.rationale }),
@@ -1702,7 +1992,14 @@ impl QueenLoop {
             .memory
             .recent_journal_kinds(&["code_veto"], 200)
             .unwrap_or_default();
-        for fault in diagnose::summarize(&entries, window, now, 3) {
+        let faults = diagnose::summarize(&entries, window, now, 3);
+        tracing::debug!(
+            vetoes = entries.len(),
+            faults = faults.len(),
+            window_secs = window,
+            "engine diagnostics"
+        );
+        for fault in faults {
             let key = format!("diagnosis:last:{}", diagnose::meta_key(&fault.reason));
             let last = self.memory.meta(&key).ok().flatten();
             if !diagnose::should_report(last.as_deref(), now, window) {
@@ -1756,7 +2053,13 @@ impl QueenLoop {
             judge: self.judge.as_deref(),
             playbook_auto_approve: self.cfg.playbook_auto_approve,
         };
-        self.maker.propose_playbook(&ctx).await
+        let body = self.maker.propose_playbook(&ctx).await;
+        tracing::debug!(
+            marks = marks.len(),
+            response_chars = body.as_deref().map_or(0, |body| body.chars().count()),
+            "playbook proposal complete"
+        );
+        body
     }
 
     async fn decide_under(
@@ -1808,10 +2111,18 @@ impl QueenLoop {
             )
             && self.last_evolved.load(Ordering::Relaxed) != closed
         {
+            tracing::debug!(
+                closed,
+                samples,
+                brier,
+                "evolution due; proposing a playbook"
+            );
             let Some(body) = self.propose_playbook(marks).await else {
+                tracing::debug!("evolution proposal returned nothing");
                 return;
             };
             if body.trim().is_empty() {
+                tracing::debug!("evolution proposal was empty");
                 return;
             }
             let Ok(version) = evolution::propose_playbook_edit(
@@ -1820,9 +2131,15 @@ impl QueenLoop {
                 "queen proposal at cadence",
                 &[],
             ) else {
+                tracing::debug!("evolution proposal could not be stored");
                 return;
             };
             if self.cfg.playbook_auto_approve {
+                tracing::debug!(
+                    version,
+                    body_chars = body.chars().count(),
+                    "playbook auto-approved"
+                );
                 if let Err(err) = self.memory.save_playbook_version(&Playbook {
                     version,
                     body: body.clone(),
@@ -1861,6 +2178,11 @@ impl QueenLoop {
                 .set_meta("evolution:last_closed", &closed.to_string());
             let window = evolution::ShadowWindow::new(version, body, self.cfg.shadow_trades)
                 .with_fee_bps(self.cfg.sim_fee_bps);
+            tracing::debug!(
+                version,
+                shadow_trades = self.cfg.shadow_trades,
+                "playbook shadow window started"
+            );
             let _ = self.memory.save_shadow(Some(&window));
             *self.shadow.lock().await = Some(window);
             self.bus.publish(
@@ -1895,6 +2217,15 @@ impl QueenLoop {
         let version = window.version;
         let body = window.body.clone();
         let current = self.memory.current_playbook().map_or(0, |p| p.version);
+        tracing::debug!(
+            version,
+            live_pnl = %live_result.pnl,
+            live_trades = live_result.trades,
+            candidate_pnl = %candidate_result.pnl,
+            candidate_trades = candidate_result.trades,
+            current_version = current,
+            "shadow window evaluated"
+        );
         // A candidate that never traded cannot beat the live book.
         let should_promote = candidate_result.trades > 0
             && evolution::promote(
@@ -1921,6 +2252,13 @@ impl QueenLoop {
         } else {
             "discarded"
         };
+        tracing::debug!(
+            version,
+            status,
+            live_pnl = %live_result.pnl,
+            candidate_pnl = %candidate_result.pnl,
+            "shadow decision"
+        );
         let _ = self.memory.append_journal(
             "playbook_change",
             None,
@@ -2250,6 +2588,7 @@ impl QueenLoop {
                     tracing::warn!("owner flatten closed {closed} position(s)");
                 }
                 _ = reconcile.tick() => {
+                    tracing::debug!("reconcile tick");
                     self.reconcile().await;
                 }
                 _ = tick.tick() => {
@@ -2258,6 +2597,7 @@ impl QueenLoop {
                     // the venue before the guard acts on a book that might be
                     // a phantom.
                     if self.reconcile_due.swap(false, Ordering::Relaxed) {
+                        tracing::debug!("guard requested a reconcile");
                         self.reconcile().await;
                     }
                     self.refresh_position_marks().await;
@@ -2408,6 +2748,11 @@ impl QueenLoop {
                                 if let Some(last) = candles.last() {
                                     if let Some(prev) = last_candle.get(symbol) {
                                         if *prev != last.open_time {
+                                            tracing::debug!(
+                                                symbol,
+                                                open_time = last.open_time,
+                                                "trigger: candle close"
+                                            );
                                             due = true;
                                         }
                                     }
@@ -2425,6 +2770,14 @@ impl QueenLoop {
                                     let atr = triggers::atr(&candles, 14);
                                     if let Some(prev) = prev_mark {
                                         if triggers::moved(prev, price, atr, self.cfg.move_atr) {
+                                            tracing::debug!(
+                                                symbol,
+                                                previous = %prev,
+                                                price = %price,
+                                                atr = ?atr,
+                                                move_atr = self.cfg.move_atr,
+                                                "trigger: atr move"
+                                            );
                                             due = true;
                                         }
                                     }
@@ -2435,6 +2788,14 @@ impl QueenLoop {
                                             atr,
                                             self.cfg.stop_proximity_atr,
                                         ) {
+                                            tracing::debug!(
+                                                symbol,
+                                                price = %price,
+                                                stop = %stop,
+                                                atr = ?atr,
+                                                proximity_atr = self.cfg.stop_proximity_atr,
+                                                "trigger: stop proximity"
+                                            );
                                             due = true;
                                         }
                                     }
@@ -2450,6 +2811,12 @@ impl QueenLoop {
                                 if is_position {
                                     if let Some(prev) = prev {
                                         if triggers::funding_flipped(prev, funding.rate) {
+                                            tracing::debug!(
+                                                symbol,
+                                                previous = %prev,
+                                                rate = %funding.rate,
+                                                "trigger: funding flip"
+                                            );
                                             due = true;
                                         }
                                     }
@@ -2472,6 +2839,11 @@ impl QueenLoop {
                                     })
                                 })
                             {
+                                tracing::debug!(
+                                    items = items.len(),
+                                    first = %crate::redact::redact(&first.title),
+                                    "trigger: material news"
+                                );
                                 due = true;
                             }
                             last_news_key = Some(key);
@@ -2510,6 +2882,16 @@ impl QueenLoop {
                             self.cycle_with(venue.as_ref(), margin, review_due).await;
                         let (tokens, cost) =
                             cycle_cost(self.spend.as_deref(), tokens_before, spent_before);
+                        tracing::debug!(
+                            review_due,
+                            elapsed_ms = u64::try_from(started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX),
+                            actions = decision.actions.len(),
+                            rationale = %crate::redact::redact(&decision.rationale),
+                            tokens,
+                            cost = %cost,
+                            "cycle complete"
+                        );
                         let outcome = if decision
                             .actions
                             .iter()

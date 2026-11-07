@@ -156,7 +156,16 @@ impl Memory {
                 decision_id
             ],
         )?;
-        Ok(conn.last_insert_rowid())
+        let id = conn.last_insert_rowid();
+        tracing::debug!(
+            id,
+            kind,
+            coin = ?coin,
+            decision_id = ?decision_id,
+            chars = text.chars().count(),
+            "journal appended"
+        );
+        Ok(id)
     }
 
     /// Save the paper account under a mode-scoped key. Live mode is
@@ -514,7 +523,14 @@ impl Memory {
             "INSERT INTO decisions (ts, rationale, actions) VALUES (?1, ?2, ?3)",
             params![now(), decision.rationale, actions],
         )?;
-        Ok(conn.last_insert_rowid())
+        let id = conn.last_insert_rowid();
+        tracing::debug!(
+            id,
+            actions = decision.actions.len(),
+            rationale_chars = decision.rationale.chars().count(),
+            "decision recorded"
+        );
+        Ok(id)
     }
 
     pub fn decision_count(&self) -> rusqlite::Result<i64> {
@@ -880,6 +896,7 @@ impl Memory {
             "INSERT INTO queen_trades (ts, coin, edge_class, pnl) VALUES (?1, ?2, ?3, ?4)",
             params![now(), coin, edge_class, pnl.to_string()],
         )?;
+        tracing::debug!(coin, edge_class, pnl = %pnl, "closed trade recorded");
         Ok(())
     }
 
@@ -967,7 +984,17 @@ impl Memory {
                 outcome,
             ],
         )?;
-        Ok(conn.last_insert_rowid())
+        let id = conn.last_insert_rowid();
+        tracing::debug!(
+            id,
+            tokens,
+            cost = %cost,
+            duration_ms,
+            actions,
+            outcome,
+            "cycle recorded"
+        );
+        Ok(id)
     }
 
     pub fn recent_cycles(&self, n: usize) -> rusqlite::Result<Vec<CycleRow>> {

@@ -140,6 +140,7 @@ impl BinanceExecutor {
         let mut last = ExchangeError::Other(format!("binance public {path}: no attempt"));
         for attempt in 0..3 {
             self.limiter.acquire().await;
+            tracing::debug!(path, attempt, "venue public request");
             match self.client.get(&url).send().await {
                 Ok(resp) => {
                     let status = resp.status();
@@ -192,6 +193,12 @@ impl BinanceExecutor {
         } else {
             format!("{query}&timestamp={ts}&recvWindow={RECV_WINDOW_MS}")
         };
+        tracing::debug!(
+            method = ?method,
+            path,
+            query = %crate::redact::redact(&query),
+            "venue signed request"
+        );
         let signed = signed_query(&self.api_secret, &query);
         let url = format!("{}{path}", self.base.trim_end_matches('/'));
         self.limiter.acquire().await;
@@ -204,13 +211,34 @@ impl BinanceExecutor {
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .body(signed),
         };
-        let resp = request
+        let resp = match request
             .header("X-MBX-APIKEY", &self.api_key)
             .send()
             .await
-            .map_err(|e| ExchangeError::Transport(e.to_string()))?;
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                tracing::debug!(
+                    method = ?method,
+                    path,
+                    error = %err,
+                    "venue transport failure"
+                );
+                return Err(ExchangeError::Transport(err.to_string()));
+            }
+        };
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let preview: String = body.chars().take(4_000).collect();
+            tracing::debug!(
+                method = ?method,
+                path,
+                status = %status,
+                body = %crate::redact::redact(&preview),
+                "venue signed response"
+            );
+        }
         if !status.is_success() {
             // A rejected timestamp means the measured offset is wrong; drop it
             // so the next call re-measures instead of failing forever.
@@ -315,6 +343,14 @@ impl BinanceExecutor {
 
         let cap = self.bracket_cap(symbol, notional).await.unwrap_or(leverage);
         let effective = leverage.min(cap).max(1.0);
+        tracing::debug!(
+            symbol,
+            requested_leverage = leverage,
+            bracket_cap = cap,
+            effective_leverage = effective,
+            notional = %notional,
+            "venue leverage prepared"
+        );
         let lev = format!("symbol={symbol}&leverage={}", effective.round() as i64);
         match self
             .signed(SignedMethod::Post, "/fapi/v1/leverage", &lev)
@@ -461,6 +497,16 @@ enum SignedMethod {
     Delete,
 }
 
+impl std::fmt::Debug for SignedMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Get => f.write_str("GET"),
+            Self::Post => f.write_str("POST"),
+            Self::Delete => f.write_str("DELETE"),
+        }
+    }
+}
+
 async fn backoff(attempt: u32) {
     // Enough to clear a burst without holding a cycle for long.
     let ms = match attempt {
@@ -501,6 +547,16 @@ impl Executor for BinanceExecutor {
     }
 
     async fn place(&self, req: OrderReq) -> Result<Fill, ExchangeError> {
+        tracing::debug!(
+            symbol = %req.symbol,
+            side = ?req.side,
+            qty = %req.qty,
+            notional = %req.notional,
+            leverage = req.leverage,
+            reduce_only = req.reduce_only,
+            client_order_id = ?req.client_order_id,
+            "venue order"
+        );
         // A reduction is an exit: it must not change margin type or leverage.
         // Beyond the semantics, `prepare` spends three signed calls inside the
         // execution lock on the way out of a position.
@@ -602,6 +658,14 @@ impl Executor for BinanceExecutor {
         stop_px: Option<Decimal>,
         take_profit_px: Option<Decimal>,
     ) -> Result<(), ExchangeError> {
+        tracing::debug!(
+            symbol,
+            ?side,
+            qty = %qty,
+            stop = ?stop_px,
+            take_profit = ?take_profit_px,
+            "venue protection sync"
+        );
         let query = format!("symbol={symbol}");
         // Cancel first, always: an add or a re-open that placed a second
         // close-all order would otherwise be closed by the stale one. Algo

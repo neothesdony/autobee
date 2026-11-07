@@ -346,8 +346,40 @@ pub async fn call_named(
 }
 
 pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<ToolOutput, ToolError> {
+    tracing::debug!(
+        target: crate::agent::brain::BRAIN_LOG_TARGET,
+        tool = name.as_str(),
+        worker = ctx.worker,
+        arguments = %crate::redact::redact(&args.to_string()),
+        "tool call"
+    );
     let result = call_inner(name, args, ctx).await;
     let useful = matches!(&result, Ok(out) if returned_data(out));
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        match &result {
+            Ok(out) => {
+                let rendered = out.0.to_string();
+                let preview: String = rendered.chars().take(1_000).collect();
+                tracing::debug!(
+                    target: crate::agent::brain::BRAIN_LOG_TARGET,
+                    tool = name.as_str(),
+                    useful,
+                    chars = rendered.chars().count(),
+                    result = %crate::redact::redact(&preview),
+                    "tool result"
+                );
+            }
+            Err(err) => {
+                tracing::debug!(
+                    target: crate::agent::brain::BRAIN_LOG_TARGET,
+                    tool = name.as_str(),
+                    code = ?err.code,
+                    error = %err.message,
+                    "tool failed"
+                );
+            }
+        }
+    }
     let _ = ctx.memory.bump_tool(name.as_str(), useful);
     if let Some(bus) = ctx.bus {
         let payload = match &result {

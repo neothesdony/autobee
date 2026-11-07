@@ -91,6 +91,7 @@ async fn pause(
 ) -> Result<Json<serde_json::Value>, (StatusCode, &'static str)> {
     let control = handle(&state, &headers)?;
     control.paused.store(true, Ordering::Relaxed);
+    tracing::debug!("owner paused the engine");
     // Reflect it on the board immediately: waiting for the next loop tick
     // would show "running" for up to a tick after the operator paused it.
     state.snapshot.write().await.paused = true;
@@ -107,6 +108,7 @@ async fn resume(
 ) -> Result<Json<serde_json::Value>, (StatusCode, &'static str)> {
     let control = handle(&state, &headers)?;
     control.paused.store(false, Ordering::Relaxed);
+    tracing::debug!("owner resumed the engine");
     state.snapshot.write().await.paused = false;
     state.bus.publish(
         "control",
@@ -123,6 +125,7 @@ async fn flatten(
     // Flattening is a pause too: nothing new opens while the book is being
     // closed, and nothing reopens until the owner resumes.
     control.paused.store(true, Ordering::Relaxed);
+    tracing::debug!("owner requested a flatten");
     state.snapshot.write().await.paused = true;
     control.flatten.notify_one();
     state.bus.publish(

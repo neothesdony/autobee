@@ -26,6 +26,21 @@ async fn main() -> anyhow::Result<()> {
     let _log_guard = init_tracing();
 
     let cfg = Config::from_env()?;
+    tracing::debug!(
+        mode = %cfg.mode,
+        exchange = %cfg.exchange,
+        dry_run = cfg.dry_run,
+        agent_enabled = cfg.agent_enabled,
+        perception_provider = %cfg.agent_provider,
+        deep_provider = %cfg.agent_deep_provider,
+        deep_model = %cfg.agent_deep_model,
+        review_min = cfg.agent_review_min,
+        tick_secs = cfg.agent_tick_secs,
+        archive_enabled = cfg.archive_enabled,
+        news_enabled = cfg.news_rss_enabled,
+        watchlist = ?cfg.agent_watchlist,
+        "configuration loaded"
+    );
     alerts::init(cfg.alert_webhook_url.as_deref());
     if !cfg.agent_enabled {
         tracing::info!("{}", runtime::boot_line());
@@ -72,6 +87,10 @@ async fn main() -> anyhow::Result<()> {
             Vec::new()
         }
     };
+    tracing::debug!(
+        instruments = instruments.len(),
+        "venue instruments loaded"
+    );
     // The venue's step sizes, so the paper path rounds a quantity the way the
     // live venue does. A paper fill at a quantity the venue would reject
     // would make paper predict live wrongly.
@@ -115,6 +134,11 @@ async fn main() -> anyhow::Result<()> {
 
     let venue = Arc::new(BinanceVenue::new(instruments, brackets));
     let venue_dyn: Arc<dyn VenueView> = venue;
+    tracing::debug!(
+        watchlist = ?watchlist,
+        count = watchlist.len(),
+        "watchlist resolved"
+    );
 
     let runtime = runtime::init(
         &cfg,
@@ -333,6 +357,11 @@ fn init_tracing() -> Option<tracing_appender::non_blocking::WorkerGuard> {
 /// produced 130,000 lines and 21MB a day and buried the 285 lines that
 /// actually mattered. The transport libraries are floored at `warn` so a
 /// debug run stays readable; everything the engine emits is still at `debug`.
+///
+/// The brain is the one exception worth knowing about: every prompt,
+/// response, tool call, worker memo and judge answer is logged at `debug`
+/// under `autobees::brain`, so it can be turned on by itself with
+/// `RUST_LOG=info,autobees::brain=debug`.
 fn log_filter() -> tracing_subscriber::EnvFilter {
     use tracing_subscriber::EnvFilter;
 

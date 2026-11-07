@@ -126,6 +126,15 @@ pub async fn judge_news(
         )
         .await
         .ok()?;
+    tracing::debug!(
+        target: crate::agent::brain::BRAIN_LOG_TARGET,
+        coin,
+        candidates = candidates.len(),
+        label = %ranking.label,
+        confidence = ranking.confidence,
+        probabilities = ?ranking.probabilities,
+        "news relevance ranking"
+    );
 
     let relevant: Vec<String> = titles
         .iter()
@@ -158,9 +167,18 @@ pub async fn judge_news(
         .ok()?
         .p;
 
+    let sentiment = news_direction(bullish);
+    tracing::debug!(
+        target: crate::agent::brain::BRAIN_LOG_TARGET,
+        coin,
+        relevant = ?relevant,
+        bullish,
+        sentiment,
+        "news direction"
+    );
     Some(NewsJudgement {
         relevant,
-        sentiment: news_direction(bullish),
+        sentiment,
     })
 }
 
@@ -171,6 +189,13 @@ pub async fn judge_news(
 /// apart — a failed perception is not evidence of an absence of an edge.
 pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Option<Perception> {
     let instructions = "Is there a tradable opportunity right now, or is there no edge?";
+    tracing::debug!(
+        target: crate::agent::brain::BRAIN_LOG_TARGET,
+        gate,
+        state = %crate::redact::redact(snapshot),
+        instructions,
+        "perception request"
+    );
     match judge
         .choice(snapshot, instructions, &["opportunity", "no_edge"])
         .await
@@ -187,7 +212,7 @@ pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Option<Pe
                         0.0
                     }
                 });
-            Some(Perception {
+            let perception = Perception {
                 opportunity,
                 confidence: choice.confidence,
                 flags: if opportunity >= gate {
@@ -195,9 +220,27 @@ pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Option<Pe
                 } else {
                     Vec::new()
                 },
-            })
+            };
+            tracing::debug!(
+                target: crate::agent::brain::BRAIN_LOG_TARGET,
+                label = %choice.label,
+                confidence = choice.confidence,
+                opportunity,
+                gate,
+                probabilities = ?choice.probabilities,
+                flags = ?perception.flags,
+                "perception result"
+            );
+            Some(perception)
         }
-        Err(_) => None,
+        Err(err) => {
+            tracing::debug!(
+                target: crate::agent::brain::BRAIN_LOG_TARGET,
+                error = %err,
+                "perception failed; the cycle is not gated"
+            );
+            None
+        }
     }
 }
 
@@ -233,15 +276,40 @@ impl HttpJudge {
 #[async_trait]
 impl Judge for HttpJudge {
     async fn noul(&self, state: &str, instructions: &str) -> Result<NoulOutcome, String> {
-        let response = self
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            question = "noul",
+            state = %crate::redact::redact(state),
+            instructions,
+            "judge request"
+        );
+        let response = match self
             .client
             .system_one(state, [("q", Question::noul(instructions))])
             .await
-            .map_err(|e| e.to_string())?;
-        response
+        {
+            Ok(response) => response,
+            Err(err) => {
+                tracing::debug!(
+                    target: crate::agent::brain::BRAIN_LOG_TARGET,
+                    question = "noul",
+                    error = %err,
+                    "judge request failed"
+                );
+                return Err(err.to_string());
+            }
+        };
+        let outcome = response
             .noul("q")
             .map(|answer| NoulOutcome { p: answer.noul })
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            question = "noul",
+            result = ?outcome,
+            "judge response"
+        );
+        outcome
     }
 
     async fn choice(
@@ -250,21 +318,49 @@ impl Judge for HttpJudge {
         instructions: &str,
         labels: &[&str],
     ) -> Result<ChoiceOutcome, String> {
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            question = "choice",
+            state = %crate::redact::redact(state),
+            instructions,
+            labels = ?labels,
+            "judge request"
+        );
         let criteria: Vec<(String, Option<typesafe_sdk::JsonContent>)> = labels
             .iter()
             .map(|label| ((*label).to_string(), None))
             .collect();
-        let response = self
+        let response = match self
             .client
             .system_one(state, [("q", Question::choice(instructions, criteria))])
             .await
-            .map_err(|e| e.to_string())?;
-        let answer = response.choice("q").map_err(|e| e.to_string())?;
-        Ok(ChoiceOutcome {
-            label: answer.choice.clone(),
-            confidence: answer.confidence,
-            probabilities: answer.probabilities.clone().into_iter().collect(),
-        })
+        {
+            Ok(response) => response,
+            Err(err) => {
+                tracing::debug!(
+                    target: crate::agent::brain::BRAIN_LOG_TARGET,
+                    question = "choice",
+                    error = %err,
+                    "judge request failed"
+                );
+                return Err(err.to_string());
+            }
+        };
+        let outcome = response
+            .choice("q")
+            .map(|answer| ChoiceOutcome {
+                label: answer.choice.clone(),
+                confidence: answer.confidence,
+                probabilities: answer.probabilities.clone().into_iter().collect(),
+            })
+            .map_err(|e| e.to_string());
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            question = "choice",
+            result = ?outcome,
+            "judge response"
+        );
+        outcome
     }
 }
 

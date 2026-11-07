@@ -79,6 +79,17 @@ impl Executor for SimExecutor {
                 req.symbol
             )));
         }
+        tracing::debug!(
+            symbol = %req.symbol,
+            side = ?req.side,
+            qty = %req.qty,
+            notional = %req.notional,
+            leverage = req.leverage,
+            reduce_only = req.reduce_only,
+            mark = %price,
+            fee_bps = %self.fee_bps,
+            "paper order"
+        );
         // The order's unit is the base quantity, computed once by the caller
         // at the price the decision was made on. Deriving it here from the
         // notional would price the fill at a second read of the feed and make
@@ -102,6 +113,16 @@ impl Executor for SimExecutor {
         };
         let notional = qty * price;
         let fee = notional * self.fee_bps / Decimal::from(10_000);
+        tracing::debug!(
+            symbol = %req.symbol,
+            side = ?req.side,
+            qty = %qty,
+            price = %price,
+            notional = %notional,
+            fee = %fee,
+            leverage = req.leverage,
+            "paper fill"
+        );
         Ok(Fill {
             symbol: req.symbol,
             side: req.side,

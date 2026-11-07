@@ -356,12 +356,14 @@ impl RssNews {
             return Vec::new();
         }
         if let Some(items) = self.cached() {
+            tracing::debug!(items = items.len(), "news cache hit");
             return items;
         }
 
         let now = now_secs();
         let started = Instant::now();
         let mut out = Vec::new();
+        tracing::debug!(feeds = self.feeds.len(), "news fetch start");
 
         // The feeds are fetched at the same time. One after another, every
         // feed queued behind the slowest one before it, so the aggregate
@@ -432,6 +434,11 @@ impl RssNews {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some((Instant::now(), out.clone()));
+        tracing::debug!(
+            items = out.len(),
+            elapsed = ?started.elapsed(),
+            "news fetch complete"
+        );
         out
     }
 }

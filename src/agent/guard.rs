@@ -113,21 +113,51 @@ impl Guard {
     /// Returns the fills; the caller applies them to the ledger.
     pub async fn run(&self, ledger: &Ledger, marks: &HashMap<String, Decimal>) -> Vec<Fill> {
         let mut fills = Vec::new();
+        tracing::debug!(
+            positions = ledger.positions.len(),
+            marks = marks.len(),
+            take_profit = self.take_profit,
+            "guard scan"
+        );
         for pos in ledger.positions.values() {
             let Some(mark) = marks.get(&pos.symbol).copied() else {
+                tracing::debug!(symbol = %pos.symbol, "guard skipped: no mark");
                 continue;
             };
             let exited =
                 stop_breached(pos, mark) || (self.take_profit && take_profit_reached(pos, mark));
+            tracing::debug!(
+                symbol = %pos.symbol,
+                ?mark,
+                ?pos.stop_px,
+                ?pos.take_profit_px,
+                exited,
+                "guard evaluated position"
+            );
             if !exited {
                 continue;
             }
-            if let Ok(fill) = self
+            match self
                 .exec
                 .place(close_order(pos, mark, guard_close_id(&pos.symbol)))
                 .await
             {
-                fills.push(fill);
+                Ok(fill) => {
+                    tracing::debug!(
+                        symbol = %fill.symbol,
+                        qty = %fill.qty,
+                        price = %fill.price,
+                        "guard close filled"
+                    );
+                    fills.push(fill);
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        symbol = %pos.symbol,
+                        error = %err,
+                        "guard close failed"
+                    );
+                }
             }
         }
         fills

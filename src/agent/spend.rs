@@ -85,6 +85,15 @@ impl SpendTracker {
         state.tokens = state
             .tokens
             .saturating_add(input_tokens.saturating_add(output_tokens));
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            input_tokens,
+            output_tokens,
+            cost = %cost,
+            spent_today = %state.cost,
+            tokens_today = state.tokens,
+            "spend charged"
+        );
         self.save(&state);
         cost
     }

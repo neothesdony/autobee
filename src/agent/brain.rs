@@ -8,6 +8,21 @@ use crate::agent::types::QueenDecision;
 use crate::archive::Archive;
 use crate::config::ReasoningEffort;
 
+/// The log target every brain event carries.
+///
+/// Brain output is the most useful thing to see when a decision looks wrong,
+/// and also the largest and most sensitive thing the engine produces. All of
+/// it is therefore `debug` only and shares one target, so an operator can turn
+/// on the brain alone with `RUST_LOG=info,autobees::brain=debug` without
+/// opening the transport stack's per-frame tracing.
+pub const BRAIN_LOG_TARGET: &str = "autobees::brain";
+
+/// JSON rendered for a debug field, with `KEY=value` secrets scrubbed the same
+/// way the journal and archive scrub them.
+fn redacted_json(value: &Value) -> String {
+    crate::redact::redact(&serde_json::to_string(value).unwrap_or_default())
+}
+
 #[derive(Debug, Clone)]
 pub struct Budget {
     pub steps: u32,
@@ -162,10 +177,27 @@ impl ChatTransport for HttpChat {
             if let Some(key) = &self.api_key {
                 request = request.bearer_auth(key);
             }
+            tracing::debug!(
+                target: BRAIN_LOG_TARGET,
+                model,
+                attempt,
+                messages = wire.len(),
+                tools = tools.len(),
+                body = %redacted_json(&body),
+                "brain request"
+            );
             match request.send().await {
                 Ok(resp) => {
-                    if retryable_status(resp.status()) && attempt < self.retries {
+                    let status = resp.status();
+                    if retryable_status(status) && attempt < self.retries {
                         attempt += 1;
+                        tracing::debug!(
+                            target: BRAIN_LOG_TARGET,
+                            model,
+                            attempt,
+                            status = status.as_u16(),
+                            "brain retrying after a transient status"
+                        );
                         tokio::time::sleep(RETRY_BACKOFF).await;
                         continue;
                     }
@@ -173,18 +205,57 @@ impl ChatTransport for HttpChat {
                 }
                 Err(err) if retryable_error(&err) && attempt < self.retries => {
                     attempt += 1;
+                    tracing::debug!(
+                        target: BRAIN_LOG_TARGET,
+                        model,
+                        attempt,
+                        error = %err,
+                        "brain retrying after a refused connection"
+                    );
                     tokio::time::sleep(RETRY_BACKOFF).await;
                 }
-                Err(err) => return Err(describe_error(&err, self.timeout)),
+                Err(err) => {
+                    let described = describe_error(&err, self.timeout);
+                    tracing::debug!(
+                        target: BRAIN_LOG_TARGET,
+                        model,
+                        error = %described,
+                        "brain transport failed"
+                    );
+                    return Err(described);
+                }
             }
         };
         let status = resp.status();
         if !status.is_success() {
-            let detail = resp.text().await.unwrap_or_default();
-            let detail: String = detail.chars().take(600).collect();
+            let detail: String = resp
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(600)
+                .collect();
+            tracing::debug!(
+                target: BRAIN_LOG_TARGET,
+                model,
+                status = %status,
+                body = %crate::redact::redact(&detail),
+                "brain returned an error status"
+            );
             return Err(format!("chat status {status}: {detail}"));
         }
-        let value: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let value: Value = match resp.json().await {
+            Ok(value) => value,
+            Err(err) => {
+                tracing::debug!(
+                    target: BRAIN_LOG_TARGET,
+                    model,
+                    error = %err,
+                    "brain response was not valid JSON"
+                );
+                return Err(err.to_string());
+            }
+        };
         let message = &value["choices"][0]["message"];
 
         let content = message["content"].as_str().map(ToString::to_string);
@@ -251,6 +322,17 @@ impl ChatTransport for HttpChat {
                 .or_else(|| value["usage"]["output_tokens"].as_u64())
                 .unwrap_or(0),
         };
+
+        tracing::debug!(
+            target: BRAIN_LOG_TARGET,
+            model,
+            status = %status,
+            input_tokens = usage.input_tokens,
+            output_tokens = usage.output_tokens,
+            tool_calls = tool_calls.len(),
+            response = %redacted_json(&value),
+            "brain response"
+        );
 
         Ok(ChatResponse {
             content,
@@ -366,14 +448,44 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             ..Default::default()
         });
         wire.extend(session.messages.iter().cloned());
-        let response = self
+        tracing::debug!(
+            target: BRAIN_LOG_TARGET,
+            model = %session.model,
+            messages = wire.len(),
+            system_chars = session.system.chars().count(),
+            prompt = %crate::redact::redact(
+                &serde_json::to_string(&wire.iter().map(message_json).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            ),
+            "brain plain completion request"
+        );
+        let response = match self
             .transport
             .complete(&session.model, &wire, &[])
             .await
-            .ok()?;
+        {
+            Ok(response) => response,
+            Err(err) => {
+                tracing::debug!(
+                    target: BRAIN_LOG_TARGET,
+                    model = %session.model,
+                    error = %err,
+                    "brain plain completion failed"
+                );
+                return None;
+            }
+        };
         if let Some(spend) = &self.spend {
             spend.charge(response.usage.input_tokens, response.usage.output_tokens);
         }
+        tracing::debug!(
+            target: BRAIN_LOG_TARGET,
+            model = %session.model,
+            input_tokens = response.usage.input_tokens,
+            output_tokens = response.usage.output_tokens,
+            content = response.content.as_deref().unwrap_or(""),
+            "brain plain completion response"
+        );
         response.content
     }
 
@@ -418,14 +530,50 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             } else {
                 self.definitions.as_slice()
             };
+            tracing::debug!(
+                target: BRAIN_LOG_TARGET,
+                model = %session.model,
+                step,
+                final_step,
+                messages = wire.len(),
+                tools = tools.len(),
+                system_chars = session.system.chars().count(),
+                "brain step request"
+            );
             let response = match self.transport.complete(&session.model, &wire, tools).await {
                 Ok(response) => response,
-                Err(err) => return QueenDecision::hold(format!("{TRANSPORT_PREFIX} {err}")),
+                Err(err) => {
+                    tracing::debug!(
+                        target: BRAIN_LOG_TARGET,
+                        model = %session.model,
+                        step,
+                        error = %err,
+                        "brain step transport failure"
+                    );
+                    return QueenDecision::hold(format!("{TRANSPORT_PREFIX} {err}"));
+                }
             };
+
+            tracing::debug!(
+                target: BRAIN_LOG_TARGET,
+                model = %session.model,
+                step,
+                input_tokens = response.usage.input_tokens,
+                output_tokens = response.usage.output_tokens,
+                tool_calls = response.tool_calls.len(),
+                content = response.content.as_deref().unwrap_or(""),
+                "brain step response"
+            );
 
             if let Some(spend) = &self.spend {
                 spend.charge(response.usage.input_tokens, response.usage.output_tokens);
                 if spend.remaining() <= Decimal::ZERO {
+                    tracing::debug!(
+                        target: BRAIN_LOG_TARGET,
+                        model = %session.model,
+                        step,
+                        "brain stopped by the daily spend cap"
+                    );
                     return QueenDecision::hold(DAILY_CAP_HOLD);
                 }
             }
@@ -443,6 +591,16 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                             .tools
                             .iter()
                             .any(|t| ToolName::parse(&call.name).is_some_and(|n| n == *t));
+                    tracing::debug!(
+                        target: BRAIN_LOG_TARGET,
+                        model = %session.model,
+                        step,
+                        tool = %call.name,
+                        tool_call_id = %call.id,
+                        allowed,
+                        arguments = %redacted_json(&call.arguments),
+                        "brain tool call"
+                    );
                     let result = if allowed {
                         match call_named(&call.name, call.arguments.clone(), ctx).await {
                             Ok(out) => out.0,
@@ -457,6 +615,14 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                             "error": { "code": "READ_ONLY", "message": "tool not allowed" }
                         })
                     };
+                    tracing::debug!(
+                        target: BRAIN_LOG_TARGET,
+                        model = %session.model,
+                        step,
+                        tool = %call.name,
+                        result = %redacted_json(&result),
+                        "brain tool result"
+                    );
                     session.messages.push(ChatMessage {
                         role: "tool".into(),
                         content: Some(result.to_string()),
@@ -468,6 +634,12 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             }
 
             let Some(content) = response.content else {
+                tracing::debug!(
+                    target: BRAIN_LOG_TARGET,
+                    model = %session.model,
+                    step,
+                    "brain returned neither content nor tool calls"
+                );
                 return QueenDecision::hold("parse failure");
             };
             session.messages.push(ChatMessage {
@@ -477,10 +649,30 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                 tool_call_id: None,
             });
             if let Some(decision) = parse_decision(&content) {
+                tracing::debug!(
+                    target: BRAIN_LOG_TARGET,
+                    model = %session.model,
+                    step,
+                    decision = %redacted_json(&serde_json::to_value(&decision).unwrap_or_default()),
+                    "brain decision parsed"
+                );
                 return decision;
             }
+            tracing::debug!(
+                target: BRAIN_LOG_TARGET,
+                model = %session.model,
+                step,
+                content = %crate::redact::redact(&content),
+                "brain reply was not a valid decision; repairing"
+            );
             return self.repair_decision(session).await;
         }
+        tracing::debug!(
+            target: BRAIN_LOG_TARGET,
+            model = %session.model,
+            steps = budget.steps,
+            "brain exhausted its step budget"
+        );
         QueenDecision::hold("step limit")
     }
 
@@ -500,9 +692,23 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             content: Some(REPAIR_NUDGE.into()),
             ..Default::default()
         });
+        tracing::debug!(
+            target: BRAIN_LOG_TARGET,
+            model = %session.model,
+            messages = wire.len(),
+            "brain repair request"
+        );
         let response = match self.transport.complete(&session.model, &wire, &[]).await {
             Ok(response) => response,
-            Err(err) => return QueenDecision::hold(format!("{TRANSPORT_PREFIX} {err}")),
+            Err(err) => {
+                tracing::debug!(
+                    target: BRAIN_LOG_TARGET,
+                    model = %session.model,
+                    error = %err,
+                    "brain repair transport failure"
+                );
+                return QueenDecision::hold(format!("{TRANSPORT_PREFIX} {err}"));
+            }
         };
         if let Some(spend) = &self.spend {
             spend.charge(response.usage.input_tokens, response.usage.output_tokens);
@@ -510,6 +716,12 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                 return QueenDecision::hold(DAILY_CAP_HOLD);
             }
         }
+        tracing::debug!(
+            target: BRAIN_LOG_TARGET,
+            model = %session.model,
+            content = response.content.as_deref().unwrap_or(""),
+            "brain repair response"
+        );
         response
             .content
             .as_deref()

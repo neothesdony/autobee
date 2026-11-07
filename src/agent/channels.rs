@@ -109,6 +109,16 @@ pub async fn collect(
     if max_workers == 0 || specs.is_empty() {
         return Vec::new();
     }
+    tracing::debug!(
+        target: crate::agent::brain::BRAIN_LOG_TARGET,
+        specs = specs.len(),
+        max_workers,
+        shifts = ?specs
+            .iter()
+            .map(|spec| format!("{}:{}", spec.name, spec.coin))
+            .collect::<Vec<_>>(),
+        "worker fan-out"
+    );
     let mut memos = Vec::with_capacity(specs.len());
     // `join_chunk` handles up to four futures, so chunk at four even when the
     // configured concurrency is higher.
@@ -121,6 +131,13 @@ pub async fn collect(
             record_memo(ctx, spec, memo);
         }
         memos.extend(chunk_memos);
+    }
+    for memo in &memos {
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            memo = %crate::redact::redact(memo.prompt_line().trim_end()),
+            "worker memo"
+        );
     }
     memos
 }

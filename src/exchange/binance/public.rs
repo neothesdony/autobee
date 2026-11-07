@@ -57,10 +57,12 @@ impl BinanceMarket {
         let mut last = ExchangeError::Other(format!("binance public {path}: no attempt"));
         for attempt in 0..3 {
             self.limiter.acquire().await;
+            tracing::debug!(path, attempt, ?query, "market request");
             match self.client.get(&url).query(query).send().await {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
+                        tracing::debug!(path, %status, "market response");
                         return resp
                             .json()
                             .await

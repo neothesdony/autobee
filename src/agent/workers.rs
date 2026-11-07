@@ -147,15 +147,21 @@ where
     let result = tokio::time::timeout(deadline, run).await;
     drop(permit);
 
-    Ok(match result {
-        Ok(mut memo) => {
-            memo.name.clone_from(&spec.name);
-            if memo.coin.is_empty() {
-                memo.coin.clone_from(&spec.coin);
-            }
-            memo
+    Ok(if let Ok(mut memo) = result {
+        memo.name.clone_from(&spec.name);
+        if memo.coin.is_empty() {
+            memo.coin.clone_from(&spec.coin);
         }
-        Err(_) => WorkerMemo {
+        memo
+    } else {
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            worker = %spec.name,
+            coin = %spec.coin,
+            deadline = ?deadline,
+            "worker missed its deadline"
+        );
+        WorkerMemo {
             name: spec.name.clone(),
             findings: "deadline".into(),
             numbers: HashMap::new(),
@@ -163,7 +169,7 @@ where
             missing: true,
             coin: spec.coin.clone(),
             ..Default::default()
-        },
+        }
     })
 }
 
@@ -216,6 +222,17 @@ impl WorkerService for BrainWorkerService {
             spec.deadline_ms = self.deadline_ms;
         }
 
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            worker = %spec.name,
+            coin = %spec.coin,
+            tools = ?spec.tools,
+            budget_tokens = spec.budget_tokens,
+            deadline_ms = spec.deadline_ms,
+            question = %crate::redact::redact(&spec.question),
+            "worker start"
+        );
+
         let pool = self.pool.clone();
         let chat = self.chat.clone();
         let model = self.model.clone();
@@ -223,7 +240,7 @@ impl WorkerService for BrainWorkerService {
         let judge = self.judge.clone();
         let run_spec = spec.clone();
 
-        match spawn_worker(&spec, &pool, async move {
+        if let Ok(memo) = spawn_worker(&spec, &pool, async move {
             let (spent_before, tokens_before) = spend
                 .as_ref()
                 .map_or((Decimal::ZERO, 0), |s| (s.spent(), s.tokens()));
@@ -273,6 +290,18 @@ impl WorkerService for BrainWorkerService {
                 .as_ref()
                 .map_or(Decimal::ZERO, |s| spend_delta(s.spent(), spent_before));
 
+            tracing::debug!(
+                target: crate::agent::brain::BRAIN_LOG_TARGET,
+                worker = %run_spec.name,
+                coin = %run_spec.coin,
+                confidence,
+                numbers = ?numbers,
+                tokens,
+                cost = %cost,
+                findings = %crate::redact::redact(&decision.rationale),
+                "worker memo"
+            );
+
             WorkerMemo {
                 name: run_spec.name.clone(),
                 findings: decision.rationale,
@@ -286,14 +315,21 @@ impl WorkerService for BrainWorkerService {
         })
         .await
         {
-            Ok(memo) => memo,
-            Err(_) => WorkerMemo {
+            memo
+        } else {
+            tracing::debug!(
+                target: crate::agent::brain::BRAIN_LOG_TARGET,
+                worker = %spec.name,
+                coin = %spec.coin,
+                "worker refused: pool exhausted"
+            );
+            WorkerMemo {
                 name: spec.name,
                 findings: "worker_cap".into(),
                 missing: true,
                 coin: spec.coin.clone(),
                 ..Default::default()
-            },
+            }
         }
     }
 }
@@ -364,6 +400,13 @@ fn collect_numbers(session: &Session) -> HashMap<String, f64> {
 /// Announce a worker before it runs, so the dashboard's staff card is live
 /// for both Queen-commissioned and channel fan-out workers.
 pub fn announce_spawn(ctx: &ToolCtx<'_>, spec: &WorkerSpec) {
+    tracing::debug!(
+        target: crate::agent::brain::BRAIN_LOG_TARGET,
+        worker = %spec.name,
+        coin = %spec.coin,
+        tools = ?spec.tools,
+        "worker announced"
+    );
     if let Some(bus) = ctx.bus {
         bus.publish(
             "worker_spawned",
@@ -380,6 +423,17 @@ pub fn announce_spawn(ctx: &ToolCtx<'_>, spec: &WorkerSpec) {
 pub fn record_memo(ctx: &ToolCtx<'_>, spec: &WorkerSpec, memo: &WorkerMemo) -> Option<i64> {
     let question = crate::redact::redact(&spec.question);
     let findings = crate::redact::redact(&memo.findings);
+    tracing::debug!(
+        target: crate::agent::brain::BRAIN_LOG_TARGET,
+        worker = %memo.name,
+        coin = %memo.coin,
+        missing = memo.missing,
+        confidence = memo.confidence,
+        tokens = memo.tokens,
+        cost = %memo.cost,
+        findings = %findings,
+        "worker memo recorded"
+    );
     if let Some(bus) = ctx.bus {
         bus.publish(
             "worker_memo",
