@@ -251,7 +251,10 @@ fn size_example(equity: Decimal) -> Decimal {
 /// The Queen's system prompt with the size example derived from the account
 /// equity. A hardcoded anchor is wrong for every account that is not 10,000,
 /// and a prompt example is the size the model is most likely to copy.
-fn system_prompt(equity: Decimal, live: bool) -> String {
+///
+/// Public so a live model comparison can drive the same prompt the engine
+/// renders, rather than a paraphrased copy that drifts from it.
+pub fn system_prompt(equity: Decimal, live: bool) -> String {
     let account = equity.max(Decimal::ZERO);
     // Two decimals for the label: a live equity carries more precision than a
     // prompt sentence needs. The size anchor is floored from the exact book.
