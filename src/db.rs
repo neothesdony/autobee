@@ -48,6 +48,16 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
             active  INTEGER NOT NULL DEFAULT 0
         );
 
+        CREATE TABLE IF NOT EXISTS queen_playbook_audit (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            version     INTEGER NOT NULL,
+            body_sha256 TEXT NOT NULL DEFAULT '',
+            reason      TEXT NOT NULL DEFAULT '',
+            actor       TEXT NOT NULL DEFAULT '',
+            created     INTEGER NOT NULL,
+            active      INTEGER NOT NULL DEFAULT 0
+        );
+
         CREATE TABLE IF NOT EXISTS queen_workers (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
             name     TEXT NOT NULL,
@@ -131,6 +141,15 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
         "queen_trades",
         "partial",
         "INTEGER NOT NULL DEFAULT 0",
+    )?;
+
+    // A playbook version is immutable: the hash lets an activation audit say
+    // exactly which body was live without trusting the mutable row.
+    add_column_if_missing(
+        conn,
+        "queen_playbook",
+        "body_sha256",
+        "TEXT NOT NULL DEFAULT ''",
     )?;
 
     // The evidence gate used to journal its refusals as `hold`, the same kind

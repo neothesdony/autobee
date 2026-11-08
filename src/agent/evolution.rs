@@ -4,7 +4,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::Signed;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::memory::{Memory, Playbook};
+use crate::agent::memory::{Memory, Playbook, PlaybookError};
 use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
 use crate::exchange::types::Fill;
 use crate::ledger::Ledger;
@@ -57,7 +57,7 @@ pub fn propose_playbook_edit(
     body: &str,
     reason: &str,
     evidence_trade_ids: &[String],
-) -> rusqlite::Result<i64> {
+) -> Result<i64, PlaybookError> {
     let versions = memory.playbook_versions()?;
     let next = versions.iter().map(|p| p.version).max().unwrap_or(0) + 1;
     let reason = if evidence_trade_ids.is_empty() {
@@ -90,7 +90,14 @@ pub fn shadow_run(
     marks: &[HashMap<String, Decimal>],
     starting_cash: Decimal,
 ) -> ShadowResult {
-    shadow_run_with_fees(version, trades, intents, marks, starting_cash, Decimal::ZERO)
+    shadow_run_with_fees(
+        version,
+        trades,
+        intents,
+        marks,
+        starting_cash,
+        Decimal::ZERO,
+    )
 }
 
 /// The replay with a fee rate. `fee_bps` is in basis points.

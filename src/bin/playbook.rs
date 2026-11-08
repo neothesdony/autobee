@@ -1,0 +1,111 @@
+//! Owner-facing playbook management.
+//!
+//! `playbook list` shows every stored version; `validate` checks a body
+//! against the same contract the engine enforces; `activate` is the one
+//! journaling command that makes a version live and exports the tracked copy.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use autobees::agent::memory::{Memory, export_playbook};
+use autobees::agent::playbook::validate_playbook_body;
+
+fn db_path() -> PathBuf {
+    PathBuf::from(
+        std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "data/autobees.sqlite".into()),
+    )
+}
+
+fn export_dir() -> PathBuf {
+    PathBuf::from(
+        std::env::var("PLAYBOOK_EXPORT_DIR").unwrap_or_else(|_| "docs/playbook".into()),
+    )
+}
+
+fn open_memory() -> Result<Memory, Box<dyn std::error::Error>> {
+    let path = db_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(Memory::open(Path::new(&path))?)
+}
+
+fn usage() -> ExitCode {
+    eprintln!(
+        "usage:\n  playbook list\n  playbook validate <file>\n  playbook activate <version> --reason <text>"
+    );
+    ExitCode::from(2)
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("playbook: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(command) = args.first().map(String::as_str) else {
+        return Ok(usage());
+    };
+    match command {
+        "list" => {
+            let memory = open_memory()?;
+            for book in memory.playbook_versions()? {
+                println!(
+                    "v{} active={} chars={} reason={}",
+                    book.version,
+                    book.active,
+                    book.body.chars().count(),
+                    book.reason
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "validate" => {
+            let Some(file) = args.get(1) else {
+                return Ok(usage());
+            };
+            let body = std::fs::read_to_string(file)?;
+            match validate_playbook_body(&body) {
+                Ok(()) => {
+                    println!("{file}: valid");
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(reasons) => {
+                    for reason in reasons {
+                        eprintln!("{file}: {reason}");
+                    }
+                    Ok(ExitCode::FAILURE)
+                }
+            }
+        }
+        "activate" => {
+            let Some(version) = args.get(1).and_then(|v| v.parse::<i64>().ok()) else {
+                return Ok(usage());
+            };
+            let reason = args
+                .iter()
+                .position(|a| a == "--reason")
+                .and_then(|i| args.get(i + 1))
+                .cloned()
+                .unwrap_or_else(|| "owner activation".into());
+            let memory = open_memory()?;
+            memory.activate_playbook(version, "owner", &reason)?;
+            let body = memory
+                .playbook_versions()?
+                .into_iter()
+                .find(|book| book.version == version)
+                .map(|book| book.body)
+                .unwrap_or_default();
+            export_playbook(version, &body, &export_dir())?;
+            println!("activated v{version}: {reason}");
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Ok(usage()),
+    }
+}

@@ -13,7 +13,7 @@ use crate::agent::channels;
 use crate::agent::diagnose;
 use crate::agent::evolution;
 use crate::agent::guard::Guard;
-use crate::agent::memory::{Memory, Playbook, Thesis};
+use crate::agent::memory::{Memory, Thesis};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, perceive};
 use crate::agent::risk::RiskContext;
@@ -2190,13 +2190,35 @@ impl QueenLoop {
             ) == evolution::PromoteDecision::Promote;
 
         if should_promote {
-            let _ = self.memory.save_playbook_version(&Playbook {
-                version,
-                body,
-                reason: "promoted by shadow A/B".into(),
-                created: 0,
-                active: true,
-            });
+            match self
+                .memory
+                .activate_playbook(version, "queen", "promoted by shadow A/B")
+            {
+                Ok(()) => {
+                    let dir = std::env::var("PLAYBOOK_EXPORT_DIR").map_or_else(
+                        |_| std::path::PathBuf::from("data/playbook"),
+                        std::path::PathBuf::from,
+                    );
+                    if let Err(err) =
+                        crate::agent::memory::export_playbook(version, &body, &dir)
+                    {
+                        tracing::warn!(version, error = %err, "playbook export failed");
+                    }
+                    if let Some(archive) = &self.archive {
+                        archive.write_text(&format!("playbook/v{version}.md"), &body);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(version, error = %err, "playbook activation failed");
+                    let _ = self.memory.append_journal(
+                        "playbook_change",
+                        None,
+                        &format!("activation failed v{version}: {err}"),
+                        "auto",
+                        None,
+                    );
+                }
+            }
         }
         *guard = None;
         drop(guard);

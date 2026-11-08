@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, params};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::agent::metrics::ClosedTrade;
 use crate::agent::types::EdgeClass;
@@ -57,6 +58,60 @@ impl Default for Playbook {
             active: true,
         }
     }
+}
+
+/// Why a playbook write or activation was refused.
+#[derive(Debug)]
+pub enum PlaybookError {
+    Db(rusqlite::Error),
+    /// A version already exists with a different body. Versions are
+    /// immutable; a change needs a new version.
+    Immutable { version: i64 },
+    /// The body failed the section, length, or contradiction contract.
+    Validation(Vec<String>),
+}
+
+impl std::fmt::Display for PlaybookError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Db(err) => write!(f, "playbook database error: {err}"),
+            Self::Immutable { version } => write!(
+                f,
+                "playbook version {version} already exists with a different body"
+            ),
+            Self::Validation(reasons) => {
+                write!(f, "playbook validation failed: {}", reasons.join("; "))
+            }
+        }
+    }
+}
+
+impl std::error::Error for PlaybookError {}
+
+impl From<rusqlite::Error> for PlaybookError {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Db(err)
+    }
+}
+
+/// One audited activation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaybookAudit {
+    pub id: i64,
+    pub version: i64,
+    pub body_sha256: String,
+    pub reason: String,
+    pub actor: String,
+    pub created: i64,
+    pub active: bool,
+}
+
+/// Write a playbook body to `dir/vN.md`. The tracked copy lives under
+/// `docs/playbook`; the caller decides the directory so a test can use a temp
+/// dir and production can honour `PLAYBOOK_EXPORT_DIR`.
+pub fn export_playbook(version: i64, body: &str, dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(format!("v{version}.md")), body)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -413,28 +468,102 @@ impl Memory {
         Ok(rows.next().transpose()?.unwrap_or_default())
     }
 
-    pub fn save_playbook_version(&self, p: &Playbook) -> rusqlite::Result<()> {
+    pub fn save_playbook_version(&self, p: &Playbook) -> Result<(), PlaybookError> {
         let mut conn = self.guard();
         let tx = conn.transaction()?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT body FROM queen_playbook WHERE version = ?1",
+                params![p.version],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing.as_deref().is_some_and(|body| body != p.body) {
+            return Err(PlaybookError::Immutable { version: p.version });
+        }
         if p.active {
             tx.execute("UPDATE queen_playbook SET active = 0", [])?;
         }
+        let body_sha256 = hex::encode(Sha256::digest(p.body.as_bytes()));
         tx.execute(
-            "INSERT INTO queen_playbook (version, body, reason, created, active)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO queen_playbook (version, body, reason, created, active, body_sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(version) DO UPDATE SET
                 body = excluded.body,
                 reason = excluded.reason,
-                active = excluded.active",
+                active = excluded.active,
+                body_sha256 = excluded.body_sha256",
             params![
                 p.version,
                 p.body,
                 p.reason,
                 if p.created == 0 { now() } else { p.created },
-                i64::from(p.active)
+                i64::from(p.active),
+                body_sha256
             ],
         )?;
-        tx.commit()
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Activate one stored version after validating it. Deactivates every
+    /// other version and writes exactly one audit row. This does not write
+    /// files; callers that want the tracked copy also call
+    /// `export_playbook`.
+    pub fn activate_playbook(
+        &self,
+        version: i64,
+        actor: &str,
+        reason: &str,
+    ) -> Result<(), PlaybookError> {
+        let body: String = {
+            let conn = self.guard();
+            conn.query_row(
+                "SELECT body FROM queen_playbook WHERE version = ?1",
+                params![version],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?
+        };
+        crate::agent::playbook::validate_playbook_body(&body)
+            .map_err(PlaybookError::Validation)?;
+        let body_sha256 = hex::encode(Sha256::digest(body.as_bytes()));
+        let mut conn = self.guard();
+        let tx = conn.transaction()?;
+        tx.execute("UPDATE queen_playbook SET active = 0", [])?;
+        tx.execute(
+            "UPDATE queen_playbook SET active = 1 WHERE version = ?1",
+            params![version],
+        )?;
+        tx.execute(
+            "INSERT INTO queen_playbook_audit
+                (version, body_sha256, reason, actor, created, active)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+            params![version, body_sha256, reason, actor, now()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn playbook_audit(&self) -> rusqlite::Result<Vec<PlaybookAudit>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT id, version, body_sha256, reason, actor, created, active
+             FROM queen_playbook_audit ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(PlaybookAudit {
+                id: row.get(0)?,
+                version: row.get(1)?,
+                body_sha256: row.get(2)?,
+                reason: row.get(3)?,
+                actor: row.get(4)?,
+                created: row.get(5)?,
+                active: row.get::<_, i64>(6)? != 0,
+            })
+        })?;
+        rows.collect()
     }
 
     pub fn playbook_versions(&self) -> rusqlite::Result<Vec<Playbook>> {
@@ -675,8 +804,10 @@ fn now() -> i64 {
 /// tell a fresh price from yesterday's, which is exactly how a stale level
 /// gets copied into a new decision.
 fn stamp(ts: i64) -> String {
-    chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)
-        .map_or_else(|| ts.to_string(), |at| at.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+    chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0).map_or_else(
+        || ts.to_string(),
+        |at| at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+    )
 }
 
 /// How long ago a journal line was written, in the coarsest unit that still
