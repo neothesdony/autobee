@@ -199,7 +199,8 @@ impl BrainMaker {
             self.request_tokens,
             base.chars().count(),
             self.brain.tool_tokens(),
-        );
+        )
+        .min(self.context_tokens);
         self.memory
             .context_pack(None, budget, skip)
             .unwrap_or_default()
