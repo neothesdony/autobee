@@ -9,8 +9,9 @@ use crate::agent::perception::Judge;
 use crate::agent::workers::{WorkerService, WorkerSpec, announce_spawn, record_memo};
 use crate::archive::Archive;
 use crate::events::EventBus;
-use crate::exchange::types::{Executor, MarketApi, is_usdt_pair};
+use crate::exchange::types::{Candle, Executor, MarketApi, is_usdt_pair};
 use crate::ledger::Ledger;
+use crate::market::indicators::{TREND_TARGET_BARS, TrendReading};
 use crate::market::rss_news::NewsApi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -348,6 +349,46 @@ pub async fn call_named(
     call(tool, args, ctx).await
 }
 
+/// The `Indicators` result. Pure so the JSON contract is testable without a
+/// `ToolCtx`: a missing calibration must be `null`, never zeros or NaN.
+fn indicator_payload(candles: &[Candle], trend: Option<&TrendReading>) -> Value {
+    let closes: Vec<Decimal> = candles.iter().map(|c| c.close).collect();
+    let last = closes.last().copied().unwrap_or(Decimal::ZERO);
+    let ema20 = crate::market::indicators::ema(&closes, 20);
+    let ema20_prev = crate::market::indicators::ema(&closes[..closes.len().saturating_sub(1)], 20);
+    let ema20_slope_pct = match (ema20, ema20_prev) {
+        (Some(a), Some(b)) => crate::market::indicators::pct_change(a, b),
+        _ => None,
+    };
+    let close_vs_ema_pct = ema20.and_then(|a| crate::market::indicators::pct_change(last, a));
+    let range_position = crate::market::indicators::range_position(candles);
+    let atr14 = crate::market::indicators::atr(candles, 14);
+    // ATR as a share of price, not a change: `pct_change(atr, price)` would
+    // subtract the price and report a near -100% reading.
+    let atr_pct = (!last.is_zero()).then(|| atr14 / last * Decimal::from(100));
+    json!({
+        "sma20": crate::market::indicators::sma(&closes, 20).map(|d| d.to_string()),
+        "ema20": ema20.map(|d| d.to_string()),
+        "rsi14": crate::market::indicators::rsi(&closes, 14).map(|d| d.to_string()),
+        "atr14": atr14.to_string(),
+        "ema20_slope_pct": ema20_slope_pct.map(|d| d.to_string()),
+        "close_vs_ema_pct": close_vs_ema_pct.map(|d| d.to_string()),
+        "range_position": range_position.map(|d| d.to_string()),
+        "atr_pct": atr_pct.map(|d| d.to_string()),
+        "trend": match trend {
+            Some(t) => json!({
+                "level": t.level.to_string(),
+                "velocity_pct": t.velocity_pct,
+                "velocity_z": t.velocity_z,
+                "unc_pct": t.unc_pct,
+                "nis_mean": t.nis_mean,
+                "target_bars": TREND_TARGET_BARS,
+            }),
+            None => Value::Null,
+        },
+    })
+}
+
 pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<ToolOutput, ToolError> {
     tracing::debug!(
         target: crate::agent::brain::BRAIN_LOG_TARGET,
@@ -529,16 +570,27 @@ async fn call_inner(
             let coin = str_arg(&args, "coin")?;
             let tf = args.get("tf").and_then(Value::as_str).unwrap_or("15m");
             let candles = market
-                .candles(&coin, tf, 80)
+                .candles(&coin, tf, 200)
                 .await
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
-            let closes: Vec<Decimal> = candles.iter().map(|c| c.close).collect();
-            Ok(ToolOutput(json!({
-                "sma20": crate::market::indicators::sma(&closes, 20).map(|d| d.to_string()),
-                "ema20": crate::market::indicators::ema(&closes, 20).map(|d| d.to_string()),
-                "rsi14": crate::market::indicators::rsi(&closes, 14).map(|d| d.to_string()),
-                "atr14": crate::market::indicators::atr(&candles, 14).to_string(),
-            })))
+            // The trend horizon is always 1h: a 15m 1xATR stop leaves too
+            // little room for the round trip. Setup stays on the caller's tf.
+            let candles_1h = if tf == "1h" {
+                candles.clone()
+            } else {
+                market
+                    .candles(&coin, "1h", 200)
+                    .await
+                    .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?
+            };
+            let trend = match ctx.trend_cal {
+                Some(cache) => cache
+                    .get(market, &coin, "1h", TREND_TARGET_BARS)
+                    .await
+                    .and_then(|cal| crate::market::indicators::trend(&candles_1h, cal)),
+                None => None,
+            };
+            Ok(ToolOutput(indicator_payload(&candles, trend.as_ref())))
         }
         ToolName::News => {
             let topic = args
@@ -752,4 +804,65 @@ fn str_arg(args: &Value, key: &str) -> Result<String, ToolError> {
         .and_then(Value::as_str)
         .map(ToString::to_string)
         .ok_or_else(|| ToolError::new(ToolErrorCode::BadArgs, format!("missing string arg: {key}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exchange::types::Candle;
+    use crate::market::indicators::TrendReading;
+    use rust_decimal::prelude::FromPrimitive;
+
+    /// Deterministic LCG walk, same generator as the indicator tests.
+    fn walk(n: usize, vol: f64, seed: u64) -> Vec<Candle> {
+        let mut s = seed;
+        let mut p = 100_000.0_f64;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let u = ((s >> 11) as f64) / ((1u64 << 53) as f64);
+            let z = (u - 0.5) * 3.464_101_616_137_663;
+            p *= (vol * z).exp();
+            let d = Decimal::from_f64(p).unwrap();
+            out.push(Candle {
+                open_time: i as i64,
+                open: d,
+                high: d,
+                low: d,
+                close: d,
+                volume: Decimal::ZERO,
+            });
+        }
+        out
+    }
+
+    fn reading() -> TrendReading {
+        TrendReading {
+            level: Decimal::from(100_000),
+            velocity_pct: 0.1,
+            velocity_z: 1.5,
+            unc_pct: 0.4,
+            nis_mean: 0.9,
+        }
+    }
+
+    #[test]
+    fn no_calibration_emits_a_null_trend() {
+        let payload = indicator_payload(&walk(200, 0.006, 3), None);
+        assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
+        assert!(payload["ema20_slope_pct"].is_string());
+        assert!(payload["close_vs_ema_pct"].is_string());
+        assert!(payload["range_position"].is_string());
+        assert!(payload["atr_pct"].is_string());
+    }
+
+    #[test]
+    fn a_reading_is_emitted_with_its_target() {
+        let payload = indicator_payload(&walk(200, 0.006, 3), Some(&reading()));
+        assert_eq!(payload["trend"]["level"], "100000");
+        assert_eq!(payload["trend"]["target_bars"], json!(20.0));
+        assert_eq!(payload["trend"]["velocity_z"], json!(1.5));
+    }
 }
