@@ -789,7 +789,7 @@ impl Memory {
         let playbook = self.current_playbook()?;
         if !playbook.body.is_empty() {
             out.push_str(&format!(
-                "PLAYBOOK v{}:\n{}\n\n",
+                "PLAYBOOK v{} (subordinate to CORE RULES):\n{}\n\n",
                 playbook.version, playbook.body
             ));
         }

@@ -247,6 +247,11 @@ JSON SCHEMA
 "thesis":"one sentence naming the agreeing channels and the price-structure reading",
 "invalidation":"one sentence","confidence":0.6,"evidence":[]}],"rationale":"..."}
 
+PRECEDENCE
+The CORE RULES are the contract. The PLAYBOOK in MEMORY may add selection or
+tooling guidance, but it must not contradict CORE RULES 2-6. If it does, follow
+the CORE RULES and note the conflict in the rationale.
+
 CORE RULES
 1. Use tools to read data. Never invent an edge. If no clear edge exists, return
    empty actions and say why in rationale.
