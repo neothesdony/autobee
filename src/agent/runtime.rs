@@ -585,6 +585,7 @@ pub fn init(
         LoopConfig {
             agent_enabled: cfg.agent_enabled,
             max_positions: cfg.agent_max_positions,
+            max_risk_pct: cfg.agent_max_risk_pct,
             review_secs: cfg.agent_review_min * 60,
             tick_secs: cfg.agent_tick_secs,
             trigger_candle: cfg.agent_trigger_candle.clone(),
@@ -1003,12 +1004,17 @@ mod tests {
         let systems = transport.systems.lock().unwrap();
         assert!(systems.iter().any(|s| s.contains("MEMOS:")));
         assert!(systems.iter().any(|s| s.contains("price-structure")));
-        assert!(systems.iter().any(|s| s.contains(
-            "EVIDENCE (code arithmetic; an opposing channel is not a veto):"
-        )));
-        assert!(systems
-            .iter()
-            .any(|s| s.contains("long=[flow, price-structure]")));
+        assert!(
+            systems
+                .iter()
+                .any(|s| s
+                    .contains("EVIDENCE (code arithmetic; an opposing channel is not a veto):"))
+        );
+        assert!(
+            systems
+                .iter()
+                .any(|s| s.contains("long=[flow, price-structure]"))
+        );
         assert!(systems.iter().any(|s| s.contains("long=Allow")));
     }
 

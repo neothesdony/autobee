@@ -14,6 +14,7 @@ pub mod perception;
 pub mod playbook;
 pub mod position_view;
 pub mod protection;
+pub mod risk;
 pub mod runtime;
 pub mod sizing;
 pub mod spend;

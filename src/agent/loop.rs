@@ -16,6 +16,7 @@ use crate::agent::guard::Guard;
 use crate::agent::memory::{Memory, Playbook, Thesis};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, perceive};
+use crate::agent::risk::RiskContext;
 use crate::agent::sizing;
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
@@ -60,6 +61,8 @@ pub trait DecisionMaker: Send + Sync {
 pub struct LoopConfig {
     pub agent_enabled: bool,
     pub max_positions: usize,
+    /// The maximum loss from entry to stop, as a fraction of equity.
+    pub max_risk_pct: Decimal,
     pub review_secs: u64,
     pub tick_secs: u64,
     pub trigger_candle: String,
@@ -103,6 +106,7 @@ impl Default for LoopConfig {
         Self {
             agent_enabled: true,
             max_positions: 10,
+            max_risk_pct: Decimal::new(1, 2),
             review_secs: 3600,
             tick_secs: 10,
             trigger_candle: "15m".into(),
@@ -703,11 +707,7 @@ impl QueenLoop {
                 .is_some_and(|mark| crate::agent::guard::stop_breached(position, *mark))
         });
         let fills = guard.run(&ledger, &marks).await;
-        tracing::debug!(
-            breached,
-            fills = fills.len(),
-            "guard evaluated stops"
-        );
+        tracing::debug!(breached, fills = fills.len(), "guard evaluated stops");
         if breached && fills.is_empty() && self.exec.has_venue() {
             self.reconcile_due.store(true, Ordering::Relaxed);
         }
@@ -1228,6 +1228,7 @@ impl QueenLoop {
                 remaining = %remaining,
                 "execution phase start"
             );
+            let equity = self.ledger.read().await.equity(&marks);
             for (index, planned) in decision.actions.iter().enumerate() {
                 tracing::debug!(
                     cycle = round,
@@ -1403,12 +1404,24 @@ impl QueenLoop {
                 }
 
                 let view = FixedMargin(remaining);
+                let mark = intent
+                    .coin
+                    .as_ref()
+                    .and_then(|c| marks.get(c))
+                    .copied()
+                    .unwrap_or_default();
+                let risk = RiskContext {
+                    equity,
+                    mark,
+                    max_risk_pct: self.cfg.max_risk_pct,
+                };
                 match physical_validate(
                     intent.clone(),
                     &venue_view,
                     open_count,
                     self.cfg.max_positions,
                     &view,
+                    &risk,
                 ) {
                     Ok(mut clamped) => {
                         tracing::debug!(
@@ -1454,9 +1467,7 @@ impl QueenLoop {
                                 let updated_at = self.market_updated_at.load(Ordering::Relaxed);
                                 let age = if updated_at > 0 {
                                     u64::try_from(
-                                        chrono::Utc::now()
-                                            .timestamp()
-                                            .saturating_sub(updated_at),
+                                        chrono::Utc::now().timestamp().saturating_sub(updated_at),
                                     )
                                     .unwrap_or(u64::MAX)
                                 } else {
@@ -1485,11 +1496,7 @@ impl QueenLoop {
                                     crate::agent::protection::ProtectionDecision::Reject(
                                         reject,
                                     ) => {
-                                        self.record_code_veto(
-                                            &symbol,
-                                            reject.code(),
-                                            decision_id,
-                                        );
+                                        self.record_code_veto(&symbol, reject.code(), decision_id);
                                         continue;
                                     }
                                     crate::agent::protection::ProtectionDecision::Allow => {}
@@ -2127,7 +2134,9 @@ impl QueenLoop {
             }
             if let Err(reasons) = crate::agent::playbook::validate_playbook_body(&body) {
                 let text = format!("playbook proposal rejected: {}", reasons.join("; "));
-                let _ = self.memory.append_journal("hold", None, &text, "auto", None);
+                let _ = self
+                    .memory
+                    .append_journal("hold", None, &text, "auto", None);
                 return;
             }
             let Ok(version) = evolution::propose_playbook_edit(
@@ -3612,7 +3621,11 @@ mod tests {
         let specs = decision_specs(&decision, &std::collections::HashSet::new(), 2);
 
         assert_eq!(specs.len(), 6, "two coins x three channels");
-        assert!(specs.iter().all(|s| s.coin == "C0USDT" || s.coin == "C1USDT"));
+        assert!(
+            specs
+                .iter()
+                .all(|s| s.coin == "C0USDT" || s.coin == "C1USDT")
+        );
     }
 
     #[test]

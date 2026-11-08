@@ -122,6 +122,8 @@ pub struct Config {
     pub agent_daily_usd_cap: Decimal,
     pub agent_max_steps: u32,
     pub agent_max_positions: usize,
+    /// The maximum loss from entry to stop, as a fraction of equity.
+    pub agent_max_risk_pct: Decimal,
     pub agent_trigger_candle: String,
     pub agent_tick_secs: u64,
     pub agent_move_atr: f64,
@@ -292,6 +294,7 @@ impl Config {
             agent_daily_usd_cap: parse_or("AGENT_DAILY_USD_CAP", Decimal::from(2))?,
             agent_max_steps: parse_or("AGENT_MAX_STEPS", 10)?,
             agent_max_positions: parse_or("AGENT_MAX_POSITIONS", 10)?,
+            agent_max_risk_pct: parse_or("AGENT_MAX_RISK_PCT", Decimal::new(1, 2))?,
             agent_trigger_candle: get_or("AGENT_TRIGGER_CANDLE", "15m"),
             agent_tick_secs: parse_or("AGENT_TICK_SECS", 10)?,
             agent_move_atr: parse_or("AGENT_MOVE_ATR", 1.0)?,

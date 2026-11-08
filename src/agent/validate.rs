@@ -1,6 +1,7 @@
 use rust_decimal::Decimal;
 use serde_json::Value;
 
+use crate::agent::risk::RiskContext;
 use crate::agent::types::{Action, QueenDecision, QueenIntent};
 use crate::exchange::types::{Side, is_usdt_pair};
 
@@ -61,6 +62,9 @@ pub fn check_decision(decision: &QueenDecision) -> Result<(), Vec<String>> {
                 match intent.size_usd {
                     Some(size) if size > Decimal::ZERO => {}
                     _ => reasons.push(format!("actions[{i}]: size_usd must be positive")),
+                }
+                if intent.stop_px.is_none() {
+                    reasons.push(format!("actions[{i}]: stop_px required"));
                 }
             }
             Action::Trim | Action::Close => {
@@ -131,6 +135,11 @@ pub enum RejectReason {
     /// would open a new position while bypassing the position cap, which
     /// counts only `Open`.
     AddWithoutPosition,
+    /// An open or add did not name a stop. New risk without a stop is an
+    /// unbounded loss.
+    MissingStop,
+    /// The loss from entry to the declared stop exceeds the risk cap.
+    RiskTooHigh,
 }
 
 impl RejectReason {
@@ -146,6 +155,8 @@ impl RejectReason {
             Self::BadIntent => "bad_intent",
             Self::NoPosition => "no_position",
             Self::AddWithoutPosition => "add_without_position",
+            Self::MissingStop => "missing_stop",
+            Self::RiskTooHigh => "risk_too_high",
         }
     }
 }
@@ -158,6 +169,7 @@ pub fn physical_validate(
     open_count: usize,
     max_positions: usize,
     margin: &dyn MarginView,
+    risk: &RiskContext,
 ) -> Result<QueenIntent, RejectReason> {
     if intent.action == Action::Open && open_count >= max_positions {
         return Err(RejectReason::PositionCap);
@@ -226,6 +238,17 @@ pub fn physical_validate(
         };
         if initial_margin > margin.remaining() {
             return Err(RejectReason::InsufficientMargin);
+        }
+
+        // The stop is required, and the loss it implies is capped. This is the
+        // only place the account's equity and the coin's mark meet the intent,
+        // so it is the only place risk can be priced.
+        let stop = intent.stop_px.ok_or(RejectReason::MissingStop)?;
+        let side = intent.side.ok_or(RejectReason::BadIntent)?;
+        let risk_usd = crate::agent::risk::risk_at_stop(notional, risk.mark, stop, side)
+            .ok_or(RejectReason::BadIntent)?;
+        if risk.equity > Decimal::ZERO && risk_usd / risk.equity > risk.max_risk_pct {
+            return Err(RejectReason::RiskTooHigh);
         }
 
         // Round notional down to a whole number of lots (lot size in base units
