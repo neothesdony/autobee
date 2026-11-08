@@ -32,9 +32,17 @@ fn open_memory() -> Result<Memory, Box<dyn std::error::Error>> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  playbook list\n  playbook validate <file>\n  playbook activate <version> --reason <text>"
+        "usage:\n  playbook list\n  playbook validate <file>\n  playbook store <file> [--reason <text>]\n  playbook activate <version> [--reason <text>]"
     );
     ExitCode::from(2)
+}
+
+/// The value following a `--flag`.
+fn flag(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|arg| arg == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 
 fn main() -> ExitCode {
@@ -84,16 +92,35 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
             }
         }
+        "store" => {
+            let Some(file) = args.get(1) else {
+                return Ok(usage());
+            };
+            let reason = flag(&args, "--reason").unwrap_or_else(|| "owner store".into());
+            let body = std::fs::read_to_string(file)?;
+            let memory = open_memory()?;
+            let next = memory
+                .playbook_versions()?
+                .iter()
+                .map(|book| book.version)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            memory.save_playbook_version(&autobees::agent::memory::Playbook {
+                version: next,
+                body,
+                reason,
+                created: 0,
+                active: false,
+            })?;
+            println!("stored v{next}");
+            Ok(ExitCode::SUCCESS)
+        }
         "activate" => {
             let Some(version) = args.get(1).and_then(|v| v.parse::<i64>().ok()) else {
                 return Ok(usage());
             };
-            let reason = args
-                .iter()
-                .position(|a| a == "--reason")
-                .and_then(|i| args.get(i + 1))
-                .cloned()
-                .unwrap_or_else(|| "owner activation".into());
+            let reason = flag(&args, "--reason").unwrap_or_else(|| "owner activation".into());
             let memory = open_memory()?;
             memory.activate_playbook(version, "owner", &reason)?;
             let body = memory
