@@ -211,11 +211,7 @@ impl BinanceExecutor {
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .body(signed),
         };
-        let resp = match request
-            .header("X-MBX-APIKEY", &self.api_key)
-            .send()
-            .await
-        {
+        let resp = match request.header("X-MBX-APIKEY", &self.api_key).send().await {
             Ok(resp) => resp,
             Err(err) => {
                 tracing::debug!(

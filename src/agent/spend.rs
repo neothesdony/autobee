@@ -192,7 +192,12 @@ mod tests {
         assert!(saved.contains("\"tokens\":0"), "saved: {saved}");
         // The real day's row is still there until the tracker reads the
         // clock again.
-        assert!(memory.meta(&format!("spend:{}", today())).unwrap().is_some());
+        assert!(
+            memory
+                .meta(&format!("spend:{}", today()))
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(tracker.spent(), Decimal::ZERO);
     }
 }

@@ -112,7 +112,8 @@ impl BinanceMarket {
 }
 
 #[async_trait]
-impl MarketApi for BinanceMarket {    async fn candles(
+impl MarketApi for BinanceMarket {
+    async fn candles(
         &self,
         symbol: &str,
         interval: &str,
@@ -160,10 +161,7 @@ impl MarketApi for BinanceMarket {    async fn candles(
         // `/fapi/v1/ticker/price` has no mark, so paper and live would then
         // compare against different prices.
         let value = self
-            .get(
-                "/fapi/v1/ticker/24hr",
-                &[("symbol", symbol)],
-            )
+            .get("/fapi/v1/ticker/24hr", &[("symbol", symbol)])
             .await?;
         parse_ticker(&value).map_err(ExchangeError::Other)
     }

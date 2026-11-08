@@ -402,8 +402,7 @@ If there is no edge, return actions: [] and state why.";
 const FINAL_NUDGE: &str =
     "You have reached the step budget. Return ONLY the final JSON decision now. Do not call tools.";
 
-const REPAIR_NUDGE: &str =
-    "Your previous reply was not valid JSON. Return ONLY one valid JSON object matching the \
+const REPAIR_NUDGE: &str = "Your previous reply was not valid JSON. Return ONLY one valid JSON object matching the \
      decision schema, with no prose or markdown. Close every action object with `}` before \
      closing the actions array, and do not add trailing commas.";
 
@@ -459,11 +458,7 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             ),
             "brain plain completion request"
         );
-        let response = match self
-            .transport
-            .complete(&session.model, &wire, &[])
-            .await
-        {
+        let response = match self.transport.complete(&session.model, &wire, &[]).await {
             Ok(response) => response,
             Err(err) => {
                 tracing::debug!(
@@ -758,7 +753,9 @@ fn parse_decision(content: &str) -> Option<QueenDecision> {
 fn rebuild_decision_json(content: &str) -> Option<String> {
     let actions = rebuild_actions(content)?;
     let rationale = field_value(content, "rationale")?;
-    Some(format!(r#"{{"actions":{actions},"rationale":{rationale}}}"#))
+    Some(format!(
+        r#"{{"actions":{actions},"rationale":{rationale}}}"#
+    ))
 }
 
 /// The action objects from the `actions` array, scanned one `{...}` at a time.

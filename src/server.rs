@@ -132,7 +132,9 @@ async fn flatten(
         "control",
         serde_json::json!({ "action": "flatten", "paused": true }),
     );
-    Ok(Json(serde_json::json!({ "flatten": "requested", "paused": true })))
+    Ok(Json(
+        serde_json::json!({ "flatten": "requested", "paused": true }),
+    ))
 }
 
 async fn events(
@@ -192,7 +194,9 @@ mod tests {
 
     #[tokio::test]
     async fn control_without_a_token_is_disabled() {
-        let error = pause(State(state(None)), HeaderMap::new()).await.unwrap_err();
+        let error = pause(State(state(None)), HeaderMap::new())
+            .await
+            .unwrap_err();
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 

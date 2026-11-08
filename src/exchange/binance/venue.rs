@@ -89,13 +89,20 @@ impl VenueView for BinanceVenue {
     }
 
     fn position_qty(&self, symbol: &str) -> Decimal {
-        self.position_qtys.get(symbol).copied().unwrap_or(Decimal::ZERO)
+        self.position_qtys
+            .get(symbol)
+            .copied()
+            .unwrap_or(Decimal::ZERO)
     }
 
     /// The live venue reconciles against the venue, so there is no mark to
     /// read here: the entry price stands in until one is supplied.
     fn position_mark(&self, symbol: &str) -> Decimal {
-        let qty = self.position_qtys.get(symbol).copied().unwrap_or(Decimal::ZERO);
+        let qty = self
+            .position_qtys
+            .get(symbol)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
         if qty.is_zero() {
             return Decimal::ZERO;
         }

@@ -67,7 +67,10 @@ pub fn action_for(reason: &str) -> &'static str {
         "inspect the mark feed and AGENT_TICK_SECS"
     } else if reason.contains("stop") || reason.contains("protect") {
         "inspect guard sync and resting venue orders"
-    } else if reason.contains("margin") || reason.contains("notional") || reason.contains("leverage") {
+    } else if reason.contains("margin")
+        || reason.contains("notional")
+        || reason.contains("leverage")
+    {
         "review sizing against venue limits"
     } else {
         "inspect the veto and the playbook risk_model"

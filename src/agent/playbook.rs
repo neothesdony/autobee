@@ -53,9 +53,7 @@ pub fn validate_playbook_body(body: &str) -> Result<(), Vec<String>> {
 
     let words = body.split_whitespace().count();
     if words > MAX_WORDS {
-        reasons.push(format!(
-            "body is {words} words; the cap is {MAX_WORDS}"
-        ));
+        reasons.push(format!("body is {words} words; the cap is {MAX_WORDS}"));
     }
 
     let lower = body.to_lowercase();

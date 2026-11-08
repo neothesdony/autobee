@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use autobees::agent::memory::Memory;
 use autobees::agent::runtime;
 use autobees::agent::validate::VenueView;
@@ -87,10 +87,7 @@ async fn main() -> anyhow::Result<()> {
             Vec::new()
         }
     };
-    tracing::debug!(
-        instruments = instruments.len(),
-        "venue instruments loaded"
-    );
+    tracing::debug!(instruments = instruments.len(), "venue instruments loaded");
     // The venue's step sizes, so the paper path rounds a quantity the way the
     // live venue does. A paper fill at a quantity the venue would reject
     // would make paper predict live wrongly.
@@ -172,9 +169,7 @@ async fn main() -> anyhow::Result<()> {
         } else {
             tracing::error!("live boot could not read the venue account; trading paused");
             runtime.queen.paused.store(true, Ordering::Relaxed);
-            alerts::send(
-                "autobees: live boot could not read the venue account; trading paused",
-            );
+            alerts::send("autobees: live boot could not read the venue account; trading paused");
         }
     }
 
@@ -304,7 +299,8 @@ async fn serve_disabled(cfg: &Config) -> Result<()> {
 }
 
 /// Ctrl-C or Docker's SIGTERM.
-async fn shutdown_signal() {    #[cfg(unix)]
+async fn shutdown_signal() {
+    #[cfg(unix)]
     {
         let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("install SIGTERM handler");

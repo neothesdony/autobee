@@ -53,15 +53,13 @@ impl Channel {
                  \"metrics\":{{\"news_sentiment\":1}}}} where news_sentiment is \
                  1 (bullish), 0 (neutral), or -1 (bearish) for {coin}."
             ),
-            Self::SelfReview => {
-                "Review the calibration record only. Return \
+            Self::SelfReview => "Review the calibration record only. Return \
                  {\"actions\":[],\"rationale\":\"<Brier, sample count, hit rate, \
                  over/under-confidence>\",\"metrics\":{\"calibration_ok\":1}} where \
                  calibration_ok is 1 when recent calls are well calibrated, else 0. \
                  Do not restate trade rationales or journal conclusions; report the \
                  calibration numbers only."
-                    .to_string()
-            }
+                .to_string(),
         }
     }
 
@@ -90,11 +88,7 @@ pub fn spec_for(channel: Channel, coin: &str) -> WorkerSpec {
 
 /// The per-coin shifts. `SelfReview` runs once per decision, not per symbol.
 pub fn coin_channels() -> Vec<Channel> {
-    vec![
-        Channel::PriceStructure,
-        Channel::Positioning,
-        Channel::Flow,
-    ]
+    vec![Channel::PriceStructure, Channel::Positioning, Channel::Flow]
 }
 
 /// Run the shifts with bounded concurrency. Every spec is run (in chunks of at
