@@ -8,11 +8,13 @@ use crate::exchange::types::Side;
 ///
 /// A channel is one worker on one shift. It may report more than one key,
 /// but it casts ONE vote: the keys are added and the SIGN of that sum is
-/// the channel's vote. The positioning channel reads funding and open
-/// interest in the same shift, so letting it vote twice would let one
-/// reading count as two agreements.
+/// the channel's vote.
+///
+/// Funding is deliberately not a channel key. It is a sizing and telemetry
+/// input; letting it vote let one worker supply two channels of agreement
+/// when open interest was a singleton snapshot.
 const CHANNEL_KEYS: [(&str, &[&str]); 2] = [
-    ("positioning", &["funding_sign", "oi_delta_sign"]),
+    ("positioning", &["oi_delta_sign"]),
     ("flow", &["news_sentiment"]),
 ];
 
@@ -28,9 +30,6 @@ const PRICE_STRUCTURE_KEYS: [&str; 2] = ["trend", SETUP_KEY];
 /// for a short). The channel reports BOTH this and the direction, and the
 /// quorum counts each reading on its own side.
 pub const SETUP_KEY: &str = "setup";
-
-/// The key whose reported sign must be inverted before it joins the score.
-const INVERTED_KEY: &str = "funding_sign";
 
 /// How many channels must support a side before new risk is allowed.
 pub const MIN_AGREEMENTS: usize = 2;
@@ -90,14 +89,14 @@ impl EvidenceReport {
 /// Only memos about this coin count. Pooling every memo into every report
 /// would let one coin's evidence gate a different coin's trade.
 ///
-/// Each channel votes once per side. The positioning channel's keys are
-/// added and the SIGN of that sum is its vote. The price-structure channel
-/// is handled apart from the others because its two readings are
-/// complementary per side, not two numbers to add: a long is supported by a
-/// rising trend OR by a washed-out setup, and a short by a falling trend OR
-/// by an overbought setup. So it votes for a side when EITHER reading
-/// supports that side, and a coin that is rising AND overbought supports a
-/// long (on the trend) and a short (on the setup) at the same time.
+/// Each channel votes once per side. The positioning channel votes on open
+/// interest; funding is a sizing and telemetry input, not a quorum channel.
+/// The price-structure channel is handled apart from the others because its
+/// two readings are complementary per side, not two numbers to add: a long is
+/// supported by a rising trend OR by a washed-out setup, and a short by a
+/// falling trend OR by an overbought setup. So it votes for a side when
+/// EITHER reading supports that side, and a coin that is rising AND overbought
+/// supports a long (on the trend) and a short (on the setup) at the same time.
 pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
     let mut long_votes: Vec<&'static str> = Vec::new();
     let mut short_votes: Vec<&'static str> = Vec::new();
@@ -121,12 +120,7 @@ pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
             for key in keys {
                 if let Some(value) = memo.numbers.get(*key) {
                     spoke = true;
-                    let s = if *key == INVERTED_KEY {
-                        longs_favourable_funding_sign(*value)
-                    } else {
-                        sign(*value)
-                    };
-                    total += s;
+                    total += sign(*value);
                 }
             }
         }
