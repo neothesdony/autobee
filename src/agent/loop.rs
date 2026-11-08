@@ -93,6 +93,10 @@ pub struct LoopConfig {
     pub universe_max: usize,
     pub mode: String,
     pub start_cash: Decimal,
+    /// Where an activated version's tracked copy is written. Production
+    /// resolves `PLAYBOOK_EXPORT_DIR`, defaulting to `docs/playbook`; the
+    /// default here keeps tests out of the tracked docs tree.
+    pub playbook_export_dir: std::path::PathBuf,
     /// The paper fee rate in basis points. The shadow replay uses it so both
     /// books are compared net of the same fees the live path pays.
     pub sim_fee_bps: Decimal,
@@ -126,6 +130,7 @@ impl Default for LoopConfig {
             universe_max: 0,
             mode: "paper".into(),
             start_cash: Decimal::from(10_000),
+            playbook_export_dir: std::path::PathBuf::from("data/playbook"),
             sim_fee_bps: Decimal::from(4),
             perception_gate: 0.5,
             reconcile_secs: 300,
@@ -2195,13 +2200,11 @@ impl QueenLoop {
                 .activate_playbook(version, "queen", "promoted by shadow A/B")
             {
                 Ok(()) => {
-                    let dir = std::env::var("PLAYBOOK_EXPORT_DIR").map_or_else(
-                        |_| std::path::PathBuf::from("data/playbook"),
-                        std::path::PathBuf::from,
-                    );
-                    if let Err(err) =
-                        crate::agent::memory::export_playbook(version, &body, &dir)
-                    {
+                    if let Err(err) = crate::agent::memory::export_playbook(
+                        version,
+                        &body,
+                        &self.cfg.playbook_export_dir,
+                    ) {
                         tracing::warn!(version, error = %err, "playbook export failed");
                     }
                     if let Some(archive) = &self.archive {

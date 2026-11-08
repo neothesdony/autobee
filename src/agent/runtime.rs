@@ -610,6 +610,10 @@ pub fn init(
             universe_max: cfg.agent_universe_max,
             mode: cfg.mode.clone(),
             start_cash: cfg.start_cash,
+            playbook_export_dir: std::env::var("PLAYBOOK_EXPORT_DIR").map_or_else(
+                |_| std::path::PathBuf::from("docs/playbook"),
+                std::path::PathBuf::from,
+            ),
             sim_fee_bps: cfg.sim_fee_bps,
             perception_gate: cfg.agent_perception_gate,
             reconcile_secs: cfg.agent_reconcile_secs,

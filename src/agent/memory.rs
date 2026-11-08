@@ -481,6 +481,8 @@ impl Memory {
         if existing.as_deref().is_some_and(|body| body != p.body) {
             return Err(PlaybookError::Immutable { version: p.version });
         }
+        crate::agent::playbook::validate_playbook_body(&p.body)
+            .map_err(PlaybookError::Validation)?;
         if p.active {
             tx.execute("UPDATE queen_playbook SET active = 0", [])?;
         }
@@ -533,8 +535,8 @@ impl Memory {
         let tx = conn.transaction()?;
         tx.execute("UPDATE queen_playbook SET active = 0", [])?;
         tx.execute(
-            "UPDATE queen_playbook SET active = 1 WHERE version = ?1",
-            params![version],
+            "UPDATE queen_playbook SET active = 1, body_sha256 = ?1 WHERE version = ?2",
+            params![body_sha256, version],
         )?;
         tx.execute(
             "INSERT INTO queen_playbook_audit
