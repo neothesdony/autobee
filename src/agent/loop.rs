@@ -2125,6 +2125,11 @@ impl QueenLoop {
                 tracing::debug!("evolution proposal was empty");
                 return;
             }
+            if let Err(reasons) = crate::agent::playbook::validate_playbook_body(&body) {
+                let text = format!("playbook proposal rejected: {}", reasons.join("; "));
+                let _ = self.memory.append_journal("hold", None, &text, "auto", None);
+                return;
+            }
             let Ok(version) = evolution::propose_playbook_edit(
                 &self.memory,
                 &body,

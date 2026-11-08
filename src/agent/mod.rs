@@ -11,6 +11,7 @@ pub mod r#loop;
 pub mod memory;
 pub mod metrics;
 pub mod perception;
+pub mod playbook;
 pub mod position_view;
 pub mod protection;
 pub mod runtime;

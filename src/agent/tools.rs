@@ -624,6 +624,9 @@ async fn call_inner(
         }
         ToolName::PlaybookWrite => {
             let body = str_arg(&args, "body")?;
+            if let Err(reasons) = crate::agent::playbook::validate_playbook_body(&body) {
+                return Err(ToolError::new(ToolErrorCode::BadArgs, reasons.join("; ")));
+            }
             let reason = args
                 .get("reason")
                 .and_then(Value::as_str)

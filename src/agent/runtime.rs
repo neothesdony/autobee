@@ -374,6 +374,14 @@ fn auto_approve_pending_playbook(memory: &Memory, archive: Option<&Archive>) {
     };
     let version = candidate.version;
     let body = candidate.body.clone();
+    if let Err(reasons) = crate::agent::playbook::validate_playbook_body(&body) {
+        tracing::warn!(
+            version,
+            reasons = %reasons.join("; "),
+            "pending playbook failed validation; leaving it inactive"
+        );
+        return;
+    }
     if memory
         .save_playbook_version(&Playbook {
             active: true,
