@@ -85,8 +85,8 @@ pub struct LoopConfig {
     pub evolve_min_trades: u64,
     /// Calibration samples needed before a Brier score means anything.
     pub supersede_min_samples: i64,
-    /// Activate a Queen-proposed playbook immediately, skipping the shadow
-    /// A/B window. The owner opts in with `AGENT_PLAYBOOK_AUTO_APPROVE`.
+    /// Kept for compatibility. Queen proposals always shadow; this flag does
+    /// not permit activating one without the A/B window.
     pub playbook_auto_approve: bool,
     pub workers_per_decision: usize,
     pub watchlist: Vec<String>,
@@ -2120,44 +2120,6 @@ impl QueenLoop {
                 tracing::debug!("evolution proposal could not be stored");
                 return;
             };
-            if self.cfg.playbook_auto_approve {
-                tracing::debug!(
-                    version,
-                    body_chars = body.chars().count(),
-                    "playbook auto-approved"
-                );
-                if let Err(err) = self.memory.save_playbook_version(&Playbook {
-                    version,
-                    body: body.clone(),
-                    reason: "queen proposal auto-approved".into(),
-                    created: 0,
-                    active: true,
-                }) {
-                    tracing::warn!("playbook auto-approve failed: {err}");
-                    return;
-                }
-                if let Some(archive) = &self.archive {
-                    archive.write_text(&format!("playbook/v{version}.md"), &body);
-                }
-                self.last_evolved.store(closed, Ordering::Relaxed);
-                let _ = self
-                    .memory
-                    .set_meta("evolution:last_closed", &closed.to_string());
-                let _ = self.memory.append_journal(
-                    "playbook_change",
-                    None,
-                    &format!("auto-approved v{version} (owner policy)"),
-                    "auto",
-                    None,
-                );
-                self.bus.publish(
-                    "playbook_change",
-                    serde_json::json!({ "status": "auto_approved", "version": version }),
-                );
-                *self.shadow.lock().await = None;
-                let _ = self.memory.save_shadow(None);
-                return;
-            }
             self.last_evolved.store(closed, Ordering::Relaxed);
             let _ = self
                 .memory
@@ -2170,6 +2132,13 @@ impl QueenLoop {
                 "playbook shadow window started"
             );
             let _ = self.memory.save_shadow(Some(&window));
+            let _ = self.memory.append_journal(
+                "playbook_change",
+                None,
+                &format!("shadow started v{version}"),
+                "auto",
+                None,
+            );
             *self.shadow.lock().await = Some(window);
             self.bus.publish(
                 "playbook_change",

@@ -7,7 +7,7 @@ use tokio::sync::Mutex;
 
 use crate::agent::brain::{Budget, ChatToolBrain, ChatTransport, HttpChat, Session};
 use crate::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
-use crate::agent::memory::{Memory, Playbook};
+use crate::agent::memory::Memory;
 use crate::agent::perception::HttpJudge;
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::{ToolCtx, ToolName};
@@ -371,41 +371,17 @@ pub fn top_by_volume(
         .collect()
 }
 
-/// Activate a Queen playbook proposed while auto-approval was off, or before
-/// the process restarted. New proposals are activated inline in `maybe_evolve`.
-fn auto_approve_pending_playbook(memory: &Memory, archive: Option<&Archive>) {
-    let Ok(Some(candidate)) = memory.latest_inactive_queen_playbook() else {
-        return;
-    };
-    let version = candidate.version;
-    let body = candidate.body.clone();
-    if let Err(reasons) = crate::agent::playbook::validate_playbook_body(&body) {
+/// Surface a Queen playbook proposal left inactive by a restart. Queen
+/// proposals always shadow; this boot check never activates one.
+fn auto_approve_pending_playbook(memory: &Memory, _archive: Option<&Archive>) {
+    // Queen proposals always shadow. This function is kept as the boot-time
+    // check that surfaces a proposal left inactive by a restart.
+    if let Ok(Some(candidate)) = memory.latest_inactive_queen_playbook() {
         tracing::warn!(
-            version,
-            reasons = %reasons.join("; "),
-            "pending playbook failed validation; leaving it inactive"
+            version = candidate.version,
+            "queen playbook proposal left inactive for shadow review"
         );
-        return;
     }
-    if memory
-        .save_playbook_version(&Playbook {
-            active: true,
-            ..candidate
-        })
-        .is_err()
-    {
-        return;
-    }
-    if let Some(archive) = archive {
-        archive.write_text(&format!("playbook/v{version}.md"), &body);
-    }
-    let _ = memory.append_journal(
-        "playbook_change",
-        None,
-        &format!("auto-approved v{version} at boot (owner policy)"),
-        "auto",
-        None,
-    );
 }
 
 /// The perception judge `AGENT_PROVIDER` selects.

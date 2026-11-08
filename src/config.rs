@@ -146,8 +146,8 @@ pub struct Config {
     pub agent_shadow_trades: usize,
     pub agent_supersede_brier: f64,
     pub agent_supersede_min_samples: i64,
-    /// Activate the Queen's proposed playbook immediately instead of holding
-    /// it inactive until the shadow A/B window fills and passes.
+    /// Kept for compatibility. Queen proposals always shadow; this flag no
+    /// longer permits activating one without the A/B window.
     pub agent_playbook_auto_approve: bool,
     pub mode: String,
     pub start_cash: Decimal,

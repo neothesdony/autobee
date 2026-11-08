@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
-use crate::agent::memory::{Memory, Playbook};
+use crate::agent::memory::Memory;
 use crate::agent::perception::Judge;
 use crate::agent::workers::{WorkerService, WorkerSpec, announce_spawn, record_memo};
 use crate::archive::Archive;
@@ -493,9 +493,9 @@ async fn call_inner(
             }
             Ok(ToolOutput(json!(instruments)))
         }
-        ToolName::Positions => Ok(ToolOutput(json!(
-            crate::agent::position_view::view_all(ctx.ledger, ctx.marks)
-        ))),
+        ToolName::Positions => Ok(ToolOutput(json!(crate::agent::position_view::view_all(
+            ctx.ledger, ctx.marks
+        )))),
         ToolName::Equity => Ok(ToolOutput(json!(ctx.ledger.equity(ctx.marks)))),
         ToolName::History | ToolName::JournalRead => {
             let n = args.get("n").and_then(Value::as_u64).unwrap_or(20) as usize;
@@ -646,31 +646,9 @@ async fn call_inner(
                 ctx.memory, &body, reason, &evidence,
             )
             .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
-            let active = ctx.playbook_auto_approve;
-            if active {
-                ctx.memory
-                    .save_playbook_version(&Playbook {
-                        version,
-                        body: body.clone(),
-                        reason: format!("{reason} (auto-approved)"),
-                        created: 0,
-                        active: true,
-                    })
-                    .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
-                let _ = ctx.memory.append_journal(
-                    "playbook_change",
-                    None,
-                    &format!("auto-approved v{version} (playbook_write)"),
-                    "auto",
-                    None,
-                );
-                if let Some(bus) = ctx.bus {
-                    bus.publish(
-                        "playbook_change",
-                        json!({ "status": "auto_approved", "version": version }),
-                    );
-                }
-            }
+            // A Queen proposal always shadows. The tool stores it inactive;
+            // activation is the owner's call after the A/B window.
+            let active = false;
             if let Some(archive) = ctx.archive {
                 archive.write_text(&format!("playbook/v{version}.md"), &body);
             }
@@ -772,4 +750,3 @@ fn str_arg(args: &Value, key: &str) -> Result<String, ToolError> {
         .map(ToString::to_string)
         .ok_or_else(|| ToolError::new(ToolErrorCode::BadArgs, format!("missing string arg: {key}")))
 }
-
