@@ -290,6 +290,8 @@ pub fn returned_data(out: &ToolOutput) -> bool {
 }
 
 pub struct ToolCtx<'a> {
+    /// Per-symbol trend calibrations; `None` disables the `trend` reading.
+    pub trend_cal: Option<&'a crate::market::trend_cal::TrendCalCache>,
     pub memory: &'a Memory,
     pub market: Option<&'a dyn MarketApi>,
     pub executor: Option<&'a dyn Executor>,
@@ -316,6 +318,7 @@ impl ToolCtx<'_> {
     pub fn as_worker(&self) -> Self {
         Self {
             memory: self.memory,
+            trend_cal: self.trend_cal,
             market: self.market,
             executor: self.executor,
             ledger: self.ledger,

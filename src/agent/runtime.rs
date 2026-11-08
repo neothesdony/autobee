@@ -570,6 +570,7 @@ pub fn init(
     let guard = cfg
         .agent_enabled
         .then(|| crate::agent::guard::Guard::new(exec.clone()));
+    let trend_cal = Arc::new(crate::market::trend_cal::TrendCalCache::new());
     let mut queen = QueenLoop::new(
         memory,
         exec,
@@ -612,7 +613,8 @@ pub fn init(
         },
     )
     .with_workers(workers)
-    .with_spend(spend.clone());
+    .with_spend(spend.clone())
+    .with_trend_cal(trend_cal);
 
     if let Some(guard) = guard {
         queen = queen.with_guard(guard);
@@ -864,6 +866,7 @@ mod tests {
         let ctx = ToolCtx {
             memory: &memory,
             market: None,
+            trend_cal: None,
             executor: None,
             ledger: &ledger,
             marks: &marks,
@@ -898,6 +901,7 @@ mod tests {
         let ctx = ToolCtx {
             memory: &memory,
             market: None,
+            trend_cal: None,
             executor: None,
             ledger: &ledger,
             marks: &marks,
@@ -981,6 +985,7 @@ mod tests {
         let ctx = ToolCtx {
             memory: &memory,
             market: None,
+            trend_cal: None,
             executor: None,
             ledger: &ledger,
             marks: &marks,

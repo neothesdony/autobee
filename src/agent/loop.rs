@@ -32,6 +32,7 @@ use crate::events::EventBus;
 use crate::exchange::types::{Executor, MarketApi, OrderReq, Side};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
+use crate::market::trend_cal::TrendCalCache;
 use crate::snapshot::Snapshot;
 
 #[async_trait]
@@ -159,6 +160,8 @@ pub struct QueenLoop {
     pub ledger: Arc<RwLock<Ledger>>,
     pub marks: Arc<RwLock<HashMap<String, Decimal>>>,
     pub market: Option<Arc<dyn MarketApi>>,
+    /// Per-symbol trend calibrations shared by every tool call.
+    pub trend_cal: Option<Arc<TrendCalCache>>,
     pub venue: Option<Arc<dyn VenueView>>,
     pub workers: Option<Arc<dyn WorkerService>>,
     pub guard: Option<Guard>,
@@ -252,6 +255,7 @@ impl QueenLoop {
             ledger: Arc::new(RwLock::new(Ledger::default())),
             marks: Arc::new(RwLock::new(HashMap::new())),
             market: None,
+            trend_cal: None,
             venue: None,
             workers: None,
             guard: None,
@@ -287,6 +291,12 @@ impl QueenLoop {
     #[must_use]
     pub fn with_market(mut self, market: Arc<dyn MarketApi>) -> Self {
         self.market = Some(market);
+        self
+    }
+
+    #[must_use]
+    pub fn with_trend_cal(mut self, trend_cal: Arc<TrendCalCache>) -> Self {
+        self.trend_cal = Some(trend_cal);
         self
     }
 
@@ -1007,6 +1017,7 @@ impl QueenLoop {
             let ctx = ToolCtx {
                 memory: &self.memory,
                 market: self.market.as_deref(),
+                trend_cal: self.trend_cal.as_deref(),
                 executor: Some(&*self.exec),
                 ledger: &ledger_snapshot,
                 marks: &marks,
@@ -1043,6 +1054,7 @@ impl QueenLoop {
             let ctx = ToolCtx {
                 memory: &self.memory,
                 market: self.market.as_deref(),
+                trend_cal: self.trend_cal.as_deref(),
                 executor: Some(&*self.exec),
                 ledger: &ledger_snapshot,
                 marks: &marks,
@@ -1114,6 +1126,7 @@ impl QueenLoop {
                     &ToolCtx {
                         memory: &self.memory,
                         market: self.market.as_deref(),
+                        trend_cal: self.trend_cal.as_deref(),
                         executor: Some(&*self.exec),
                         ledger: &ledger_snapshot,
                         marks: &marks,
@@ -2043,6 +2056,7 @@ impl QueenLoop {
         let ctx = ToolCtx {
             memory: &self.memory,
             market: self.market.as_deref(),
+            trend_cal: self.trend_cal.as_deref(),
             executor: Some(&*self.exec),
             ledger: &ledger,
             marks,
@@ -2078,6 +2092,7 @@ impl QueenLoop {
         let ctx = ToolCtx {
             memory: &self.memory,
             market: self.market.as_deref(),
+            trend_cal: self.trend_cal.as_deref(),
             executor: Some(&*self.exec),
             ledger: &ledger,
             marks,
