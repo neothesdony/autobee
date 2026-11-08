@@ -5,6 +5,10 @@ use crate::agent::risk::RiskContext;
 use crate::agent::types::{Action, QueenDecision, QueenIntent};
 use crate::exchange::types::{Side, is_usdt_pair};
 
+/// The owner's leverage ceiling. The venue bracket can allow more, but the
+/// engine never asks the Queen to reason about that headroom.
+pub const MAX_LEVERAGE: u8 = 20;
+
 /// Schema layer: the decision is well-formed. A malformed decision holds,
 /// it is never guessed at.
 ///
@@ -226,8 +230,9 @@ pub fn physical_validate(
 
         let bracket_max = venue.bracket_max_leverage(&coin, notional);
         let leverage = intent.leverage.unwrap_or(1.0);
-        if leverage > bracket_max {
-            intent.leverage = Some(bracket_max);
+        let cap = bracket_max.min(f64::from(MAX_LEVERAGE));
+        if leverage > cap {
+            intent.leverage = Some(cap);
         }
         let effective = intent.leverage.unwrap_or(1.0).max(1.0);
         let lev = Decimal::try_from(effective).unwrap_or(Decimal::ONE);

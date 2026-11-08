@@ -293,10 +293,11 @@ question (news on a coin, funding across the watchlist, OI trend). Pass tools an
 a single narrow question, then read the memo before deciding. Do not spawn
 workers you don't need."#;
 
-/// The owner's leverage ceiling. The venue bracket can allow more, but the
-/// engine never asks the Queen to reason about that headroom: live is capped at
-/// 20x, and paper models the same rule so a paper run predicts live.
-const MAX_LEVERAGE: u8 = 20;
+// The owner's leverage ceiling lives in `validate`: the venue bracket can
+// allow more, but the engine never asks the Queen to reason about that
+// headroom. Live is capped at 20x, and paper models the same rule so a paper
+// run predicts live.
+use crate::agent::validate::MAX_LEVERAGE;
 
 const LEVERAGE_RULE_LIVE: &str = "Leverage: in live your maximum is {0}x, and you may use it only when \
     confidence is high. Scale down as confidence falls. {0}x is the ceiling — never exceed it, whatever \
