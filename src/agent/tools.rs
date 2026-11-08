@@ -351,16 +351,34 @@ pub async fn call_named(
 
 /// The `Indicators` result. Pure so the JSON contract is testable without a
 /// `ToolCtx`: a missing calibration must be `null`, never zeros or NaN.
-fn indicator_payload(candles: &[Candle], trend: Option<&TrendReading>) -> Value {
+fn indicator_payload(
+    candles: &[Candle],
+    candles_1h: Option<&[Candle]>,
+    trend: Option<&TrendReading>,
+) -> Value {
     let closes: Vec<Decimal> = candles.iter().map(|c| c.close).collect();
     let last = closes.last().copied().unwrap_or(Decimal::ZERO);
     let ema20 = crate::market::indicators::ema(&closes, 20);
-    let ema20_prev = crate::market::indicators::ema(&closes[..closes.len().saturating_sub(1)], 20);
-    let ema20_slope_pct = match (ema20, ema20_prev) {
+    // The trend vote is 1h even when the caller asked for 15m setup numbers,
+    // so slope and close-vs-EMA come from the 1h series, not the requested tf.
+    let closes_1h: Option<Vec<Decimal>> = candles_1h.map(|cs| cs.iter().map(|c| c.close).collect());
+    let last_1h = closes_1h
+        .as_ref()
+        .and_then(|cs| cs.last().copied())
+        .unwrap_or(Decimal::ZERO);
+    let ema20_1h = closes_1h
+        .as_deref()
+        .and_then(|cs| crate::market::indicators::ema(cs, 20));
+    let ema20_slope_pct = match (
+        ema20_1h,
+        closes_1h
+            .as_deref()
+            .and_then(|cs| crate::market::indicators::ema(&cs[..cs.len().saturating_sub(1)], 20)),
+    ) {
         (Some(a), Some(b)) => crate::market::indicators::pct_change(a, b),
         _ => None,
     };
-    let close_vs_ema_pct = ema20.and_then(|a| crate::market::indicators::pct_change(last, a));
+    let close_vs_ema_pct = ema20_1h.and_then(|a| crate::market::indicators::pct_change(last_1h, a));
     let range_position = crate::market::indicators::range_position(candles);
     let atr14 = crate::market::indicators::atr(candles, 14);
     // ATR as a share of price, not a change: `pct_change(atr, price)` would
@@ -575,22 +593,25 @@ async fn call_inner(
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
             // The trend horizon is always 1h: a 15m 1xATR stop leaves too
             // little room for the round trip. Setup stays on the caller's tf.
+            // A failed 1h fetch degrades the trend and slope to null rather
+            // than failing the whole tool: the setup numbers are still real.
             let candles_1h = if tf == "1h" {
-                candles.clone()
+                Some(candles.clone())
             } else {
-                market
-                    .candles(&coin, "1h", 200)
-                    .await
-                    .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?
+                market.candles(&coin, "1h", 200).await.ok()
             };
-            let trend = match ctx.trend_cal {
-                Some(cache) => cache
+            let trend = match (&ctx.trend_cal, candles_1h.as_deref()) {
+                (Some(cache), Some(candles_1h)) => cache
                     .get(market, &coin, "1h", TREND_TARGET_BARS)
                     .await
-                    .and_then(|cal| crate::market::indicators::trend(&candles_1h, cal)),
-                None => None,
+                    .and_then(|cal| crate::market::indicators::trend(candles_1h, cal)),
+                _ => None,
             };
-            Ok(ToolOutput(indicator_payload(&candles, trend.as_ref())))
+            Ok(ToolOutput(indicator_payload(
+                &candles,
+                candles_1h.as_deref(),
+                trend.as_ref(),
+            )))
         }
         ToolName::News => {
             let topic = args
@@ -848,9 +869,25 @@ mod tests {
         }
     }
 
+    fn flat(price: f64, n: usize) -> Vec<Candle> {
+        (0..n)
+            .map(|i| {
+                let d = Decimal::from_f64(price).unwrap();
+                Candle {
+                    open_time: i as i64,
+                    open: d,
+                    high: d,
+                    low: d,
+                    close: d,
+                    volume: Decimal::ZERO,
+                }
+            })
+            .collect()
+    }
+
     #[test]
     fn no_calibration_emits_a_null_trend() {
-        let payload = indicator_payload(&walk(200, 0.006, 3), None);
+        let payload = indicator_payload(&walk(200, 0.006, 3), Some(&walk(200, 0.006, 4)), None);
         assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
         assert!(payload["ema20_slope_pct"].is_string());
         assert!(payload["close_vs_ema_pct"].is_string());
@@ -860,9 +897,107 @@ mod tests {
 
     #[test]
     fn a_reading_is_emitted_with_its_target() {
-        let payload = indicator_payload(&walk(200, 0.006, 3), Some(&reading()));
+        let payload = indicator_payload(
+            &walk(200, 0.006, 3),
+            Some(&walk(200, 0.006, 4)),
+            Some(&reading()),
+        );
         assert_eq!(payload["trend"]["level"], "100000");
         assert_eq!(payload["trend"]["target_bars"], json!(20.0));
         assert_eq!(payload["trend"]["velocity_z"], json!(1.5));
+    }
+
+    #[test]
+    fn the_slope_comes_from_the_one_hour_series() {
+        // A flat 1h series has exactly zero slope; the 15m walk does not.
+        let payload = indicator_payload(&walk(200, 0.006, 3), Some(&flat(100_000.0, 200)), None);
+        assert_eq!(payload["ema20_slope_pct"], "0");
+    }
+
+    struct FailingOneHour;
+
+    #[async_trait::async_trait]
+    impl MarketApi for FailingOneHour {
+        async fn candles(
+            &self,
+            _symbol: &str,
+            interval: &str,
+            _limit: usize,
+        ) -> Result<Vec<Candle>, crate::exchange::types::ExchangeError> {
+            if interval == "1h" {
+                return Err(crate::exchange::types::ExchangeError::Other(
+                    "1h feed down".into(),
+                ));
+            }
+            Ok(walk(200, 0.006, 5))
+        }
+
+        async fn instruments(
+            &self,
+        ) -> Result<Vec<crate::exchange::types::Instrument>, crate::exchange::types::ExchangeError>
+        {
+            Err(crate::exchange::types::ExchangeError::Other(
+                "unused".into(),
+            ))
+        }
+
+        async fn funding(
+            &self,
+            _symbol: &str,
+        ) -> Result<crate::exchange::types::Funding, crate::exchange::types::ExchangeError>
+        {
+            Err(crate::exchange::types::ExchangeError::Other(
+                "unused".into(),
+            ))
+        }
+
+        async fn open_interest(
+            &self,
+            _symbol: &str,
+        ) -> Result<Decimal, crate::exchange::types::ExchangeError> {
+            Err(crate::exchange::types::ExchangeError::Other(
+                "unused".into(),
+            ))
+        }
+
+        async fn ticker(
+            &self,
+            _symbol: &str,
+        ) -> Result<crate::exchange::types::Ticker, crate::exchange::types::ExchangeError> {
+            Err(crate::exchange::types::ExchangeError::Other(
+                "unused".into(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_one_hour_fetch_keeps_the_setup_numbers() {
+        let memory = Memory::in_memory().unwrap();
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let cache = crate::market::trend_cal::TrendCalCache::new();
+        let ctx = ToolCtx {
+            memory: &memory,
+            trend_cal: Some(&cache),
+            market: Some(&FailingOneHour),
+            executor: None,
+            ledger: &ledger,
+            marks: &marks,
+            worker: false,
+            workers: None,
+            news: None,
+            archive: None,
+            spawned: None,
+            max_workers: 0,
+            universe_max: 0,
+            bus: None,
+            judge: None,
+            playbook_auto_approve: false,
+        };
+        let out = call(ToolName::Indicators, json!({"coin": "BTCUSDT"}), &ctx)
+            .await
+            .expect("a 1h feed failure must not kill the setup numbers");
+        assert!(out.0["trend"].is_null());
+        assert!(out.0["rsi14"].is_string());
     }
 }

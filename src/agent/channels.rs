@@ -33,7 +33,8 @@ impl Channel {
                  Return {{\"actions\":[],\"rationale\":\"<numbers you used>\",\
                  \"metrics\":{{\"trend\":1,\"setup\":1}}}} where trend is 1 (up), \
                  0 (flat), or -1 (down), judged from the 1h trend reading's \
-                 velocity_z and the 1h ema20_slope_pct; and setup is 1 \
+                 velocity_z and the 1h ema20_slope_pct (if the trend object is \
+                 null, use ema20_slope_pct alone); and setup is 1 \
                  (washed out, oversold, capitulating — a good entry for a \
                  long), 0 (neither), or -1 (overbought, distributing, \
                  breaking down — a good entry for a short), judged from rsi14 \
