@@ -32,13 +32,13 @@ impl Channel {
                 "Assess {coin} price structure with market and indicators. \
                  Return {{\"actions\":[],\"rationale\":\"<numbers you used>\",\
                  \"metrics\":{{\"trend\":1,\"setup\":1}}}} where trend is 1 (up), \
-                 0 (flat), or -1 (down), judged from EMA20 slope, close vs \
-                 EMA20, and recent higher or lower lows; and setup is 1 \
+                 0 (flat), or -1 (down), judged from the 1h trend reading's \
+                 velocity_z and the 1h ema20_slope_pct; and setup is 1 \
                  (washed out, oversold, capitulating — a good entry for a \
                  long), 0 (neither), or -1 (overbought, distributing, \
-                 breaking down — a good entry for a short), judged from RSI14 \
-                 and where price sits in its recent range. The two readings \
-                 differ: a falling price can still be a bullish setup."
+                 breaking down — a good entry for a short), judged from rsi14 \
+                 and range_position on the requested timeframe. The two \
+                 readings differ: a falling price can still be a bullish setup."
             ),
             Self::Positioning => format!(
                 "Assess {coin} positioning with funding and open_interest. \
@@ -216,4 +216,18 @@ pub fn evidence_block(memos: &[WorkerMemo]) -> String {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_price_question_names_the_numbers_it_needs() {
+        let q = Channel::PriceStructure.question("BTCUSDT");
+        for needle in ["velocity_z", "ema20_slope_pct", "range_position", "1h"] {
+            assert!(q.contains(needle), "question must name {needle}");
+        }
+        assert!(q.contains("\"trend\"") && q.contains("\"setup\""));
+    }
 }
