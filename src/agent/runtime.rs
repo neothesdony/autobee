@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use tokio::sync::Mutex;
 
 use crate::agent::brain::{Budget, ChatToolBrain, ChatTransport, HttpChat, Session};
@@ -181,8 +181,8 @@ impl BrainMaker {
     /// live, the paper ledger in paper. It is the same number the `equity`
     /// tool returns, so the example never disagrees with the tool the prompt
     /// tells the model to call.
-    fn system_for(&self, ctx: &ToolCtx<'_>) -> String {
-        system_prompt(ctx.ledger.equity(ctx.marks), self.live, self.max_risk_pct)
+    fn system_for(&self, _ctx: &ToolCtx<'_>) -> String {
+        system_prompt(self.live, self.max_risk_pct)
     }
 
     /// The pack, minus the memos already rendered in this turn's `MEMOS:`
@@ -258,7 +258,7 @@ Close every action object with } before closing the array. No trailing commas.
 
 JSON SCHEMA
 {"actions":[{"action":"open|add|trim|close|hold","coin":"BTCUSDT","side":"long|short",
-"size_usd":"{{SIZE_USD}}","leverage":5,"stop_px":"90","take_profit_px":null,
+"size_usd":"<notional>","leverage":5,"stop_px":"90","take_profit_px":null,
 "edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
 "thesis":"one sentence naming the agreeing channels and the price-structure reading",
 "invalidation":"one sentence","confidence":0.6,"evidence":[]}],"rationale":"..."}
@@ -321,15 +321,6 @@ const LEVERAGE_RULE_PAPER: &str = "Leverage: the live ceiling is {0}x when confi
     that rule here and never propose more than {0}x. Leverage sets the margin posted, not the risk: the \
     stop defines the loss.";
 
-/// The notional shown in the prompt's JSON skeleton: 20% of the account,
-/// floored to whole dollars. The quorum halves a two-channel trade, so the
-/// rendered example lands on the 10% floor after scoring. Whole dollars keep
-/// the example readable; flooring keeps it from overstating the account.
-fn size_example(equity: Decimal) -> Decimal {
-    (equity.max(Decimal::ZERO) * Decimal::new(20, 2))
-        .round_dp_with_strategy(0, RoundingStrategy::ToZero)
-}
-
 /// The memory-pack budget in tokens: the request budget minus the base
 /// prompt (at ~4 chars per token), the tool schemas, and an allowance for the
 /// messages the turn will add. Floored so the pack still carries something.
@@ -344,11 +335,7 @@ pub fn pack_budget(request_tokens: usize, base_chars: usize, tool_tokens: usize)
 ///
 /// Public so a live model comparison can drive the same prompt the engine
 /// renders, rather than a paraphrased copy that drifts from it.
-pub fn system_prompt(equity: Decimal, live: bool, max_risk_pct: Decimal) -> String {
-    let account = equity.max(Decimal::ZERO);
-    // Two decimals for the label: a live equity carries more precision than a
-    // prompt sentence needs. The size anchor is floored from the exact book.
-    let label = account.round_dp(2).normalize().to_string();
+pub fn system_prompt(live: bool, max_risk_pct: Decimal) -> String {
     let cap = MAX_LEVERAGE.to_string();
     let risk_pct = (max_risk_pct.max(Decimal::ZERO) * Decimal::from(100))
         .normalize()
@@ -359,10 +346,8 @@ pub fn system_prompt(equity: Decimal, live: bool, max_risk_pct: Decimal) -> Stri
         LEVERAGE_RULE_PAPER.replace("{0}", &cap)
     };
     SYSTEM_TEMPLATE
-        .replace("{{SIZE_USD}}", &size_example(account).to_string())
         .replace("{{MAX_RISK_PCT}}", &risk_pct)
         .replace("{{LEVERAGE_RULE}}", &leverage_rule)
-        .replace("{{ACCOUNT}}", &label)
 }
 
 /// Top `n` tradeable symbols by 24h quote volume (descending, symbol tie-break).
@@ -682,7 +667,7 @@ mod tests {
 
     #[test]
     fn system_prompt_mentions_workers() {
-        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
+        let system = system_prompt(false, Decimal::new(1, 2));
         assert!(system.contains("spawn_worker"));
         assert!(system.contains("read-only"));
         assert!(system.contains("Pass tools"));
@@ -690,7 +675,7 @@ mod tests {
 
     #[test]
     fn the_system_prompt_states_the_quorum_rule() {
-        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
+        let system = system_prompt(false, Decimal::new(1, 2));
         assert!(system.contains("at least two of the three channels"));
         assert!(
             system.contains("price structure"),
@@ -705,7 +690,7 @@ mod tests {
 
     #[test]
     fn the_system_prompt_states_the_equity_size_floor() {
-        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
+        let system = system_prompt(false, Decimal::new(1, 2));
         assert!(system.contains("Call `equity` before"));
         assert!(
             system.contains("loss from entry to stop"),
@@ -720,14 +705,14 @@ mod tests {
 
     #[test]
     fn the_system_prompt_keeps_tool_calls_before_the_final_json() {
-        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
+        let system = system_prompt(false, Decimal::new(1, 2));
         assert!(system.contains("when you are done"));
         assert!(system.contains("Tool calls may come first"));
     }
 
     #[test]
     fn the_system_prompt_states_the_guard_asymmetry() {
-        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
+        let system = system_prompt(false, Decimal::new(1, 2));
         assert!(system.contains("stop_px and take_profit_px are absolute prices"));
         assert!(system.contains("enforces stop_px"));
         assert!(system.contains("does not close at take_profit_px"));
@@ -735,7 +720,7 @@ mod tests {
 
     #[test]
     fn the_live_prompt_caps_leverage_at_20x() {
-        let system = system_prompt(Decimal::from(10_000), true, Decimal::new(1, 2));
+        let system = system_prompt(true, Decimal::new(1, 2));
         assert_eq!(MAX_LEVERAGE, 20);
         assert!(
             system.contains("in live your maximum is 20x"),
@@ -750,7 +735,7 @@ mod tests {
 
     #[test]
     fn the_paper_prompt_models_the_live_leverage_ceiling() {
-        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
+        let system = system_prompt(false, Decimal::new(1, 2));
         assert!(system.contains("the live ceiling is 20x"));
         assert!(system.contains("never propose more than 20x"));
         assert!(
@@ -760,80 +745,16 @@ mod tests {
     }
 
     #[test]
-    fn the_size_example_follows_the_account() {
-        let ten_k = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
-        assert!(ten_k.contains("\"size_usd\":\"2000\""));
-
-        let small = system_prompt(Decimal::from(500), false, Decimal::new(1, 2));
-        assert!(small.contains("\"size_usd\":\"100\""));
-        assert!(
-            !small.contains("2000"),
-            "a 500 account must not carry the 10000 anchor"
-        );
-    }
-
-    #[test]
-    fn the_size_example_is_floored_not_rounded_up() {
-        // 497.09 * 20% = 99.418. An example that rounds up overstates the
-        // account, which is the failure the derived anchor exists to avoid.
-        let system = system_prompt(Decimal::new(49_709, 2), false, Decimal::new(1, 2));
-        assert!(system.contains("\"size_usd\":\"99\""));
+    fn the_prompt_has_no_equity_size_anchor() {
+        let system = system_prompt(false, Decimal::new(1, 2));
+        assert!(system.contains("\"size_usd\":\"<notional>\""));
+        assert!(system.contains("no fixed percentage of equity to copy"));
     }
 
     #[test]
     fn the_rendered_prompt_has_no_placeholders_left() {
-        let system = system_prompt(Decimal::from(1_234), false, Decimal::new(1, 2));
+        let system = system_prompt(false, Decimal::new(1, 2));
         assert!(!system.contains("{{"), "every placeholder must be filled");
-    }
-
-    #[tokio::test]
-    async fn the_size_anchor_follows_the_book_not_the_config() {
-        let transport = Arc::new(CaptureTransport {
-            systems: std::sync::Mutex::new(Vec::new()),
-        });
-        let maker = maker(transport.clone());
-        let memory = maker.memory.clone();
-        let marks = HashMap::new();
-
-        for cash in [Decimal::from(500), Decimal::from(10_000)] {
-            let ledger = Ledger {
-                cash,
-                ..Default::default()
-            };
-            let ctx = ToolCtx {
-                memory: &memory,
-                market: None,
-                executor: None,
-                ledger: &ledger,
-                marks: &marks,
-                worker: false,
-                workers: None,
-                news: None,
-                archive: None,
-                spawned: None,
-                max_workers: 0,
-                universe_max: 0,
-                bus: None,
-                judge: None,
-                playbook_auto_approve: false,
-            };
-            let _ = maker.decide(&ctx).await;
-        }
-
-        let systems = transport.systems.lock().unwrap();
-        assert!(
-            systems[0].contains("\"size_usd\":\"100\""),
-            "a 500 book must render 100: {}",
-            systems[0]
-        );
-        assert!(
-            !systems[0].contains("2000"),
-            "a 500 book must not carry the 10000 anchor"
-        );
-        assert!(
-            systems[1].contains("\"size_usd\":\"2000\""),
-            "a 10000 book must render 2000"
-        );
     }
 
     #[test]
