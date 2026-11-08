@@ -124,6 +124,15 @@ pub struct Config {
     pub agent_max_positions: usize,
     /// The maximum loss from entry to stop, as a fraction of equity.
     pub agent_max_risk_pct: Decimal,
+    /// The largest round-trip cost the engine will pay as a fraction of the
+    /// distance to the stop.
+    pub agent_cost_ratio_max: Decimal,
+    /// Taker fee per side, in basis points.
+    pub agent_taker_bps: f64,
+    /// Assumed slippage per side, in basis points.
+    pub agent_slip_bps: f64,
+    /// Funding accrued over the intended hold, in basis points.
+    pub agent_funding_bps: f64,
     pub agent_trigger_candle: String,
     pub agent_tick_secs: u64,
     pub agent_move_atr: f64,
@@ -189,6 +198,8 @@ pub struct Config {
     pub archive_retention_days: u64,
     pub agent_trace: bool,
     pub sim_fee_bps: Decimal,
+    /// Constant slippage the paper executor charges per side, in basis points.
+    pub sim_slip_bps: Decimal,
     pub agent_watchlist: Vec<String>,
     pub agent_watchlist_auto: bool,
     pub agent_watchlist_max: usize,
@@ -298,6 +309,10 @@ impl Config {
             agent_max_steps: parse_or("AGENT_MAX_STEPS", 10)?,
             agent_max_positions: parse_or("AGENT_MAX_POSITIONS", 10)?,
             agent_max_risk_pct: parse_or("AGENT_MAX_RISK_PCT", Decimal::new(1, 2))?,
+            agent_cost_ratio_max: parse_or("AGENT_COST_RATIO_MAX", Decimal::new(35, 2))?,
+            agent_taker_bps: parse_or("AGENT_TAKER_BPS", 5.0)?,
+            agent_slip_bps: parse_or("AGENT_SLIP_BPS", 2.0)?,
+            agent_funding_bps: parse_or("AGENT_FUNDING_BPS", 1.0)?,
             agent_trigger_candle: get_or("AGENT_TRIGGER_CANDLE", "15m"),
             agent_tick_secs: parse_or("AGENT_TICK_SECS", 10)?,
             agent_move_atr: parse_or("AGENT_MOVE_ATR", 1.0)?,
@@ -350,6 +365,7 @@ impl Config {
             archive_retention_days: parse_or("ARCHIVE_RETENTION_DAYS", 365)?,
             agent_trace: parse_or("AGENT_TRACE", false)?,
             sim_fee_bps: parse_or("SIM_FEE_BPS", Decimal::from(4))?,
+            sim_slip_bps: parse_or("SIM_SLIP_BPS", Decimal::from(2))?,
             agent_usd_per_mtok_in: parse_or("AGENT_USD_PER_MTOK_IN", Decimal::ZERO)?,
             agent_usd_per_mtok_out: parse_or("AGENT_USD_PER_MTOK_OUT", Decimal::ZERO)?,
             agent_watchlist: get_or("AGENT_WATCHLIST", "BTCUSDT,ETHUSDT")

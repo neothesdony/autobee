@@ -6,11 +6,12 @@
 //! is applied to.
 
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 
 use crate::agent::types::Side;
 
 /// The account state a physical check needs to price risk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RiskContext {
     /// Current account equity. A zero equity disables the percentage check.
     pub equity: Decimal,
@@ -19,6 +20,15 @@ pub struct RiskContext {
     pub mark: Decimal,
     /// The maximum loss from entry to stop, as a fraction of equity.
     pub max_risk_pct: Decimal,
+    /// The largest round-trip cost the engine will pay as a fraction of the
+    /// distance to the stop.
+    pub cost_ratio_max: Decimal,
+    /// Taker fee per side, in basis points.
+    pub taker_bps: f64,
+    /// Assumed slippage per side, in basis points.
+    pub slip_bps: f64,
+    /// Funding accrued over the intended hold, in basis points.
+    pub funding_bps: f64,
 }
 
 /// The loss from entry to the stop, in quote currency.
@@ -41,4 +51,82 @@ pub fn risk_at_stop(
         _ => return None,
     };
     Some(distance / mark * notional)
+}
+
+/// Round-trip cost as a fraction of the distance to the stop.
+///
+/// `None` means reject: zero entry, wrong-side stop, or a non-finite input.
+/// The cost is `2 * (taker + slippage) + funding`, so a stop closer than
+/// about four times the round trip cannot pay for itself.
+#[must_use]
+pub fn cost_ratio(
+    entry: Decimal,
+    stop: Decimal,
+    is_long: bool,
+    taker_bps: f64,
+    slip_bps: f64,
+    funding_bps: f64,
+) -> Option<f64> {
+    if entry.is_zero() {
+        return None;
+    }
+    if !(taker_bps.is_finite()
+        && taker_bps >= 0.0
+        && slip_bps.is_finite()
+        && slip_bps >= 0.0
+        && funding_bps.is_finite())
+    {
+        return None;
+    }
+    let ok = if is_long { stop < entry } else { stop > entry };
+    if !ok {
+        return None;
+    }
+    let risk_bp = ((entry - stop).abs() / entry).to_f64()? * 10_000.0;
+    if risk_bp <= 0.0 {
+        return None;
+    }
+    let total = 2.0 * (taker_bps + slip_bps) + funding_bps;
+    let ratio = (total / risk_bp).max(0.0);
+    ratio.is_finite().then_some(ratio)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal::prelude::FromPrimitive;
+
+    #[test]
+    fn cost_ratio_refuses_a_tight_stop() {
+        let e = Decimal::from(100_000);
+        let stop = Decimal::from_f64(99_750.0).unwrap(); // 250 points = 25bp
+        assert!(cost_ratio(e, stop, true, 5.0, 2.0, 1.0).unwrap() > 0.35);
+    }
+
+    #[test]
+    fn cost_ratio_allows_a_wide_stop() {
+        let e = Decimal::from(100_000);
+        let half = Decimal::from_f64(99_500.0).unwrap(); // 500 points = 50bp -> 0.30
+        let r = cost_ratio(e, half, true, 5.0, 2.0, 1.0).unwrap();
+        assert!(r > 0.25 && r <= 0.35, "ratio={r}");
+        let wide = Decimal::from_f64(99_000.0).unwrap(); // 1000 points = 100bp -> 0.15
+        assert!(cost_ratio(e, wide, true, 5.0, 2.0, 1.0).unwrap() < 0.25);
+    }
+
+    #[test]
+    fn cost_ratio_refuses_a_wrong_side_or_flat_stop() {
+        let e = Decimal::from(100_000);
+        assert!(cost_ratio(e, e, true, 5.0, 2.0, 1.0).is_none());
+        assert!(cost_ratio(e, Decimal::from(100_100), true, 5.0, 2.0, 1.0).is_none());
+        assert!(cost_ratio(e, Decimal::from(99_900), false, 5.0, 2.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn cost_ratio_refuses_nonsense_inputs() {
+        let e = Decimal::from(100_000);
+        let stop = Decimal::from(99_500);
+        assert!(cost_ratio(Decimal::ZERO, stop, true, 5.0, 2.0, 1.0).is_none());
+        assert!(cost_ratio(e, stop, true, -1.0, 2.0, 1.0).is_none());
+        assert!(cost_ratio(e, stop, true, 5.0, f64::NAN, 1.0).is_none());
+    }
 }

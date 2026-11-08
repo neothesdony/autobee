@@ -63,6 +63,15 @@ pub struct LoopConfig {
     pub max_positions: usize,
     /// The maximum loss from entry to stop, as a fraction of equity.
     pub max_risk_pct: Decimal,
+    /// The largest round-trip cost the engine will pay as a fraction of the
+    /// distance to the stop.
+    pub cost_ratio_max: Decimal,
+    /// Taker fee per side, in basis points.
+    pub taker_bps: f64,
+    /// Assumed slippage per side, in basis points.
+    pub slip_bps: f64,
+    /// Funding accrued over the intended hold, in basis points.
+    pub funding_bps: f64,
     pub review_secs: u64,
     pub tick_secs: u64,
     pub trigger_candle: String,
@@ -100,6 +109,8 @@ pub struct LoopConfig {
     /// The paper fee rate in basis points. The shadow replay uses it so both
     /// books are compared net of the same fees the live path pays.
     pub sim_fee_bps: Decimal,
+    /// The paper slippage per side in basis points, for the same reason.
+    pub sim_slip_bps: Decimal,
     pub perception_gate: f64,
     /// How often a live engine reconciles its book with the venue.
     pub reconcile_secs: u64,
@@ -111,6 +122,10 @@ impl Default for LoopConfig {
             agent_enabled: true,
             max_positions: 10,
             max_risk_pct: Decimal::new(1, 2),
+            cost_ratio_max: Decimal::new(35, 2),
+            taker_bps: 5.0,
+            slip_bps: 2.0,
+            funding_bps: 1.0,
             review_secs: 3600,
             tick_secs: 10,
             trigger_candle: "15m".into(),
@@ -132,6 +147,7 @@ impl Default for LoopConfig {
             start_cash: Decimal::from(10_000),
             playbook_export_dir: std::path::PathBuf::from("data/playbook"),
             sim_fee_bps: Decimal::from(4),
+            sim_slip_bps: Decimal::from(2),
             perception_gate: 0.5,
             reconcile_secs: 300,
         }
@@ -1391,6 +1407,10 @@ impl QueenLoop {
                     equity,
                     mark,
                     max_risk_pct: self.cfg.max_risk_pct,
+                    cost_ratio_max: self.cfg.cost_ratio_max,
+                    taker_bps: self.cfg.taker_bps,
+                    slip_bps: self.cfg.slip_bps,
+                    funding_bps: self.cfg.funding_bps,
                 };
                 match physical_validate(
                     intent.clone(),

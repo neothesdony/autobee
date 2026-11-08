@@ -1,4 +1,5 @@
 use rust_decimal::Decimal;
+use rust_decimal::prelude::FromPrimitive;
 use serde_json::Value;
 
 use crate::agent::risk::RiskContext;
@@ -144,6 +145,8 @@ pub enum RejectReason {
     MissingStop,
     /// The loss from entry to the declared stop exceeds the risk cap.
     RiskTooHigh,
+    /// The round-trip cost is too large a share of the distance to the stop.
+    CostTooHigh,
 }
 
 impl RejectReason {
@@ -161,6 +164,7 @@ impl RejectReason {
             Self::AddWithoutPosition => "add_without_position",
             Self::MissingStop => "missing_stop",
             Self::RiskTooHigh => "risk_too_high",
+            Self::CostTooHigh => "cost_too_high",
         }
     }
 }
@@ -255,6 +259,22 @@ pub fn physical_validate(
         if risk.equity > Decimal::ZERO && risk_usd / risk.equity > risk.max_risk_pct {
             return Err(RejectReason::RiskTooHigh);
         }
+        // A stop that is too close cannot pay for the round trip. The guard
+        // fails closed: an input the cost function cannot price is refused.
+        if let Some(ratio) = crate::agent::risk::cost_ratio(
+            risk.mark,
+            stop,
+            side == Side::Long,
+            risk.taker_bps,
+            risk.slip_bps,
+            risk.funding_bps,
+        ) {
+            if Decimal::from_f64(ratio).unwrap_or(Decimal::ONE) > risk.cost_ratio_max {
+                return Err(RejectReason::CostTooHigh);
+            }
+        } else {
+            return Err(RejectReason::CostTooHigh);
+        }
 
         // Round notional down to a whole number of lots (lot size in base units
         // is applied by the executor once a price is known).
@@ -319,4 +339,103 @@ pub fn physical_validate(
     }
 
     Ok(intent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::risk::RiskContext;
+    use crate::agent::types::{Action, EdgeClass};
+
+    struct Venue;
+    impl VenueView for Venue {
+        fn symbol_exists(&self, s: &str) -> bool {
+            s == "BTCUSDT"
+        }
+        fn min_notional(&self, _: &str) -> Decimal {
+            Decimal::from(5)
+        }
+        fn bracket_max_leverage(&self, _: &str, _: Decimal) -> f64 {
+            20.0
+        }
+        fn lot_size(&self, _: &str) -> Decimal {
+            Decimal::new(1, 3)
+        }
+        fn tick_size(&self, _: &str) -> Decimal {
+            Decimal::new(1, 1)
+        }
+        fn position_qty(&self, _: &str) -> Decimal {
+            Decimal::ZERO
+        }
+        fn position_mark(&self, _: &str) -> Decimal {
+            Decimal::ZERO
+        }
+        fn position_side(&self, _: &str) -> Option<Side> {
+            None
+        }
+    }
+
+    struct Margin;
+    impl MarginView for Margin {
+        fn remaining(&self) -> Decimal {
+            Decimal::from(1_000_000)
+        }
+    }
+
+    fn ctx(max: Decimal) -> RiskContext {
+        RiskContext {
+            equity: Decimal::from(10_000),
+            mark: Decimal::from(100_000),
+            max_risk_pct: Decimal::new(1, 2),
+            cost_ratio_max: max,
+            taker_bps: 5.0,
+            slip_bps: 2.0,
+            funding_bps: 1.0,
+        }
+    }
+
+    fn intent(stop: Decimal) -> QueenIntent {
+        QueenIntent {
+            action: Action::Open,
+            coin: Some("BTCUSDT".into()),
+            side: Some(Side::Long),
+            size_usd: Some(Decimal::from(2_000)), // 0.02 BTC at 100k
+            leverage: Some(3.0),
+            stop_px: Some(stop),
+            take_profit_px: None,
+            edge_class: EdgeClass::Other,
+            thesis: String::new(),
+            invalidation: String::new(),
+            confidence: 0.5,
+            evidence: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_tight_stop_is_rejected_for_cost() {
+        let e = physical_validate(
+            intent(Decimal::from(99_750)),
+            &Venue,
+            0,
+            8,
+            &Margin,
+            &ctx(Decimal::new(35, 2)),
+        );
+        assert_eq!(e.unwrap_err(), RejectReason::CostTooHigh);
+    }
+
+    #[test]
+    fn a_wide_stop_is_admitted() {
+        assert!(
+            physical_validate(
+                intent(Decimal::from(99_000)),
+                &Venue,
+                0,
+                8,
+                &Margin,
+                &ctx(Decimal::new(35, 2))
+            )
+            .is_ok()
+        );
+    }
 }

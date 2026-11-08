@@ -279,6 +279,8 @@ CORE RULES
    At least two must agree with the side. The count is conviction, not a
    mechanical size multiplier: the code does not scale size by channel count.
 4. Open only when at least two of the three channels support the same side.
+   A stop closer than about four times the round-trip cost is refused: the
+   trade cannot pay for itself, so pick a wider stop or a different level.
    - Price structure long: rising with intact higher lows, OR washed out,
      oversold or capitulating.
    - Price structure short: falling with intact lower highs, OR overbought or
@@ -576,6 +578,10 @@ pub fn init(
             agent_enabled: cfg.agent_enabled,
             max_positions: cfg.agent_max_positions,
             max_risk_pct: cfg.agent_max_risk_pct,
+            cost_ratio_max: cfg.agent_cost_ratio_max,
+            taker_bps: cfg.agent_taker_bps,
+            slip_bps: cfg.agent_slip_bps,
+            funding_bps: cfg.agent_funding_bps,
             review_secs: cfg.agent_review_min * 60,
             tick_secs: cfg.agent_tick_secs,
             trigger_candle: cfg.agent_trigger_candle.clone(),
@@ -600,6 +606,7 @@ pub fn init(
                 std::path::PathBuf::from,
             ),
             sim_fee_bps: cfg.sim_fee_bps,
+            sim_slip_bps: cfg.sim_slip_bps,
             perception_gate: cfg.agent_perception_gate,
             reconcile_secs: cfg.agent_reconcile_secs,
         },
@@ -677,6 +684,7 @@ mod tests {
     fn the_system_prompt_states_the_quorum_rule() {
         let system = system_prompt(false, Decimal::new(1, 2));
         assert!(system.contains("at least two of the three channels"));
+        assert!(system.contains("four times the round-trip cost"));
         assert!(
             system.contains("price structure"),
             "the prompt must name the price structure's two readings"
