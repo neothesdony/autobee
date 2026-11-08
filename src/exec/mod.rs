@@ -27,6 +27,7 @@ pub fn build_executor(
     if cfg.dry_run || cfg.mode != "live" {
         let mut sim = SimExecutor::new(HashMap::new())
             .with_fee_bps(cfg.sim_fee_bps)
+            .with_slippage_bps(cfg.sim_slip_bps)
             .with_lot_sizes(lot_sizes);
         if let Some(market) = market {
             sim = sim.with_market(market);

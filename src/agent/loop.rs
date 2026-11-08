@@ -110,8 +110,6 @@ pub struct LoopConfig {
     /// The paper fee rate in basis points. The shadow replay uses it so both
     /// books are compared net of the same fees the live path pays.
     pub sim_fee_bps: Decimal,
-    /// The paper slippage per side in basis points, for the same reason.
-    pub sim_slip_bps: Decimal,
     pub perception_gate: f64,
     /// How often a live engine reconciles its book with the venue.
     pub reconcile_secs: u64,
@@ -148,7 +146,6 @@ impl Default for LoopConfig {
             start_cash: Decimal::from(10_000),
             playbook_export_dir: std::path::PathBuf::from("data/playbook"),
             sim_fee_bps: Decimal::from(4),
-            sim_slip_bps: Decimal::from(2),
             perception_gate: 0.5,
             reconcile_secs: 300,
         }
