@@ -68,6 +68,8 @@ struct BrainMaker {
     memory: Arc<Memory>,
     context_tokens: usize,
     spend: Arc<SpendTracker>,
+    /// The maximum loss from entry to stop, as a fraction of equity.
+    max_risk_pct: Decimal,
     /// True when the engine is trading the venue for real. The leverage rule
     /// differs: live states the owner's 20x ceiling, paper models the same rule.
     live: bool,
@@ -177,7 +179,7 @@ impl BrainMaker {
     /// tool returns, so the example never disagrees with the tool the prompt
     /// tells the model to call.
     fn system_for(&self, ctx: &ToolCtx<'_>) -> String {
-        system_prompt(ctx.ledger.equity(ctx.marks), self.live)
+        system_prompt(ctx.ledger.equity(ctx.marks), self.live, self.max_risk_pct)
     }
 
     /// The pack, minus the memos already rendered in this turn's `MEMOS:`
@@ -256,14 +258,12 @@ CORE RULES
 1. Use tools to read data. Never invent an edge. If no clear edge exists, return
    empty actions and say why in rationale.
 2. Call `equity` before any open or add. size_usd is the order's NOTIONAL, not
-   the margin posted; the margin is size_usd / leverage. The minimum notional
-   for a new position is 10% of equity — never open smaller. The example
-   size_usd is 20% of the {{ACCOUNT}} account equity; recompute it from equity
-   before every open, never below the floor.
+   the margin posted; the margin is size_usd / leverage. Size from the stop:
+   the code rejects any entry whose loss from entry to stop exceeds
+   {{MAX_RISK_PCT}}% of equity. There is no fixed percentage of equity to copy.
 3. Channel quorum: price structure, positioning, news flow.
-   Exactly 2 agreeing channels: propose 20% of equity; the code halves it to the 10% floor.
-   All 3 agreeing: propose 10% of equity.
-   State the count the evidence gives you, not a different count.
+   At least two must agree with the side. The count is conviction, not a
+   mechanical size multiplier: the code does not scale size by channel count.
 4. Open only when at least two of the three channels support the same side.
    - Price structure long: rising with intact higher lows, OR washed out,
      oversold or capitulating.
@@ -321,12 +321,15 @@ fn size_example(equity: Decimal) -> Decimal {
 ///
 /// Public so a live model comparison can drive the same prompt the engine
 /// renders, rather than a paraphrased copy that drifts from it.
-pub fn system_prompt(equity: Decimal, live: bool) -> String {
+pub fn system_prompt(equity: Decimal, live: bool, max_risk_pct: Decimal) -> String {
     let account = equity.max(Decimal::ZERO);
     // Two decimals for the label: a live equity carries more precision than a
     // prompt sentence needs. The size anchor is floored from the exact book.
     let label = account.round_dp(2).normalize().to_string();
     let cap = MAX_LEVERAGE.to_string();
+    let risk_pct = (max_risk_pct.max(Decimal::ZERO) * Decimal::from(100))
+        .normalize()
+        .to_string();
     let leverage_rule = if live {
         LEVERAGE_RULE_LIVE.replace("{0}", &cap)
     } else {
@@ -334,6 +337,7 @@ pub fn system_prompt(equity: Decimal, live: bool) -> String {
     };
     SYSTEM_TEMPLATE
         .replace("{{SIZE_USD}}", &size_example(account).to_string())
+        .replace("{{MAX_RISK_PCT}}", &risk_pct)
         .replace("{{LEVERAGE_RULE}}", &leverage_rule)
         .replace("{{ACCOUNT}}", &label)
 }
@@ -554,6 +558,7 @@ pub fn init(
             memory: memory.clone(),
             context_tokens: cfg.agent_context_tokens,
             spend: spend.clone(),
+            max_risk_pct: cfg.agent_max_risk_pct,
             live: cfg.mode == "live",
         })
     };
@@ -673,7 +678,7 @@ mod tests {
 
     #[test]
     fn system_prompt_mentions_workers() {
-        let system = system_prompt(Decimal::from(10_000), false);
+        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
         assert!(system.contains("spawn_worker"));
         assert!(system.contains("read-only"));
         assert!(system.contains("Pass tools"));
@@ -681,7 +686,7 @@ mod tests {
 
     #[test]
     fn the_system_prompt_states_the_quorum_rule() {
-        let system = system_prompt(Decimal::from(10_000), false);
+        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
         assert!(system.contains("at least two of the three channels"));
         assert!(
             system.contains("price structure"),
@@ -689,36 +694,36 @@ mod tests {
         );
         assert!(system.contains("opposition, not a veto"));
         assert!(system.contains("two channels on each side"));
-        assert!(system.contains("not a different count"));
+        assert!(system.contains("does not scale size by channel count"));
         assert!(system.contains("opportunity, not confidence"));
         assert!(system.contains("Confidence is recorded, never a veto"));
     }
 
     #[test]
     fn the_system_prompt_states_the_equity_size_floor() {
-        let system = system_prompt(Decimal::from(10_000), false);
+        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
         assert!(system.contains("Call `equity` before"));
         assert!(
-            system.contains("10% of equity — never open smaller"),
-            "the prompt must state the 10% floor"
+            system.contains("loss from entry to stop"),
+            "the prompt must size from the stop"
         );
         assert!(
-            system.contains("propose 20% of equity"),
-            "the prompt must pre-double the size the quorum will halve"
+            system.contains("no fixed percentage of equity to copy"),
+            "the prompt must not state a fixed percentage of equity"
         );
-        assert!(system.contains("halves it to the 10% floor"));
+        assert!(system.contains("1% of equity"));
     }
 
     #[test]
     fn the_system_prompt_keeps_tool_calls_before_the_final_json() {
-        let system = system_prompt(Decimal::from(10_000), false);
+        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
         assert!(system.contains("when you are done"));
         assert!(system.contains("Tool calls may come first"));
     }
 
     #[test]
     fn the_system_prompt_states_the_guard_asymmetry() {
-        let system = system_prompt(Decimal::from(10_000), false);
+        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
         assert!(system.contains("stop_px and take_profit_px are absolute prices"));
         assert!(system.contains("enforces stop_px"));
         assert!(system.contains("does not close at take_profit_px"));
@@ -726,7 +731,7 @@ mod tests {
 
     #[test]
     fn the_live_prompt_caps_leverage_at_20x() {
-        let system = system_prompt(Decimal::from(10_000), true);
+        let system = system_prompt(Decimal::from(10_000), true, Decimal::new(1, 2));
         assert_eq!(MAX_LEVERAGE, 20);
         assert!(
             system.contains("in live your maximum is 20x"),
@@ -741,7 +746,7 @@ mod tests {
 
     #[test]
     fn the_paper_prompt_models_the_live_leverage_ceiling() {
-        let system = system_prompt(Decimal::from(10_000), false);
+        let system = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
         assert!(system.contains("the live ceiling is 20x"));
         assert!(system.contains("never propose more than 20x"));
         assert!(
@@ -752,30 +757,28 @@ mod tests {
 
     #[test]
     fn the_size_example_follows_the_account() {
-        let ten_k = system_prompt(Decimal::from(10_000), false);
+        let ten_k = system_prompt(Decimal::from(10_000), false, Decimal::new(1, 2));
         assert!(ten_k.contains("\"size_usd\":\"2000\""));
-        assert!(ten_k.contains("20% of the 10000 account equity"));
 
-        let small = system_prompt(Decimal::from(500), false);
+        let small = system_prompt(Decimal::from(500), false, Decimal::new(1, 2));
         assert!(small.contains("\"size_usd\":\"100\""));
         assert!(
             !small.contains("2000"),
             "a 500 account must not carry the 10000 anchor"
         );
-        assert!(small.contains("20% of the 500 account equity"));
     }
 
     #[test]
     fn the_size_example_is_floored_not_rounded_up() {
         // 497.09 * 20% = 99.418. An example that rounds up overstates the
         // account, which is the failure the derived anchor exists to avoid.
-        let system = system_prompt(Decimal::new(49_709, 2), false);
+        let system = system_prompt(Decimal::new(49_709, 2), false, Decimal::new(1, 2));
         assert!(system.contains("\"size_usd\":\"99\""));
     }
 
     #[test]
     fn the_rendered_prompt_has_no_placeholders_left() {
-        let system = system_prompt(Decimal::from(1_234), false);
+        let system = system_prompt(Decimal::from(1_234), false, Decimal::new(1, 2));
         assert!(!system.contains("{{"), "every placeholder must be filled");
     }
 
@@ -910,6 +913,7 @@ mod tests {
                 Decimal::ZERO,
                 Decimal::ZERO,
             )),
+            max_risk_pct: Decimal::new(1, 2),
             live: false,
         }
     }

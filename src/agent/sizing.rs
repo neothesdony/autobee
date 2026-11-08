@@ -3,7 +3,6 @@
 
 use crate::agent::workers::WorkerMemo;
 use crate::exchange::types::Side;
-use rust_decimal::{Decimal, RoundingStrategy};
 
 /// The channels that speak, and the keys each one speaks.
 ///
@@ -250,23 +249,4 @@ fn sign(value: f64) -> i32 {
     } else {
         0
     }
-}
-
-/// Scale a proposed notional by the breadth of agreement. Below two agreeing
-/// channels there is no new risk; three or more keep the Queen's size.
-///
-/// The count is the number of channels supporting the side, so a long and a
-/// short of the same breadth earn the same size.
-pub fn size_multiplier(agreements: usize) -> Decimal {
-    match agreements {
-        0 | 1 => Decimal::ZERO,
-        2 => Decimal::new(5, 1),
-        _ => Decimal::ONE,
-    }
-}
-
-/// The clamped notional: scaled, then rounded down to cents so a clamp never
-/// over-allocates.
-pub fn clamped_size(size: Decimal, agreements: usize) -> Decimal {
-    (size * size_multiplier(agreements)).round_dp_with_strategy(2, RoundingStrategy::ToZero)
 }

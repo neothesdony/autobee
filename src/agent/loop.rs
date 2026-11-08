@@ -1274,7 +1274,7 @@ impl QueenLoop {
                     marks: marks.clone(),
                 };
 
-                let mut intent = planned.clone();
+                let intent = planned.clone();
                 // Quorum sizing: new risk follows channel agreement. Closes and
                 // trims are never clamped.
                 //
@@ -1370,34 +1370,6 @@ impl QueenLoop {
                                     );
                                     continue;
                                 }
-                            }
-                            if let Some(size) = intent.size_usd {
-                                let agreements =
-                                    report.agreements(intent.side.unwrap_or(Side::Long));
-                                let clamped = sizing::clamped_size(size, agreements);
-                                // The multiplier is a risk reduction, not a reason
-                                // to create an order the venue will reject. If the
-                                // Queen's own size was valid but the clamp fell
-                                // below the venue floor, keep the floor; never
-                                // exceed the size she asked for. A size she already
-                                // put below the floor stays clamped so
-                                // `physical_validate` reports it.
-                                let floor = venue_view.min_notional(&coin);
-                                let final_size = if clamped < floor && size >= floor {
-                                    floor
-                                } else {
-                                    clamped
-                                };
-                                intent.size_usd = Some(final_size);
-                                tracing::debug!(
-                                    coin = %coin,
-                                    requested = %size,
-                                    agreements,
-                                    clamped = %clamped,
-                                    floor = %floor,
-                                    final_size = %final_size,
-                                    "sizing clamp"
-                                );
                             }
                         }
                     }
