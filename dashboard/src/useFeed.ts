@@ -118,7 +118,6 @@ export interface Snapshot {
   theses: Thesis[];
   standing_thesis: JournalEntry | null;
   recent_activity: JournalEntry[];
-  recent_decisions: JournalEntry[];
   recent_rejects: JournalEntry[];
   /** Faults the engine keeps repeating, diagnosed from its own vetoes. */
   engine_defects: JournalEntry[];

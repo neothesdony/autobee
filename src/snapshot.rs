@@ -69,7 +69,6 @@ pub struct Snapshot {
     /// The newest flat declaration, independent of the capped activity feed.
     pub standing_thesis: Option<JournalEntry>,
     pub recent_activity: Vec<JournalEntry>,
-    pub recent_decisions: Vec<JournalEntry>,
     pub recent_rejects: Vec<JournalEntry>,
     /// Faults the engine keeps repeating, diagnosed from its own code vetoes.
     /// Empty until a fault crosses the reporting threshold.

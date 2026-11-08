@@ -3,11 +3,20 @@ export const num = (value: unknown, fallback = 0): number => {
   return Number.isFinite(n) ? n : fallback;
 };
 
-const nf = (digits: number) =>
-  new Intl.NumberFormat("en-US", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits
-  });
+// One formatter per digit count. Constructing an Intl.NumberFormat is not
+// cheap, and the board formats dozens of values on every snapshot.
+const numberFormats = new Map<number, Intl.NumberFormat>();
+const nf = (digits: number) => {
+  let format = numberFormats.get(digits);
+  if (!format) {
+    format = new Intl.NumberFormat("en-US", {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits
+    });
+    numberFormats.set(digits, format);
+  }
+  return format;
+};
 
 export const usd = (value: unknown, digits = 2): string => {
   const n = num(value);

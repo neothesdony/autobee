@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { clock, compact, countdown, duration, modeLabel, modeTone, num, pct, plainPct, signedUsd, usd } from "../format";
 import type { Snapshot } from "../useFeed";
@@ -13,7 +13,7 @@ function Stat({
 }: {
   label: string;
   value: string;
-  sub: string;
+  sub: ReactNode;
   tone?: "good" | "bad" | "gold";
   hero?: boolean;
 }) {
@@ -26,6 +26,31 @@ function Stat({
   );
 }
 
+/**
+ * The two time-reading leaves tick on their own, so a second passing no
+ * longer re-renders the whole header (and every stat in it).
+ */
+function Clock() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <div className="clock num">{clock(now)}</div>;
+}
+
+function ReviewCountdown({ target }: { target: number | null | undefined }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!target) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [target]);
+  if (!target) return <>review paused</>;
+  const remaining = target - Math.floor(now / 1000);
+  return <>{remaining <= 0 ? "review due" : `review in ${countdown(remaining)}`}</>;
+}
+
 export function Header({
   snapshot,
   connected
@@ -33,25 +58,12 @@ export function Header({
   snapshot: Snapshot | null;
   connected: boolean;
 }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
-
   const s = snapshot;
   const pnl = num(s?.pnl);
   const equity = num(s?.equity);
   const margin = num(s?.margin_used);
   const marginPct = equity > 0 ? (margin / equity) * 100 : 0;
-  const reviewIn = s?.next_review_at ? s.next_review_at - Math.floor(now / 1000) : null;
   const mode = modeTone(s?.mode, s?.dry_run);
-  const reviewText =
-    reviewIn === null
-      ? "review paused"
-      : reviewIn <= 0
-        ? "review due"
-        : `review in ${countdown(reviewIn)}`;
   // An empty calibration table reports a mean of 0, and 0 is also a perfect
   // Brier score. The board must not claim the Queen is perfectly calibrated
   // when she has never been scored.
@@ -107,7 +119,7 @@ export function Header({
           />
         </div>
         <div role="listitem">
-          <Stat label="Decisions" value={`${s?.decisions ?? 0}`} sub={reviewText} />
+          <Stat label="Decisions" value={`${s?.decisions ?? 0}`} sub={<ReviewCountdown target={s?.next_review_at} />} />
         </div>
         <div role="listitem">
           <Stat
@@ -127,7 +139,7 @@ export function Header({
           <Dot on={connected} />
           <span>{connected ? "live feed" : "reconnecting"}</span>
         </div>
-        <div className="clock num">{clock(now)}</div>
+        <Clock />
         <div className="uptime dim num">up {duration(s?.uptime_secs ?? 0)}</div>
       </div>
     </header>

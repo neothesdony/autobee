@@ -22,7 +22,10 @@ export function EquityChart({
     const el = ref.current;
     if (!el) return;
     const ro = new ResizeObserver(([entry]) => {
-      if (entry) setSize({ w: entry.contentRect.width, h: entry.contentRect.height });
+      if (entry) {
+        rectRef.current = null;
+        setSize({ w: entry.contentRect.width, h: entry.contentRect.height });
+      }
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -67,20 +70,52 @@ export function EquityChart({
     return { pts, x, y, line, area, ticks, t0, t1, ih, iw, base, last, flat };
   }, [curve, baseline, size]);
 
+  // The read-out follows the pointer's frame, not every pointermove, and the
+  // chart rect is measured once per entry instead of per event: a forced
+  // layout on every mousemove is the expensive half of this handler. The hit
+  // test is a binary search over the curve (sorted by time) rather than a
+  // scan of up to 720 points.
+  const geometryRef = useRef(g);
+  geometryRef.current = g;
+  const rectRef = useRef<DOMRect | null>(null);
+  const frameRef = useRef(0);
+  const pointerXRef = useRef(0);
+
+  useEffect(
+    () => () => {
+      if (frameRef.current) cancelAnimationFrame(frameRef.current);
+    },
+    []
+  );
+
+  const measure = () => {
+    rectRef.current = ref.current?.getBoundingClientRect() ?? null;
+  };
+
   const onMove = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!g) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const px = event.clientX - rect.left;
-    let best = 0;
-    let bestDistance = Infinity;
-    g.pts.forEach((p, i) => {
-      const d = Math.abs(g.x(p[0]) - px);
-      if (d < bestDistance) {
-        bestDistance = d;
-        best = i;
+    if (!rectRef.current) measure();
+    pointerXRef.current = event.clientX - (rectRef.current?.left ?? 0);
+    if (frameRef.current) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = 0;
+      const geometry = geometryRef.current;
+      if (!geometry) return;
+      const points = geometry.pts;
+      const px = pointerXRef.current;
+      let lo = 0;
+      let hi = points.length - 1;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (geometry.x(points[mid][0]) < px) lo = mid;
+        else hi = mid;
       }
+      const best =
+        Math.abs(geometry.x(points[lo][0]) - px) <= Math.abs(geometry.x(points[hi][0]) - px)
+          ? lo
+          : hi;
+      setHover(best);
     });
-    setHover(best);
   };
 
   const hp = g && hover !== null ? g.pts[hover] : null;
@@ -91,8 +126,12 @@ export function EquityChart({
     <div
       className="chart"
       ref={ref}
+      onPointerEnter={measure}
       onPointerMove={onMove}
-      onPointerLeave={() => setHover(null)}
+      onPointerLeave={() => {
+        rectRef.current = null;
+        setHover(null);
+      }}
     >
       {g && g.last ? (
         <svg
@@ -132,7 +171,6 @@ export function EquityChart({
           {g.area ? <path d={g.area} fill={`url(#${gradientId})`} /> : null}
           <path d={g.line} fill="none" stroke="var(--gold)" strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
 
-          <circle cx={g.x(g.last[0])} cy={g.y(g.last[1])} r={9} fill="var(--gold)" opacity={0.2} className="pulse" />
           <circle cx={g.x(g.last[0])} cy={g.y(g.last[1])} r={4} fill="var(--gold)" stroke="var(--card)" strokeWidth={2} />
 
           <text x={PAD.left} y={PAD.top + g.ih + 16} className="axis">
@@ -152,6 +190,17 @@ export function EquityChart({
       ) : (
         <div className="chart-empty">collecting equity…</div>
       )}
+
+      {g && g.last ? (
+        <span
+          className="chart-pulse"
+          // The one-shot pulse replays on each new point, so the chart still
+          // beats without holding the compositor at 60fps.
+          key={g.last[0]}
+          style={{ left: g.x(g.last[0]), top: g.y(g.last[1]) }}
+          aria-hidden
+        />
+      ) : null}
 
       {g && hp ? (
         <div className="tooltip" style={{ left: Math.min(g.x(hp[0]) + 12, size.w - 166), top: 8 }}>

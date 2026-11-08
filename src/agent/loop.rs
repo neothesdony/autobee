@@ -2482,10 +2482,6 @@ impl QueenLoop {
             std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "data/autobees.sqlite".into());
         snap.db_bytes = std::fs::metadata(db_path).map_or(0, |meta| meta.len());
         snap.recent_activity = self.memory.recent_journal(40, None).unwrap_or_default();
-        snap.recent_decisions = self
-            .memory
-            .recent_journal_kinds(&["thesis", "hold", "code_veto"], 20)
-            .unwrap_or_default();
         // The veto card reads the code-level refusals: the evidence gate and
         // the venue rules. A Queen-level hold is her own judgement, not a
         // code veto, and is not counted here.

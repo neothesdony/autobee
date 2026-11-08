@@ -48,6 +48,7 @@ export default function App() {
 
   return (
     <div className="app">
+      <span className="ambient-dots" aria-hidden />
       <div className="ambient" aria-hidden />
       <Header snapshot={snapshot} connected={connected} />
       <main className="board">
