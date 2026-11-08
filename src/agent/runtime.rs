@@ -67,6 +67,9 @@ struct BrainMaker {
     budget: Budget,
     memory: Arc<Memory>,
     context_tokens: usize,
+    /// The whole request budget, in tokens. The memory pack gets what the
+    /// base prompt, tool schemas, and messages do not use.
+    request_tokens: usize,
     spend: Arc<SpendTracker>,
     /// The maximum loss from entry to stop, as a fraction of equity.
     max_risk_pct: Decimal,
@@ -78,7 +81,7 @@ struct BrainMaker {
 #[async_trait]
 impl DecisionMaker for BrainMaker {
     async fn decide(&self, ctx: &ToolCtx<'_>) -> QueenDecision {
-        let pack = self.pack(0);
+        let pack = self.pack(ctx, 0);
         let base = self.system_for(ctx);
         let system = if pack.is_empty() {
             base
@@ -96,7 +99,7 @@ impl DecisionMaker for BrainMaker {
     }
 
     async fn decide_under(&self, ctx: &ToolCtx<'_>, playbook: &str) -> QueenDecision {
-        let pack = self.pack(0);
+        let pack = self.pack(ctx, 0);
         let base = self.system_for(ctx);
         let system = format!(
             "{base}\n\nMEMORY:\n{pack}\n\nCANDIDATE PLAYBOOK (follow this instead of the active one):\n{playbook}"
@@ -113,7 +116,7 @@ impl DecisionMaker for BrainMaker {
     }
 
     async fn decide_with(&self, ctx: &ToolCtx<'_>, memos: &[WorkerMemo]) -> QueenDecision {
-        let pack = self.pack(memos.len());
+        let pack = self.pack(ctx, memos.len());
         let block = crate::agent::channels::memo_block(memos);
         let evidence = crate::agent::channels::evidence_block(memos);
         let base = self.system_for(ctx);
@@ -137,7 +140,7 @@ impl DecisionMaker for BrainMaker {
         self.run_with_system(ctx, system).await
     }
 
-    async fn propose_playbook(&self, _ctx: &ToolCtx<'_>) -> Option<String> {
+    async fn propose_playbook(&self, ctx: &ToolCtx<'_>) -> Option<String> {
         if self.spend.remaining() <= Decimal::ZERO {
             tracing::debug!(
                 target: crate::agent::brain::BRAIN_LOG_TARGET,
@@ -145,7 +148,7 @@ impl DecisionMaker for BrainMaker {
             );
             return None;
         }
-        let pack = self.pack(0);
+        let pack = self.pack(ctx, 0);
         let mut session = self.session.lock().await;
         session.system = format!("{PROPOSE_SYSTEM}\n\nMEMORY:\n{pack}");
         session.messages.clear();
@@ -186,9 +189,19 @@ impl BrainMaker {
     /// block. Passing the current fan-out size keeps each memo in the prompt
     /// exactly once: `RECENT WORKER MEMOS` then holds the previous cycle's
     /// evidence, which is what the section was for.
-    fn pack(&self, skip: usize) -> String {
+    ///
+    /// The budget is what the whole request leaves after the base prompt,
+    /// tool schemas, and a message allowance. Without `ctx` the pack could
+    /// overflow the model context no matter how small `context_tokens` was.
+    fn pack(&self, ctx: &ToolCtx<'_>, skip: usize) -> String {
+        let base = self.system_for(ctx);
+        let budget = pack_budget(
+            self.request_tokens,
+            base.chars().count(),
+            self.brain.tool_tokens(),
+        );
         self.memory
-            .context_pack(None, self.context_tokens, skip)
+            .context_pack(None, budget, skip)
             .unwrap_or_default()
     }
 
@@ -314,6 +327,14 @@ const LEVERAGE_RULE_PAPER: &str = "Leverage: the live ceiling is {0}x when confi
 fn size_example(equity: Decimal) -> Decimal {
     (equity.max(Decimal::ZERO) * Decimal::new(20, 2))
         .round_dp_with_strategy(0, RoundingStrategy::ToZero)
+}
+
+/// The memory-pack budget in tokens: the request budget minus the base
+/// prompt (at ~4 chars per token), the tool schemas, and an allowance for the
+/// messages the turn will add. Floored so the pack still carries something.
+pub fn pack_budget(request_tokens: usize, base_chars: usize, tool_tokens: usize) -> usize {
+    let reserved = base_chars / 4 + tool_tokens + 256;
+    request_tokens.saturating_sub(reserved).max(512)
 }
 
 /// The Queen's system prompt with the size example derived from the account
@@ -534,6 +555,7 @@ pub fn init(
             },
             memory: memory.clone(),
             context_tokens: cfg.agent_context_tokens,
+            request_tokens: cfg.agent_request_tokens,
             spend: spend.clone(),
             max_risk_pct: cfg.agent_max_risk_pct,
             live: cfg.mode == "live",
@@ -885,6 +907,7 @@ mod tests {
             budget: Budget { steps: 1 },
             memory,
             context_tokens: 4000,
+            request_tokens: 8000,
             spend: Arc::new(SpendTracker::new(
                 Decimal::from(10),
                 Decimal::ZERO,

@@ -437,6 +437,15 @@ impl<T: ChatTransport> ChatToolBrain<T> {
         self
     }
 
+    /// The serialized tool schemas' approximate token cost.
+    pub fn tool_tokens(&self) -> usize {
+        self.definitions
+            .iter()
+            .map(|tool| serde_json::to_string(tool).map_or(0, |s| s.len()))
+            .sum::<usize>()
+            / 4
+    }
+
     /// One plain completion with no tools, charged like a normal turn.
     /// Used by the playbook proposer, which needs prose rather than a decision.
     pub async fn complete(&self, session: &Session) -> Option<String> {

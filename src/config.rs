@@ -134,6 +134,9 @@ pub struct Config {
     pub agent_allow_protection_widen: bool,
     pub agent_review_min: u64,
     pub agent_context_tokens: usize,
+    /// The whole request budget. The memory pack is what remains after the
+    /// base prompt, tool schemas, and message allowance.
+    pub agent_request_tokens: usize,
     pub agent_perception_gate: f64,
     pub agent_workers_max: usize,
     pub agent_workers_per_decision: usize,
@@ -306,6 +309,7 @@ impl Config {
             agent_allow_protection_widen: parse_or("AGENT_ALLOW_PROTECTION_WIDEN", false)?,
             agent_review_min: parse_or("AGENT_REVIEW_MIN", 60)?,
             agent_context_tokens: parse_or("AGENT_CONTEXT_TOKENS", 4000)?,
+            agent_request_tokens: parse_or("AGENT_REQUEST_TOKENS", 8000)?,
             agent_perception_gate: parse_or("AGENT_PERCEPTION_GATE", 0.5)?,
             agent_workers_max: parse_or("AGENT_WORKERS_MAX", 4)?,
             agent_workers_per_decision: parse_or("AGENT_WORKERS_PER_DECISION", 4)?,
