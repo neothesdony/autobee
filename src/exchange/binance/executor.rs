@@ -362,6 +362,12 @@ impl BinanceExecutor {
         }
     }
 
+    async fn read_order(&self, symbol: &str, key: &str) -> Result<Value, ExchangeError> {
+        let query = format!("symbol={symbol}&{key}");
+        self.signed(SignedMethod::Get, "/fapi/v1/order", &query)
+            .await
+    }
+
     /// Look an order up by its client id after a timeout. A timed-out request
     /// may have been filled; believing it failed would open a second position.
     async fn recover_order(
@@ -369,9 +375,8 @@ impl BinanceExecutor {
         symbol: &str,
         client_order_id: &str,
     ) -> Result<Value, ExchangeError> {
-        let query = format!("symbol={symbol}&origClientOrderId={client_order_id}");
         let value = self
-            .signed(SignedMethod::Get, "/fapi/v1/order", &query)
+            .read_order(symbol, &format!("origClientOrderId={client_order_id}"))
             .await?;
         let fill = parse_order_fill(&value).map_err(ExchangeError::Other)?;
         if fill.qty > Decimal::ZERO && fill.price > Decimal::ZERO {
@@ -383,6 +388,44 @@ impl BinanceExecutor {
                 fill.status
             )))
         }
+    }
+
+    /// Read back a filled order whose placement acknowledgement omitted its
+    /// price.
+    ///
+    /// Binance removed `avgPrice` and `cumQuote` from order placement
+    /// acknowledgements; the read endpoint still carries them. Without this
+    /// lookup a market order looks like "filled at no price", the caller
+    /// aborts before `sync_protection`, and the position stays naked.
+    async fn recover_fill(
+        &self,
+        symbol: &str,
+        client_order_id: Option<&str>,
+        order_id: Option<i64>,
+    ) -> Result<crate::exchange::binance::parse::OrderFill, ExchangeError> {
+        let key = match (client_order_id, order_id) {
+            (Some(client_id), _) => format!("origClientOrderId={client_id}"),
+            (None, Some(order_id)) => format!("orderId={order_id}"),
+            (None, None) => {
+                return Err(ExchangeError::Other(format!(
+                    "filled order for {symbol} has no id to read back"
+                )));
+            }
+        };
+        let value = self.read_order(symbol, &key).await?;
+        let fill = parse_order_fill(&value).map_err(ExchangeError::Other)?;
+        if fill.qty <= Decimal::ZERO || fill.price <= Decimal::ZERO {
+            return Err(ExchangeError::Other(format!(
+                "order for {symbol} has no recoverable fill price"
+            )));
+        }
+        tracing::warn!(
+            symbol,
+            order_id = ?fill.order_id,
+            price = %fill.price,
+            "recovered fill price from the order read"
+        );
+        Ok(fill)
     }
 
     /// The commission the venue charged for one order.
@@ -581,6 +624,15 @@ impl Executor for BinanceExecutor {
         };
 
         let order = parse_order_fill(&value).map_err(ExchangeError::Other)?;
+        // A market-order acknowledgement can report the fill quantity without
+        // a price. The read endpoint still knows both, so ask it before
+        // treating a real fill as an error and leaving the position naked.
+        let order = if order.qty > Decimal::ZERO && order.price <= Decimal::ZERO {
+            self.recover_fill(&req.symbol, req.client_order_id.as_deref(), order.order_id)
+                .await?
+        } else {
+            order
+        };
         // A fill with no price is not a cheap fill. Writing a zero price into
         // the mark map would look like a collapsed market and trip every stop.
         if order.qty <= Decimal::ZERO {

@@ -367,9 +367,29 @@ pub struct OrderFill {
 /// with no price or no quantity, because a zero price written into the mark
 /// map would look like a collapsed market.
 pub fn parse_order_fill(value: &Value) -> Result<OrderFill, String> {
+    let qty = dec(&value["executedQty"]).unwrap_or(Decimal::ZERO);
+    let avg = dec(&value["avgPrice"]).unwrap_or(Decimal::ZERO);
+    // Order placement acknowledgements no longer carry `avgPrice` (or
+    // `cumQuote`). Read endpoints still do; this fallback covers both a limit
+    // price and a cumulative quote if a response carries one of them.
+    let price = if avg > Decimal::ZERO {
+        avg
+    } else {
+        let limit = dec(&value["price"]).unwrap_or(Decimal::ZERO);
+        if limit > Decimal::ZERO {
+            limit
+        } else {
+            let cum_quote = dec(&value["cumQuote"]).unwrap_or(Decimal::ZERO);
+            if cum_quote > Decimal::ZERO && qty > Decimal::ZERO {
+                cum_quote / qty
+            } else {
+                Decimal::ZERO
+            }
+        }
+    };
     Ok(OrderFill {
-        qty: dec(&value["executedQty"]).unwrap_or(Decimal::ZERO),
-        price: dec(&value["avgPrice"]).unwrap_or(Decimal::ZERO),
+        qty,
+        price,
         order_id: value["orderId"].as_i64(),
         status: value["status"].as_str().unwrap_or_default().to_string(),
     })
@@ -566,6 +586,31 @@ mod tests {
         assert_eq!(fill.price, Decimal::new(600005, 1));
         assert_eq!(fill.order_id, Some(42));
         assert_eq!(fill.status, "FILLED");
+    }
+
+    #[test]
+    fn a_missing_average_price_falls_back_to_cumulative_quote() {
+        let value = json!({
+            "orderId": 43,
+            "status": "FILLED",
+            "executedQty": "0.25",
+            "cumQuote": "15000.125"
+        });
+        let fill = parse_order_fill(&value).unwrap();
+        assert_eq!(fill.qty, Decimal::new(25, 2));
+        assert_eq!(fill.price, Decimal::new(600005, 1));
+    }
+
+    #[test]
+    fn a_filled_limit_price_is_used_when_average_price_is_absent() {
+        let value = json!({
+            "orderId": 44,
+            "status": "FILLED",
+            "executedQty": "1",
+            "price": "123.45"
+        });
+        let fill = parse_order_fill(&value).unwrap();
+        assert_eq!(fill.price, Decimal::new(12345, 2));
     }
 
     /// The old code read `value["commission"]`, which the futures order
