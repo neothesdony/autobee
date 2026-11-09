@@ -11,7 +11,7 @@ use crate::archive::Archive;
 use crate::events::EventBus;
 use crate::exchange::types::{Candle, Executor, MarketApi, is_usdt_pair};
 use crate::ledger::Ledger;
-use crate::market::indicators::{TREND_TARGET_BARS, TrendReading};
+use crate::market::indicators::{NIS_MISFIT_MAX, TREND_TARGET_BARS, TrendReading};
 use crate::market::rss_news::NewsApi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -384,6 +384,21 @@ fn indicator_payload(
     // ATR as a share of price, not a change: `pct_change(atr, price)` would
     // subtract the price and report a near -100% reading.
     let atr_pct = (!last.is_zero()).then(|| atr14 / last * Decimal::from(100));
+    let (trend_json, trend_misfit) = match trend {
+        Some(t) if !t.nis_mean.is_finite() || t.nis_mean > NIS_MISFIT_MAX => (Value::Null, true),
+        Some(t) => (
+            json!({
+                "level": t.level.to_string(),
+                "velocity_pct": t.velocity_pct,
+                "velocity_z": t.velocity_z,
+                "unc_pct": t.unc_pct,
+                "nis_mean": t.nis_mean,
+                "target_bars": TREND_TARGET_BARS,
+            }),
+            false,
+        ),
+        None => (Value::Null, false),
+    };
     json!({
         "sma20": crate::market::indicators::sma(&closes, 20).map(|d| d.to_string()),
         "ema20": ema20.map(|d| d.to_string()),
@@ -393,17 +408,8 @@ fn indicator_payload(
         "close_vs_ema_pct": close_vs_ema_pct.map(|d| d.to_string()),
         "range_position": range_position.map(|d| d.to_string()),
         "atr_pct": atr_pct.map(|d| d.to_string()),
-        "trend": match trend {
-            Some(t) => json!({
-                "level": t.level.to_string(),
-                "velocity_pct": t.velocity_pct,
-                "velocity_z": t.velocity_z,
-                "unc_pct": t.unc_pct,
-                "nis_mean": t.nis_mean,
-                "target_bars": TREND_TARGET_BARS,
-            }),
-            None => Value::Null,
-        },
+        "trend": trend_json,
+        "trend_misfit": trend_misfit,
     })
 }
 
@@ -889,6 +895,7 @@ mod tests {
     fn no_calibration_emits_a_null_trend() {
         let payload = indicator_payload(&walk(200, 0.006, 3), Some(&walk(200, 0.006, 4)), None);
         assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
+        assert_eq!(payload["trend_misfit"], json!(false));
         assert!(payload["ema20_slope_pct"].is_string());
         assert!(payload["close_vs_ema_pct"].is_string());
         assert!(payload["range_position"].is_string());
@@ -905,6 +912,51 @@ mod tests {
         assert_eq!(payload["trend"]["level"], "100000");
         assert_eq!(payload["trend"]["target_bars"], json!(20.0));
         assert_eq!(payload["trend"]["velocity_z"], json!(1.5));
+        assert_eq!(payload["trend_misfit"], json!(false));
+    }
+
+    #[test]
+    fn a_reading_at_the_nis_limit_is_not_gated() {
+        let mut at_limit = reading();
+        at_limit.nis_mean = 4.0;
+        let payload = indicator_payload(
+            &walk(200, 0.006, 3),
+            Some(&walk(200, 0.006, 4)),
+            Some(&at_limit),
+        );
+        assert!(!payload["trend"].is_null(), "trend={}", payload["trend"]);
+        assert_eq!(payload["trend_misfit"], json!(false));
+    }
+
+    #[test]
+    fn a_misfit_reading_is_nulled_and_flagged() {
+        let mut hot = reading();
+        hot.nis_mean = 4.01;
+        let payload =
+            indicator_payload(&walk(200, 0.006, 3), Some(&walk(200, 0.006, 4)), Some(&hot));
+        assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
+        assert!(payload["ema20_slope_pct"].is_string());
+        assert_eq!(payload["trend_misfit"], json!(true));
+    }
+
+    #[test]
+    fn a_non_finite_nis_is_gated() {
+        for nis in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bad = reading();
+            bad.nis_mean = nis;
+            let payload =
+                indicator_payload(&walk(200, 0.006, 3), Some(&walk(200, 0.006, 4)), Some(&bad));
+            assert!(payload["trend"].is_null(), "nis={nis}");
+            assert_eq!(payload["trend_misfit"], json!(true), "nis={nis}");
+        }
+    }
+
+    #[test]
+    fn a_total_feed_failure_is_absent_not_misfit() {
+        let payload = indicator_payload(&walk(200, 0.006, 3), None, None);
+        assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
+        assert!(payload["ema20_slope_pct"].is_null());
+        assert_eq!(payload["trend_misfit"], json!(false));
     }
 
     #[test]

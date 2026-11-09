@@ -230,5 +230,9 @@ mod tests {
             assert!(q.contains(needle), "question must name {needle}");
         }
         assert!(q.contains("\"trend\"") && q.contains("\"setup\""));
+        assert!(
+            q.contains("trend object is null"),
+            "the null-trend fallback must survive the gate"
+        );
     }
 }

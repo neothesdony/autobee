@@ -121,7 +121,7 @@ pub struct TrendReading {
     /// Its calibrated value is 1.0, but its baseline depends on both
     /// `target_bars` and the window: measured 0.71 at N=20/80 bars, 0.61 at
     /// N=30, 0.41 at N=50, and 0.98 at N=20/400 bars. Gate on absolute
-    /// misfit (`> 4`), never on a narrow band around 1.0.
+    /// misfit (`> NIS_MISFIT_MAX`), never on a narrow band around 1.0.
     pub nis_mean: f64,
 }
 
@@ -210,6 +210,13 @@ pub fn range_position(candles: &[Candle]) -> Option<Decimal> {
 
 /// The trend horizon in bars: 20 bars on 1h candles is about one day.
 pub const TREND_TARGET_BARS: f64 = 20.0;
+
+/// The mean-NIS tripwire above which the trend reading is out of model.
+///
+/// Calibrated NIS is 1.0 by construction; the live 200-bar baseline is about
+/// 0.87, and a sustained volatility shift pushes the mean to 4+ (10.0 at 4x
+/// vol). `indicator_payload` nulls the reading above this value.
+pub const NIS_MISFIT_MAX: f64 = 4.0;
 
 /// All-or-nothing: one non-positive or non-finite close rejects the window
 /// rather than producing a stitched series or a poisoned level.
