@@ -31,7 +31,8 @@ far more significant than it is. `sizing::evidence_report` counts the channel's
   so the vol-shift test stays valid.
 - **N2.** Condition: `!nis_mean.is_finite() || nis_mean > NIS_MISFIT_MAX`, with
   `NIS_MISFIT_MAX = 4.0` in `indicators.rs` beside `TREND_TARGET_BARS`. Strict
-  `>`, matching the docstring and the existing test; non-finite fails closed.
+  `>`, so 4.0 passes; non-finite fails closed. The Kalman spec's D4 wrote
+  "≥ 4"; this design supersedes that wording at the boundary.
 - **N3.** On misfit the payload carries `"trend": null` and
   `"trend_misfit": true`. A normal reading carries `"trend_misfit": false`. A
   missing reading (no calibration or 1h feed failure) is `trend: null`,
@@ -72,7 +73,8 @@ far more significant than it is. `sizing::evidence_report` counts the channel's
   quorum, or the cost guard.
 - No adaptive threshold from window/N; the docstring's baseline table is the
   reference, not a moving gate.
-- No new journal kind or snapshot field. The flag rides in the trace payload.
+- No new journal kind or snapshot field. The flag rides in the tool output that
+  the model trace records.
 
 **Anti-goals:** a gate that silently becomes abstention; a model-side comparison
 to 4.0; treating a feed failure as misfit.

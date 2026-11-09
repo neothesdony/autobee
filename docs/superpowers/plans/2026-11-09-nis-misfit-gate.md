@@ -24,7 +24,7 @@
 
 1. **NIS exactly 4.0** — must pass through, not gate. Pinned by `a_reading_at_the_nis_limit_is_not_gated`.
 2. **Non-finite NIS** — NaN, +∞, −∞ must gate, never leak a `z` built on a poisoned variance. Pinned by `a_non_finite_nis_is_gated`.
-3. **No reading** — a 1h feed failure or missing calibration must report `trend_misfit: false`, so "absent" is not read as "misfit". Pinned in `no_calibration_emits_a_null_trend`.
+3. **No reading** — a 1h feed failure or missing calibration must report `trend_misfit: false`, so "absent" is not read as "misfit". Pinned in `no_calibration_emits_a_null_trend` and `a_total_feed_failure_is_absent_not_misfit`.
 4. **Normal reading** — every existing `trend` field must survive unchanged and carry `trend_misfit: false`. Pinned in `a_reading_is_emitted_with_its_target`.
 5. **The slope fallback** — if the channel prompt loses its null-trend clause, a gated reading silently becomes the abstention the design rejects. Pinned by a test-only assertion in `channels.rs`.
 
@@ -43,7 +43,7 @@
 
 - [ ] **Step 1: Write the failing tests**
 
-Add these three tests to `src/agent/tools.rs` next to `a_reading_is_emitted_with_its_target`:
+Add these four tests to `src/agent/tools.rs` next to `a_reading_is_emitted_with_its_target`:
 
 ```rust
 #[test]
@@ -69,6 +69,7 @@ fn a_misfit_reading_is_nulled_and_flagged() {
         Some(&hot),
     );
     assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
+    assert!(payload["ema20_slope_pct"].is_string());
     assert_eq!(payload["trend_misfit"], json!(true));
 }
 
@@ -86,6 +87,14 @@ fn a_non_finite_nis_is_gated() {
         assert_eq!(payload["trend_misfit"], json!(true), "nis={nis}");
     }
 }
+
+#[test]
+fn a_total_feed_failure_is_absent_not_misfit() {
+    let payload = indicator_payload(&walk(200, 0.006, 3), None, None);
+    assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
+    assert!(payload["ema20_slope_pct"].is_null());
+    assert_eq!(payload["trend_misfit"], json!(false));
+}
 ```
 
 Then add these assertions to the two existing tests:
@@ -102,7 +111,7 @@ assert_eq!(payload["trend_misfit"], json!(false));
 
 Run: `cargo test --lib agent::tools::tests`
 
-Expected: the three new tests fail on `trend_misfit` or on `trend` not being null; the two edited tests fail with `left: Null, right: Bool(false)`.
+Expected: the four new tests fail on `trend_misfit` or on `trend` not being null; the two edited tests fail with `left: Null, right: Bool(false)`.
 
 - [ ] **Step 3: Add the constant and point the docstring at it**
 
@@ -187,7 +196,7 @@ Expected: PASS. This is a guard for unchanged text, not a red-green step.
 
 Run: `cargo test --lib`
 
-Expected: all lib tests pass (115 before this change, plus the three new ones).
+Expected: all lib tests pass (115 before this change, plus the four new ones).
 
 Run: `cargo clippy --lib`
 
