@@ -21,6 +21,15 @@ serde_json = "1"
 rust_decimal = { version = "1", features = ["serde", "maths"] }
 hmac = "0.12"
 sha2 = "0.10"
+# Binance self-generated API keys sign with Ed25519 or RSA PKCS#1 v1.5.
+# RSA needs the explicit `pkcs1v15` feature; its own SHA-256 lives on the
+# digest 0.11 line while the classic HMAC path keeps sha2 0.10.
+ed25519-dalek = { version = "3", features = ["pem"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+base64 = "0.22"
+# Base64 signatures carry `+`, `/` and `=`, which must be percent-encoded in a
+# query string or form body.
+percent-encoding = "2"
 hex = "0.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -33,6 +42,8 @@ chrono = "0.4"
 
 [dev-dependencies]
 tempfile = "3"
+# Generates throwaway venue keys in the signature tests.
+rand = "0.10"
 
 [lints.rust]
 unsafe_code = "warn"

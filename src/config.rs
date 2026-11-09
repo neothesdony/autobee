@@ -4,6 +4,7 @@ use std::str::FromStr;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
+use crate::exchange::binance::sign::ApiKeyType;
 use crate::exchange::types::is_usdt_pair;
 
 #[derive(Debug, Error)]
@@ -167,7 +168,14 @@ pub struct Config {
     pub live_ack: Option<String>,
     pub agent_live_ack: Option<String>,
     pub queen_binance_api_key: Option<String>,
+    /// The HMAC secret, or the PEM private key when a self-generated key is
+    /// configured. `QUEEN_BINANCE_PRIVATE_KEY_PATH` takes precedence.
     pub queen_binance_api_secret: Option<String>,
+    /// How `queen_binance_api_secret` is used to sign requests.
+    pub binance_api_key_type: ApiKeyType,
+    /// Optional path to a PEM private key, kept outside the environment so a
+    /// multi-line key can be mounted as a read-only file.
+    pub queen_binance_private_key_path: Option<String>,
     pub binance_demo_api_base: Option<String>,
     pub typesafe_api_key: Option<String>,
     pub typesafe_api_base: String,
@@ -348,6 +356,14 @@ impl Config {
             agent_live_ack,
             queen_binance_api_key: get("QUEEN_BINANCE_API_KEY"),
             queen_binance_api_secret: get("QUEEN_BINANCE_API_SECRET"),
+            binance_api_key_type: match get("QUEEN_BINANCE_API_KEY_TYPE") {
+                None => ApiKeyType::Auto,
+                Some(raw) => ApiKeyType::parse(&raw).ok_or_else(|| ConfigError::Invalid {
+                    key: "QUEEN_BINANCE_API_KEY_TYPE",
+                    value: format!("{raw} (expected one of: {})", ApiKeyType::NAMES),
+                })?,
+            },
+            queen_binance_private_key_path: get("QUEEN_BINANCE_PRIVATE_KEY_PATH"),
             binance_demo_api_base: get("BINANCE_DEMO_API_BASE"),
             typesafe_api_key: get("TYPESAFE_API_KEY").or_else(|| get("LAYA_API_KEY")),
             typesafe_api_base: get_or("TYPESAFE_API_BASE", "https://api.typesafe.ai"),

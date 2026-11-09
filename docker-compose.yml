@@ -117,8 +117,12 @@ services:
       NEWS_RSS_FEEDS: ${NEWS_RSS_FEEDS:-https://www.coindesk.com/arc/outboundfeeds/rss,https://www.theblock.co/rss.xml,https://decrypt.co/rss,https://coingape.com/feed/,https://cryptobriefing.com/feed/,https://www.newsbtc.com/feed/,https://ambcrypto.com/feed/,https://cryptopotato.com/feed/,https://beincrypto.com/feed/,https://u.today/rss,https://cointelegraph.com/rss}
 
       # Paper needs no keys. Live needs all four acks (see docs/DOCKER.md).
+      # A self-generated key is a PEM file; mount it under /keys and point
+      # QUEEN_BINANCE_PRIVATE_KEY_PATH at it.
       QUEEN_BINANCE_API_KEY: ${QUEEN_BINANCE_API_KEY:-}
       QUEEN_BINANCE_API_SECRET: ${QUEEN_BINANCE_API_SECRET:-}
+      QUEEN_BINANCE_API_KEY_TYPE: ${QUEEN_BINANCE_API_KEY_TYPE:-}
+      QUEEN_BINANCE_PRIVATE_KEY_PATH: ${QUEEN_BINANCE_PRIVATE_KEY_PATH:-}
       BINANCE_DEMO_API_BASE: ${BINANCE_DEMO_API_BASE:-}
       LIVE_ACK: ${LIVE_ACK:-}
       AGENT_LIVE_ACK: ${AGENT_LIVE_ACK:-}
@@ -126,6 +130,9 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/data
+      # Optional self-generated Binance key: create ./keys, place the PEM there
+      # (chmod 600), then uncomment the read-only mount.
+      # - ./keys:/keys:ro
     expose:
       - "3000"
     logging:

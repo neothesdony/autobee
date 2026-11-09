@@ -10,7 +10,7 @@ use crate::exchange::binance::parse::{
     assemble_account, parse_brackets, parse_dual_side, parse_exchange_info, parse_funding_income,
     parse_leverage, parse_order_fill, parse_user_trades_fee,
 };
-use crate::exchange::binance::sign::signed_query;
+use crate::exchange::binance::sign::{RequestSigner, signed_query};
 use crate::exchange::rate_limit::RateLimiter;
 use crate::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side, VenueAccount};
 
@@ -42,7 +42,7 @@ pub struct BinanceExecutor {
     client: reqwest::Client,
     base: String,
     api_key: String,
-    api_secret: String,
+    signer: RequestSigner,
     margin_mode: String,
     /// Venue clock minus local clock, in milliseconds.
     offset_ms: AtomicI64,
@@ -63,13 +63,13 @@ impl BinanceExecutor {
     pub fn new(
         base: impl Into<String>,
         api_key: impl Into<String>,
-        api_secret: impl Into<String>,
+        signer: RequestSigner,
         margin_mode: impl Into<String>,
     ) -> Self {
         Self::with_limiter(
             base,
             api_key,
-            api_secret,
+            signer,
             margin_mode,
             Arc::new(RateLimiter::new(20.0, 40.0)),
             HashMap::new(),
@@ -79,7 +79,7 @@ impl BinanceExecutor {
     pub fn with_limiter(
         base: impl Into<String>,
         api_key: impl Into<String>,
-        api_secret: impl Into<String>,
+        signer: RequestSigner,
         margin_mode: impl Into<String>,
         limiter: Arc<RateLimiter>,
         lot_sizes: HashMap<String, Decimal>,
@@ -88,7 +88,7 @@ impl BinanceExecutor {
             client: Self::build_client(),
             base: base.into(),
             api_key: api_key.into(),
-            api_secret: api_secret.into(),
+            signer,
             margin_mode: margin_mode.into(),
             offset_ms: AtomicI64::new(0),
             offset_at: AtomicI64::new(0),
@@ -199,7 +199,9 @@ impl BinanceExecutor {
             query = %crate::redact::redact(&query),
             "venue signed request"
         );
-        let signed = signed_query(&self.api_secret, &query);
+        let signed = signed_query(&self.signer, &query).map_err(|err| {
+            ExchangeError::Other(format!("binance signing failed for {path}: {err}"))
+        })?;
         let url = format!("{}{path}", self.base.trim_end_matches('/'));
         self.limiter.acquire().await;
         let request = match method {

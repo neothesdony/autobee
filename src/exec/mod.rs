@@ -7,6 +7,7 @@ use anyhow::{Result, anyhow};
 
 use crate::config::Config;
 use crate::exchange::binance::BinanceExecutor;
+use crate::exchange::binance::sign::RequestSigner;
 use crate::exchange::rate_limit::RateLimiter;
 use crate::exchange::types::Executor;
 pub use sim::SimExecutor;
@@ -38,10 +39,19 @@ pub fn build_executor(
         .queen_binance_api_key
         .clone()
         .ok_or_else(|| anyhow!("missing QUEEN_BINANCE_API_KEY"))?;
-    let secret = cfg
-        .queen_binance_api_secret
-        .clone()
-        .ok_or_else(|| anyhow!("missing QUEEN_BINANCE_API_SECRET"))?;
+    // A self-generated key is a PEM file, which is awkward to carry through an
+    // environment variable. A path keeps it out of `.env` and lets Docker mount
+    // it read-only; the secret variable remains the fallback.
+    let secret = match cfg.queen_binance_private_key_path.as_deref() {
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|err| anyhow!("reading QUEEN_BINANCE_PRIVATE_KEY_PATH {path}: {err}"))?,
+        None => cfg.queen_binance_api_secret.clone().ok_or_else(|| {
+            anyhow!("missing QUEEN_BINANCE_API_SECRET (or QUEEN_BINANCE_PRIVATE_KEY_PATH)")
+        })?,
+    };
+    let signer = RequestSigner::from_type(cfg.binance_api_key_type, &secret)
+        .map_err(|err| anyhow!("binance API key: {err}"))?;
+    tracing::debug!(kind = signer.kind(), "binance request signer ready");
     let base = cfg
         .binance_demo_api_base
         .clone()
@@ -49,7 +59,7 @@ pub fn build_executor(
     Ok(Box::new(BinanceExecutor::with_limiter(
         base,
         key,
-        secret,
+        signer,
         cfg.margin_mode.clone(),
         limiter,
         lot_sizes,

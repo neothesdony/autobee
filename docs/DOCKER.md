@@ -134,6 +134,25 @@ LIVE_ACK=I-ACCEPT-REAL-MONEY-RISK
 AGENT_LIVE_ACK=QUEEN-OWNS-THE-DECISION
 ```
 
+The key can also be a self-generated Ed25519 or RSA pair. Generate the pair
+locally, register the public key on Binance, and keep the private key on this
+host. Put the PEM in `QUEEN_BINANCE_PRIVATE_KEY_PATH` (read-only in the
+container) or in `QUEEN_BINANCE_API_SECRET` with literal `\n` escapes.
+`QUEEN_BINANCE_API_KEY_TYPE` is `auto` by default and selects the algorithm
+from the PEM; set `ed25519` or `rsa` to force it. A PEM that parses as neither
+is refused at boot rather than downgraded to HMAC.
+
+```sh
+QUEEN_BINANCE_API_KEY_TYPE=ed25519
+QUEEN_BINANCE_PRIVATE_KEY_PATH=/keys/binance-private.pem
+```
+
+Create `./keys`, place the PEM there with `chmod 600`, and uncomment the
+read-only `./keys:/keys` mount in `docker-compose.yml`. The API key is the
+value Binance issued when the public key was registered; the private key never
+leaves the host. `QUEEN_BINANCE_API_SECRET` still takes the classic HMAC
+secret.
+
 Use `BINANCE_DEMO_API_BASE` for Binance demo. Say it plainly: on live this
 system can lose the whole account.
 
