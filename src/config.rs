@@ -215,6 +215,10 @@ pub struct Config {
     pub agent_reconcile_secs: u64,
     /// Webhook for operational alerts. Blank disables them.
     pub alert_webhook_url: Option<String>,
+    /// Telegram bot token for operational alerts. Requires the chat id too.
+    pub alert_telegram_token: Option<String>,
+    /// Telegram chat id for operational alerts. Requires the token too.
+    pub alert_telegram_chat_id: Option<String>,
     /// Bearer token for the owner control surface. Unset disables it.
     pub control_token: Option<String>,
     /// Shared REST ceiling, requests per second.
@@ -404,6 +408,8 @@ impl Config {
             .collect(),
             agent_reconcile_secs: parse_or("AGENT_RECONCILE_SECS", 300)?,
             alert_webhook_url: get("ALERT_WEBHOOK_URL"),
+            alert_telegram_token: get("ALERT_TELEGRAM_BOT_TOKEN"),
+            alert_telegram_chat_id: get("ALERT_TELEGRAM_CHAT_ID"),
             control_token: get("CONTROL_TOKEN"),
             binance_rps: parse_or("BINANCE_RPS", 20.0)?,
         })

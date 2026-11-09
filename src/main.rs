@@ -41,7 +41,11 @@ async fn main() -> anyhow::Result<()> {
         watchlist = ?cfg.agent_watchlist,
         "configuration loaded"
     );
-    alerts::init(cfg.alert_webhook_url.as_deref());
+    alerts::init(
+        cfg.alert_webhook_url.as_deref(),
+        cfg.alert_telegram_token.as_deref(),
+        cfg.alert_telegram_chat_id.as_deref(),
+    );
     if !cfg.agent_enabled {
         tracing::info!("{}", runtime::boot_line());
         // The kill switch used to exit the process. With `restart: always`
