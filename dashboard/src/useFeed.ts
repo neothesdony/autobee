@@ -77,6 +77,7 @@ export interface Snapshot {
   paused: boolean;
   mode: string;
   dry_run: boolean;
+  demo: boolean;
   provider: string;
   model: string;
   reasoning_effort: string;

@@ -162,23 +162,42 @@ pub struct SavedLedger {
 /// readers and the writer from blocking each other in the real process.
 pub struct Memory {
     conn: Mutex<Connection>,
+    /// The run that owns this handle. Reads and writes are scoped to it so a
+    /// paper thesis, trade or calibration sample never reaches a live
+    /// decision or dashboard. Paper keeps the legacy unscoped meta keys.
+    mode: String,
 }
 
 impl Memory {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        Self::open_with_mode(path, "paper")
+    }
+
+    pub fn open_with_mode(path: &Path, mode: &str) -> rusqlite::Result<Self> {
         let conn = crate::db::open_db(path)?;
         crate::db::create_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            mode: mode.to_string(),
         })
     }
 
     pub fn in_memory() -> rusqlite::Result<Self> {
+        Self::in_memory_with_mode("paper")
+    }
+
+    pub fn in_memory_with_mode(mode: &str) -> rusqlite::Result<Self> {
         let conn = Connection::open_in_memory()?;
         crate::db::create_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            mode: mode.to_string(),
         })
+    }
+
+    #[must_use]
+    pub fn mode(&self) -> &str {
+        &self.mode
     }
 
     fn guard(&self) -> MutexGuard<'_, Connection> {
@@ -200,9 +219,10 @@ impl Memory {
         // scrubbed before it lands. The design requires redaction on every
         // persisted string, not only on the archive and worker paths.
         conn.execute(
-            "INSERT INTO queen_journal (ts, kind, coin, text, tags, decision_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO queen_journal (mode, ts, kind, coin, text, tags, decision_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
+                self.mode,
                 now(),
                 kind,
                 coin,
@@ -243,29 +263,49 @@ impl Memory {
         rows.next().transpose()
     }
 
+    /// A meta key scoped to this run. Paper keeps the historical unsuffixed
+    /// key so its evolution cadence and shadow window survive the upgrade;
+    /// every other mode gets its own key.
+    fn scoped_key(&self, key: &str) -> String {
+        if self.mode == "paper" {
+            key.to_string()
+        } else {
+            format!("{key}:{}", self.mode)
+        }
+    }
+
+    pub fn meta_mode(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.meta(&self.scoped_key(key))
+    }
+
+    pub fn set_meta_mode(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.set_meta(&self.scoped_key(key), value)
+    }
+
     pub fn save_shadow(
         &self,
         window: Option<&crate::agent::evolution::ShadowWindow>,
     ) -> rusqlite::Result<()> {
         let conn = self.guard();
+        let key = self.scoped_key("evolution:shadow");
         match window {
             Some(window) => {
                 let body = serde_json::to_string(window).unwrap_or_else(|_| "null".into());
                 conn.execute(
-                    "INSERT INTO meta (key, value) VALUES ('evolution:shadow', ?1)
+                    "INSERT INTO meta (key, value) VALUES (?1, ?2)
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![body],
+                    params![key, body],
                 )?;
             }
             None => {
-                conn.execute("DELETE FROM meta WHERE key = 'evolution:shadow'", [])?;
+                conn.execute("DELETE FROM meta WHERE key = ?1", params![key])?;
             }
         }
         Ok(())
     }
 
     pub fn load_shadow(&self) -> Option<crate::agent::evolution::ShadowWindow> {
-        let raw = self.meta("evolution:shadow").ok().flatten()?;
+        let raw = self.meta_mode("evolution:shadow").ok().flatten()?;
         serde_json::from_str(&raw).ok()
     }
 
@@ -320,12 +360,13 @@ impl Memory {
         let placeholders = vec!["?"; kinds.len()].join(",");
         let sql = format!(
             "SELECT id, ts, kind, coin, text, tags, decision_id
-             FROM queen_journal WHERE kind IN ({placeholders})
+             FROM queen_journal WHERE mode = ?1 AND kind IN ({placeholders})
              ORDER BY id DESC LIMIT ?{}",
-            kinds.len() + 1
+            kinds.len() + 2
         );
         let limit = i64::try_from(n).unwrap_or(i64::MAX);
-        let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(kinds.len() + 1);
+        let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(kinds.len() + 2);
+        binds.push(&self.mode);
         for kind in kinds {
             binds.push(kind);
         }
@@ -346,10 +387,10 @@ impl Memory {
         let mut stmt = conn.prepare(
             "SELECT id, ts, kind, coin, text, tags, decision_id
              FROM queen_journal
-             WHERE kind = 'thesis' AND tags LIKE '%flat%'
+             WHERE mode = ?1 AND kind = 'thesis' AND tags LIKE '%flat%'
              ORDER BY id DESC LIMIT 1",
         )?;
-        let mut rows = stmt.query_map([], row_to_journal)?;
+        let mut rows = stmt.query_map(params![self.mode], row_to_journal)?;
         rows.next().transpose()
     }
 
@@ -364,11 +405,11 @@ impl Memory {
             let mut stmt = conn.prepare(
                 "SELECT id, ts, kind, coin, text, tags, decision_id
                  FROM queen_journal
-                 WHERE tags LIKE '%' || ?1 || '%'
-                 ORDER BY id DESC LIMIT ?2",
+                 WHERE mode = ?1 AND tags LIKE '%' || ?2 || '%'
+                 ORDER BY id DESC LIMIT ?3",
             )?;
             let rows = stmt.query_map(
-                params![tag, i64::try_from(n).unwrap_or(i64::MAX)],
+                params![self.mode, tag, i64::try_from(n).unwrap_or(i64::MAX)],
                 row_to_journal,
             )?;
             for row in rows {
@@ -377,10 +418,10 @@ impl Memory {
         } else {
             let mut stmt = conn.prepare(
                 "SELECT id, ts, kind, coin, text, tags, decision_id
-                 FROM queen_journal ORDER BY id DESC LIMIT ?1",
+                 FROM queen_journal WHERE mode = ?1 ORDER BY id DESC LIMIT ?2",
             )?;
             let rows = stmt.query_map(
-                params![i64::try_from(n).unwrap_or(i64::MAX)],
+                params![self.mode, i64::try_from(n).unwrap_or(i64::MAX)],
                 row_to_journal,
             )?;
             for row in rows {
@@ -393,9 +434,9 @@ impl Memory {
     pub fn upsert_thesis(&self, t: &Thesis) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_thesis (coin, side, thesis, invalidation, edge_class, created, closed, confidence)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(coin) DO UPDATE SET
+            "INSERT INTO queen_thesis (mode, coin, side, thesis, invalidation, edge_class, created, closed, confidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(coin, mode) DO UPDATE SET
                 side = excluded.side,
                 thesis = excluded.thesis,
                 invalidation = excluded.invalidation,
@@ -403,6 +444,7 @@ impl Memory {
                 closed = excluded.closed,
                 confidence = excluded.confidence",
             params![
+                self.mode,
                 t.coin,
                 t.side,
                 t.thesis,
@@ -420,9 +462,9 @@ impl Memory {
         let conn = self.guard();
         let mut stmt = conn.prepare(
             "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence
-             FROM queen_thesis WHERE closed = 0 ORDER BY id",
+             FROM queen_thesis WHERE closed = 0 AND mode = ?1 ORDER BY id",
         )?;
-        let rows = stmt.query_map([], row_to_thesis)?;
+        let rows = stmt.query_map(params![self.mode], row_to_thesis)?;
         rows.collect()
     }
 
@@ -430,9 +472,9 @@ impl Memory {
         let conn = self.guard();
         let mut stmt = conn.prepare(
             "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence
-             FROM queen_thesis WHERE coin = ?1",
+             FROM queen_thesis WHERE coin = ?1 AND mode = ?2",
         )?;
-        let mut rows = stmt.query_map(params![coin], row_to_thesis)?;
+        let mut rows = stmt.query_map(params![coin, self.mode], row_to_thesis)?;
         rows.next().transpose()
     }
 
@@ -442,18 +484,18 @@ impl Memory {
         let conn = self.guard();
         let mut stmt = conn.prepare(
             "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence
-             FROM queen_thesis WHERE coin = ?1 AND closed = 0
+             FROM queen_thesis WHERE coin = ?1 AND closed = 0 AND mode = ?2
              ORDER BY id DESC LIMIT 1",
         )?;
-        let mut rows = stmt.query_map(params![coin], row_to_thesis)?;
+        let mut rows = stmt.query_map(params![coin, self.mode], row_to_thesis)?;
         rows.next().transpose()
     }
 
     pub fn close_thesis(&self, coin: &str) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
-            "UPDATE queen_thesis SET closed = 1 WHERE coin = ?1",
-            params![coin],
+            "UPDATE queen_thesis SET closed = 1 WHERE coin = ?1 AND mode = ?2",
+            params![coin, self.mode],
         )?;
         Ok(())
     }
@@ -598,9 +640,10 @@ impl Memory {
     pub fn record_worker(&self, w: &WorkerRecord) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_workers (name, question, tokens, cost, outcome, memo_id, created)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO queen_workers (mode, name, question, tokens, cost, outcome, memo_id, created)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
+                self.mode,
                 w.name,
                 w.question,
                 w.tokens,
@@ -622,14 +665,14 @@ impl Memory {
     ) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_worker_memos (worker_id, text, findings, confidence, created)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![worker_id, text, findings, confidence, now()],
+            "INSERT INTO queen_worker_memos (mode, worker_id, text, findings, confidence, created)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![self.mode, worker_id, text, findings, confidence, now()],
         )?;
         let memo_id = conn.last_insert_rowid();
         conn.execute(
-            "UPDATE queen_workers SET memo_id = ?1 WHERE id = ?2",
-            params![memo_id, worker_id],
+            "UPDATE queen_workers SET memo_id = ?1 WHERE id = ?2 AND mode = ?3",
+            params![memo_id, worker_id, self.mode],
         )?;
         Ok(memo_id)
     }
@@ -637,8 +680,9 @@ impl Memory {
     pub fn append_calibration(&self, said: f64, realised: f64, brier: f64) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_calibration (ts, said, realised, brier) VALUES (?1, ?2, ?3, ?4)",
-            params![now(), said, realised, brier],
+            "INSERT INTO queen_calibration (mode, ts, said, realised, brier)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![self.mode, now(), said, realised, brier],
         )?;
         Ok(())
     }
@@ -651,8 +695,8 @@ impl Memory {
         let conn = self.guard();
         let actions = serde_json::to_string(&decision.actions).unwrap_or_else(|_| "[]".into());
         conn.execute(
-            "INSERT INTO decisions (ts, rationale, actions) VALUES (?1, ?2, ?3)",
-            params![now(), decision.rationale, actions],
+            "INSERT INTO decisions (mode, ts, rationale, actions) VALUES (?1, ?2, ?3, ?4)",
+            params![self.mode, now(), decision.rationale, actions],
         )?;
         let id = conn.last_insert_rowid();
         tracing::debug!(
@@ -666,38 +710,49 @@ impl Memory {
 
     pub fn decision_count(&self) -> rusqlite::Result<i64> {
         let conn = self.guard();
-        conn.query_row("SELECT COUNT(*) FROM decisions", [], |row| row.get(0))
+        conn.query_row(
+            "SELECT COUNT(*) FROM decisions WHERE mode = ?1",
+            params![self.mode],
+            |row| row.get(0),
+        )
     }
 
     /// Every tool call the Queen has made, successes and misses.
     pub fn tool_call_total(&self) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.query_row(
-            "SELECT COALESCE(SUM(uses), 0) FROM queen_tool_stats",
-            [],
+            "SELECT COALESCE(SUM(uses), 0) FROM queen_tool_stats WHERE mode = ?1",
+            params![self.mode],
             |row| row.get(0),
         )
     }
 
     pub fn worker_count(&self) -> rusqlite::Result<i64> {
         let conn = self.guard();
-        conn.query_row("SELECT COUNT(*) FROM queen_workers", [], |row| row.get(0))
+        conn.query_row(
+            "SELECT COUNT(*) FROM queen_workers WHERE mode = ?1",
+            params![self.mode],
+            |row| row.get(0),
+        )
     }
 
     pub fn tool_stats(&self, n: usize) -> rusqlite::Result<Vec<ToolStat>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
             "SELECT tool, uses, hits, usefulness FROM queen_tool_stats
-             ORDER BY uses DESC, tool ASC LIMIT ?1",
+             WHERE mode = ?1 ORDER BY uses DESC, tool ASC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
-            Ok(ToolStat {
-                tool: row.get(0)?,
-                uses: row.get(1)?,
-                hits: row.get(2)?,
-                usefulness: row.get(3)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![self.mode, i64::try_from(n).unwrap_or(i64::MAX)],
+            |row| {
+                Ok(ToolStat {
+                    tool: row.get(0)?,
+                    uses: row.get(1)?,
+                    hits: row.get(2)?,
+                    usefulness: row.get(3)?,
+                })
+            },
+        )?;
         rows.collect()
     }
 
@@ -705,15 +760,18 @@ impl Memory {
         let conn = self.guard();
         let mut stmt = conn.prepare(
             "SELECT said, realised, brier FROM queen_calibration
-             ORDER BY ts DESC LIMIT ?1",
+             WHERE mode = ?1 ORDER BY ts DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
-            Ok(CalibrationRow {
-                said: row.get(0)?,
-                realised: row.get(1)?,
-                brier: row.get(2)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![self.mode, i64::try_from(n).unwrap_or(i64::MAX)],
+            |row| {
+                Ok(CalibrationRow {
+                    said: row.get(0)?,
+                    realised: row.get(1)?,
+                    brier: row.get(2)?,
+                })
+            },
+        )?;
         rows.collect()
     }
 
@@ -721,19 +779,22 @@ impl Memory {
         let conn = self.guard();
         let mut stmt = conn.prepare(
             "SELECT name, question, tokens, cost, outcome, created, memo_id
-             FROM queen_workers ORDER BY id DESC LIMIT ?1",
+             FROM queen_workers WHERE mode = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
-            Ok(WorkerRow {
-                name: row.get(0)?,
-                question: row.get(1)?,
-                tokens: row.get(2)?,
-                cost: row.get(3)?,
-                outcome: row.get(4)?,
-                created: row.get(5)?,
-                memo_id: row.get(6)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![self.mode, i64::try_from(n).unwrap_or(i64::MAX)],
+            |row| {
+                Ok(WorkerRow {
+                    name: row.get(0)?,
+                    question: row.get(1)?,
+                    tokens: row.get(2)?,
+                    cost: row.get(3)?,
+                    outcome: row.get(4)?,
+                    created: row.get(5)?,
+                    memo_id: row.get(6)?,
+                })
+            },
+        )?;
         rows.collect()
     }
 
@@ -745,21 +806,25 @@ impl Memory {
             "SELECT w.name, m.findings, m.confidence, w.outcome
              FROM queen_worker_memos m
              JOIN queen_workers w ON w.id = m.worker_id
-             ORDER BY m.id DESC LIMIT ?1",
+             WHERE m.mode = ?1 AND w.mode = ?1
+             ORDER BY m.id DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
-            let outcome: String = row.get(3)?;
-            Ok(WorkerMemo {
-                name: row.get(0)?,
-                findings: row.get(1)?,
-                numbers: HashMap::new(),
-                confidence: row.get(2)?,
-                missing: outcome == "missing",
-                tokens: 0,
-                cost: Decimal::ZERO,
-                coin: String::new(),
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![self.mode, i64::try_from(n).unwrap_or(i64::MAX)],
+            |row| {
+                let outcome: String = row.get(3)?;
+                Ok(WorkerMemo {
+                    name: row.get(0)?,
+                    findings: row.get(1)?,
+                    numbers: HashMap::new(),
+                    confidence: row.get(2)?,
+                    missing: outcome == "missing",
+                    tokens: 0,
+                    cost: Decimal::ZERO,
+                    coin: String::new(),
+                })
+            },
+        )?;
         rows.collect()
     }
 
@@ -768,13 +833,13 @@ impl Memory {
     pub fn bump_tool(&self, tool: &str, hit: bool) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_tool_stats (tool, regime, uses, hits, usefulness)
-             VALUES (?1, 'all', 1, ?2, 0)
-             ON CONFLICT(tool, regime) DO UPDATE SET
+            "INSERT INTO queen_tool_stats (mode, tool, regime, uses, hits, usefulness)
+             VALUES (?1, ?2, 'all', 1, ?3, 0)
+             ON CONFLICT(mode, tool, regime) DO UPDATE SET
                 uses = uses + 1,
-                hits = hits + ?2,
-                usefulness = (hits + ?2) * 1.0 / (uses + 1)",
-            params![tool, i64::from(hit)],
+                hits = hits + ?3,
+                usefulness = (hits + ?3) * 1.0 / (uses + 1)",
+            params![self.mode, tool, i64::from(hit)],
         )?;
         Ok(())
     }
@@ -790,8 +855,11 @@ impl Memory {
 
     pub fn decision_rows(&self) -> rusqlite::Result<Vec<(i64, String, String)>> {
         let conn = self.guard();
-        let mut stmt = conn.prepare("SELECT id, rationale, actions FROM decisions ORDER BY id")?;
-        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let mut stmt = conn
+            .prepare("SELECT id, rationale, actions FROM decisions WHERE mode = ?1 ORDER BY id")?;
+        let rows = stmt.query_map(params![self.mode], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
         rows.collect()
     }
 }
@@ -870,11 +938,11 @@ impl Memory {
         let mut stmt = conn.prepare(
             "SELECT id, ts, kind, coin, text, tags, decision_id
              FROM queen_journal
-             WHERE coin = ?1 OR tags LIKE '%' || ?1 || '%'
-             ORDER BY id DESC LIMIT ?2",
+             WHERE mode = ?1 AND (coin = ?2 OR tags LIKE '%' || ?2 || '%')
+             ORDER BY id DESC LIMIT ?3",
         )?;
         let rows = stmt.query_map(
-            params![coin, i64::try_from(n).unwrap_or(i64::MAX)],
+            params![self.mode, coin, i64::try_from(n).unwrap_or(i64::MAX)],
             row_to_journal,
         )?;
         rows.collect()
@@ -884,8 +952,9 @@ impl Memory {
     pub fn calibration_summary(&self) -> rusqlite::Result<(i64, f64)> {
         let conn = self.guard();
         conn.query_row(
-            "SELECT COUNT(*), COALESCE(AVG(brier), 0) FROM queen_calibration",
-            [],
+            "SELECT COUNT(*), COALESCE(AVG(brier), 0) FROM queen_calibration
+             WHERE mode = ?1",
+            params![self.mode],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
     }
@@ -893,11 +962,13 @@ impl Memory {
     pub fn calibration_buckets(&self, n: usize) -> rusqlite::Result<Vec<(f64, f64, f64)>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT said, realised, brier FROM queen_calibration ORDER BY ts DESC LIMIT ?1",
+            "SELECT said, realised, brier FROM queen_calibration
+             WHERE mode = ?1 ORDER BY ts DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?;
+        let rows = stmt.query_map(
+            params![self.mode, i64::try_from(n).unwrap_or(i64::MAX)],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
         rows.collect()
     }
 
@@ -1026,8 +1097,9 @@ impl Memory {
     pub fn record_trade(&self, coin: &str, edge_class: &str, pnl: Decimal) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_trades (ts, coin, edge_class, pnl) VALUES (?1, ?2, ?3, ?4)",
-            params![now(), coin, edge_class, pnl.to_string()],
+            "INSERT INTO queen_trades (mode, ts, coin, edge_class, pnl)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![self.mode, now(), coin, edge_class, pnl.to_string()],
         )?;
         tracing::debug!(coin, edge_class, pnl = %pnl, "closed trade recorded");
         Ok(())
@@ -1043,9 +1115,9 @@ impl Memory {
     ) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_trades (ts, coin, edge_class, pnl, partial)
-             VALUES (?1, ?2, ?3, ?4, 1)",
-            params![now(), coin, edge_class, pnl.to_string()],
+            "INSERT INTO queen_trades (mode, ts, coin, edge_class, pnl, partial)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+            params![self.mode, now(), coin, edge_class, pnl.to_string()],
         )?;
         Ok(())
     }
@@ -1053,8 +1125,8 @@ impl Memory {
     pub fn closed_count(&self) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.query_row(
-            "SELECT COUNT(*) FROM queen_trades WHERE partial = 0",
-            [],
+            "SELECT COUNT(*) FROM queen_trades WHERE partial = 0 AND mode = ?1",
+            params![self.mode],
             |row| row.get(0),
         )
     }
@@ -1063,20 +1135,23 @@ impl Memory {
         let conn = self.guard();
         let mut stmt = conn.prepare(
             "SELECT coin, edge_class, pnl, ts, partial
-             FROM queen_trades ORDER BY id DESC LIMIT ?1",
+             FROM queen_trades WHERE mode = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
-            let coin: String = row.get(0)?;
-            let edge: String = row.get(1)?;
-            let pnl: String = row.get(2)?;
-            Ok(ClosedTrade {
-                coin,
-                edge_class: EdgeClass::parse(&edge).unwrap_or(EdgeClass::Other),
-                pnl: pnl.parse().unwrap_or(Decimal::ZERO),
-                ts: row.get(3)?,
-                partial: row.get::<_, i64>(4)? != 0,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![self.mode, i64::try_from(limit).unwrap_or(i64::MAX)],
+            |row| {
+                let coin: String = row.get(0)?;
+                let edge: String = row.get(1)?;
+                let pnl: String = row.get(2)?;
+                Ok(ClosedTrade {
+                    coin,
+                    edge_class: EdgeClass::parse(&edge).unwrap_or(EdgeClass::Other),
+                    pnl: pnl.parse().unwrap_or(Decimal::ZERO),
+                    ts: row.get(3)?,
+                    partial: row.get::<_, i64>(4)? != 0,
+                })
+            },
+        )?;
         rows.collect()
     }
 }
@@ -1106,9 +1181,10 @@ impl Memory {
     ) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_cycles (ts, tokens, cost, duration_ms, actions, outcome)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO queen_cycles (mode, ts, tokens, cost, duration_ms, actions, outcome)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
+                self.mode,
                 now(),
                 i64::try_from(tokens).unwrap_or(i64::MAX),
                 cost.to_string(),
@@ -1134,22 +1210,25 @@ impl Memory {
         let conn = self.guard();
         let mut stmt = conn.prepare(
             "SELECT ts, tokens, cost, duration_ms, actions, outcome
-             FROM queen_cycles ORDER BY id DESC LIMIT ?1",
+             FROM queen_cycles WHERE mode = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![i64::try_from(n).unwrap_or(i64::MAX)], |row| {
-            let tokens: i64 = row.get(1)?;
-            let cost: String = row.get(2)?;
-            let duration_ms: i64 = row.get(3)?;
-            let actions: i64 = row.get(4)?;
-            Ok(CycleRow {
-                ts: row.get(0)?,
-                tokens: u64::try_from(tokens).unwrap_or(0),
-                cost: cost.parse().unwrap_or(Decimal::ZERO),
-                duration_ms: u64::try_from(duration_ms).unwrap_or(0),
-                actions: usize::try_from(actions).unwrap_or(0),
-                outcome: row.get(5)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![self.mode, i64::try_from(n).unwrap_or(i64::MAX)],
+            |row| {
+                let tokens: i64 = row.get(1)?;
+                let cost: String = row.get(2)?;
+                let duration_ms: i64 = row.get(3)?;
+                let actions: i64 = row.get(4)?;
+                Ok(CycleRow {
+                    ts: row.get(0)?,
+                    tokens: u64::try_from(tokens).unwrap_or(0),
+                    cost: cost.parse().unwrap_or(Decimal::ZERO),
+                    duration_ms: u64::try_from(duration_ms).unwrap_or(0),
+                    actions: usize::try_from(actions).unwrap_or(0),
+                    outcome: row.get(5)?,
+                })
+            },
+        )?;
         rows.collect()
     }
 }
@@ -1175,5 +1254,87 @@ mod tests {
         assert!(pack.contains("CONTEXT AS OF"), "pack: {pack}");
         assert!(pack.contains("(1h0m ago)"), "pack: {pack}");
         assert!(pack.contains("price 87.487"), "pack: {pack}");
+    }
+
+    fn thesis(coin: &str, side: &str, text: &str) -> Thesis {
+        Thesis {
+            id: 0,
+            coin: coin.to_string(),
+            side: side.to_string(),
+            thesis: text.to_string(),
+            invalidation: "invalidation".to_string(),
+            edge_class: "trend".to_string(),
+            created: 0,
+            closed: false,
+            confidence: 0.6,
+        }
+    }
+
+    #[test]
+    fn paper_and_live_memory_are_isolated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.sqlite");
+        let paper = Memory::open_with_mode(&path, "paper").unwrap();
+        let live = Memory::open_with_mode(&path, "live").unwrap();
+
+        paper
+            .append_journal("thesis", Some("BTCUSDT"), "paper thesis", "flat", None)
+            .unwrap();
+        paper
+            .upsert_thesis(&thesis("BTCUSDT", "long", "paper"))
+            .unwrap();
+        paper
+            .record_trade("BTCUSDT", "trend", Decimal::from(3))
+            .unwrap();
+        paper.append_calibration(0.6, 1.0, 0.16).unwrap();
+        paper
+            .record_decision(&crate::agent::types::QueenDecision::hold("paper"))
+            .unwrap();
+        paper.bump_tool("klines", true).unwrap();
+        paper.record_cycle(10, Decimal::ZERO, 5, 1, "ok").unwrap();
+        let worker = paper
+            .record_worker(&WorkerRecord {
+                name: "worker".into(),
+                question: "question".into(),
+                tokens: 1,
+                cost: "0".into(),
+                outcome: "ok".into(),
+                memo_id: None,
+            })
+            .unwrap();
+        paper.put_memo(worker, "memo", "findings", 0.5).unwrap();
+        paper.set_meta_mode("shadow-test", "paper").unwrap();
+
+        assert_eq!(live.open_theses().unwrap().len(), 0);
+        assert_eq!(live.recent_journal(10, None).unwrap().len(), 0);
+        assert_eq!(live.closed_count().unwrap(), 0);
+        assert_eq!(live.calibration_summary().unwrap().0, 0);
+        assert_eq!(live.decision_count().unwrap(), 0);
+        assert_eq!(live.tool_call_total().unwrap(), 0);
+        assert_eq!(live.worker_count().unwrap(), 0);
+        assert_eq!(live.recent_cycles(10).unwrap().len(), 0);
+        assert_eq!(live.recent_workers(10).unwrap().len(), 0);
+        assert_eq!(live.recent_memos(10).unwrap().len(), 0);
+        assert_eq!(live.tool_stats(10).unwrap().len(), 0);
+        assert_eq!(live.meta_mode("shadow-test").unwrap(), None);
+
+        live.upsert_thesis(&thesis("BTCUSDT", "short", "live"))
+            .unwrap();
+        live.set_meta_mode("shadow-test", "live").unwrap();
+
+        let paper_theses = paper.open_theses().unwrap();
+        let live_theses = live.open_theses().unwrap();
+        assert_eq!(paper_theses.len(), 1);
+        assert_eq!(live_theses.len(), 1);
+        assert_eq!(paper_theses[0].thesis, "paper");
+        assert_eq!(live_theses[0].thesis, "live");
+        assert_eq!(
+            paper.meta_mode("shadow-test").unwrap().as_deref(),
+            Some("paper")
+        );
+        assert_eq!(
+            live.meta_mode("shadow-test").unwrap().as_deref(),
+            Some("live")
+        );
     }
 }

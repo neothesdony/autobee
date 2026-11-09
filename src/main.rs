@@ -58,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(parent) = Path::new(&db_path).parent() {
         std::fs::create_dir_all(parent).ok();
     }
-    let memory = Arc::new(Memory::open(Path::new(&db_path))?);
+    let memory = Arc::new(Memory::open_with_mode(Path::new(&db_path), &cfg.mode)?);
 
     let data_dir = std::env::var("AUTOBEES_DATA_DIR").unwrap_or_else(|_| "data".into());
     let archive = if cfg.archive_enabled {
@@ -183,6 +183,7 @@ async fn main() -> anyhow::Result<()> {
         snap.started_at = runtime.queen.started_at;
         snap.mode.clone_from(&cfg.mode);
         snap.dry_run = cfg.dry_run;
+        snap.demo = cfg.binance_demo_api_base.is_some();
         snap.provider.clone_from(&cfg.agent_deep_provider);
         snap.model.clone_from(&cfg.agent_deep_model);
         snap.reasoning_effort = cfg

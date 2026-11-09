@@ -7,7 +7,7 @@ import { MarketHead, marketCards } from "./components/MarketColumn";
 import { MindHead, mindCards } from "./components/MindColumn";
 import { OpsHead, opsCards } from "./components/OpsColumn";
 import { QueenHead, queenCards } from "./components/QueenColumn";
-import { ago } from "./format";
+import { ago, modeLabel } from "./format";
 import { useFeed } from "./useFeed";
 import { useRailLayout } from "./useRailLayout";
 
@@ -105,9 +105,8 @@ export default function App() {
         ))}
       </main>
       <footer className="foot">
-        <span className="gold">paper by default</span>
-        <span className="dim">live needs four acks</span>
-        <span className="dim">process over PnL</span>
+        <span className="gold">{modeLabel(snapshot?.mode, snapshot?.dry_run, snapshot?.demo)}</span>
+        <span className="dim">{snapshot?.demo ? "Binance demo venue" : "process over PnL"}</span>
         {layout.isCustom ? (
           <button type="button" className="reset-layout" onClick={layout.reset}>
             reset layout

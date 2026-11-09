@@ -63,7 +63,7 @@ export function Header({
   const equity = num(s?.equity);
   const margin = num(s?.margin_used);
   const marginPct = equity > 0 ? (margin / equity) * 100 : 0;
-  const mode = modeTone(s?.mode, s?.dry_run);
+  const mode = modeTone(s?.mode, s?.dry_run, s?.demo);
   // An empty calibration table reports a mean of 0, and 0 is also a perfect
   // Brier score. The board must not claim the Queen is perfectly calibrated
   // when she has never been scored.
@@ -94,7 +94,7 @@ export function Header({
                 PAUSED
               </span>
             ) : (
-              <span className={`mode mode-${mode}`}>{modeLabel(s?.mode, s?.dry_run)}</span>
+              <span className={`mode mode-${mode}`}>{modeLabel(s?.mode, s?.dry_run, s?.demo)}</span>
             )}
             <span className="dim">the Queen · process over PnL</span>
           </div>

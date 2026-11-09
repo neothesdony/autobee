@@ -20,6 +20,7 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
 
         CREATE TABLE IF NOT EXISTS queen_journal (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            mode        TEXT NOT NULL DEFAULT 'paper',
             ts          INTEGER NOT NULL,
             kind        TEXT NOT NULL,
             coin        TEXT,
@@ -30,14 +31,16 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
 
         CREATE TABLE IF NOT EXISTS queen_thesis (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            coin        TEXT NOT NULL UNIQUE,
+            mode        TEXT NOT NULL DEFAULT 'paper',
+            coin        TEXT NOT NULL,
             side        TEXT NOT NULL,
             thesis      TEXT NOT NULL,
             invalidation TEXT NOT NULL,
             edge_class  TEXT NOT NULL,
             created     INTEGER NOT NULL,
             closed      INTEGER NOT NULL DEFAULT 0,
-            confidence  REAL NOT NULL DEFAULT 0
+            confidence  REAL NOT NULL DEFAULT 0,
+            UNIQUE (coin, mode)
         );
 
         CREATE TABLE IF NOT EXISTS queen_playbook (
@@ -60,6 +63,7 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
 
         CREATE TABLE IF NOT EXISTS queen_workers (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            mode     TEXT NOT NULL DEFAULT 'paper',
             name     TEXT NOT NULL,
             question TEXT NOT NULL,
             tokens   INTEGER NOT NULL DEFAULT 0,
@@ -71,6 +75,7 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
 
         CREATE TABLE IF NOT EXISTS queen_worker_memos (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            mode       TEXT NOT NULL DEFAULT 'paper',
             worker_id  INTEGER,
             text       TEXT NOT NULL,
             findings   TEXT NOT NULL DEFAULT '',
@@ -79,15 +84,17 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
 
         CREATE TABLE IF NOT EXISTS queen_tool_stats (
+            mode       TEXT NOT NULL DEFAULT 'paper',
             tool       TEXT NOT NULL,
             regime     TEXT NOT NULL,
             uses       INTEGER NOT NULL DEFAULT 0,
             hits       INTEGER NOT NULL DEFAULT 0,
             usefulness REAL NOT NULL DEFAULT 0,
-            PRIMARY KEY (tool, regime)
+            PRIMARY KEY (mode, tool, regime)
         );
 
         CREATE TABLE IF NOT EXISTS queen_calibration (
+            mode     TEXT NOT NULL DEFAULT 'paper',
             ts       INTEGER NOT NULL,
             said     REAL NOT NULL,
             realised REAL NOT NULL,
@@ -96,6 +103,7 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
 
         CREATE TABLE IF NOT EXISTS queen_trades (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            mode       TEXT NOT NULL DEFAULT 'paper',
             ts         INTEGER NOT NULL,
             coin       TEXT NOT NULL,
             edge_class TEXT NOT NULL,
@@ -105,6 +113,7 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
 
         CREATE TABLE IF NOT EXISTS decisions (
             id        INTEGER PRIMARY KEY AUTOINCREMENT,
+            mode      TEXT NOT NULL DEFAULT 'paper',
             ts        INTEGER NOT NULL,
             rationale TEXT NOT NULL,
             actions   TEXT NOT NULL
@@ -112,6 +121,7 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
 
         CREATE TABLE IF NOT EXISTS queen_cycles (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            mode        TEXT NOT NULL DEFAULT 'paper',
             ts          INTEGER NOT NULL,
             tokens      INTEGER NOT NULL DEFAULT 0,
             cost        TEXT NOT NULL DEFAULT '0',
@@ -152,6 +162,29 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
         "TEXT NOT NULL DEFAULT ''",
     )?;
 
+    // Memory written by a paper run must never appear in a live dashboard or
+    // shape a live decision. Every table below is scoped by the mode that
+    // wrote it. Existing rows are tagged `paper`: the engine ran paper before
+    // this column existed. The thesis table also needs a composite key so the
+    // same coin can carry one paper thesis and one live thesis.
+    migrate_queen_thesis(conn)?;
+    migrate_queen_tool_stats(conn)?;
+    for (table, column, definition) in [
+        ("queen_journal", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
+        ("queen_trades", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
+        ("queen_calibration", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
+        ("decisions", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
+        ("queen_cycles", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
+        ("queen_workers", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
+        (
+            "queen_worker_memos",
+            "mode",
+            "TEXT NOT NULL DEFAULT 'paper'",
+        ),
+    ] {
+        add_column_if_missing(conn, table, column, definition)?;
+    }
+
     // The evidence gate used to journal its refusals as `hold`, the same kind
     // as the Queen's own decisions, so the dashboard's veto card could not
     // tell them apart. Reclassify the ones that are unambiguously code
@@ -174,6 +207,7 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
              SELECT json_extract(d.actions, '$[0].confidence')
              FROM decisions d
              WHERE json_extract(d.actions, '$[0].coin') = queen_thesis.coin
+               AND d.mode = queen_thesis.mode
                AND json_extract(d.actions, '$[0].action') IN ('open', 'add')
              ORDER BY d.id DESC
              LIMIT 1
@@ -184,6 +218,75 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Rebuild `queen_thesis` for mode scoping. The old table made `coin` unique,
+/// so a live thesis could not coexist with the paper thesis that opened the
+/// same coin. Existing rows belong to the paper-era database.
+fn migrate_queen_thesis(conn: &Connection) -> rusqlite::Result<()> {
+    if column_exists(conn, "queen_thesis", "mode")? {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS queen_thesis_migrated;
+         BEGIN IMMEDIATE;
+         CREATE TABLE queen_thesis_migrated (
+             id          INTEGER PRIMARY KEY AUTOINCREMENT,
+             mode        TEXT NOT NULL DEFAULT 'paper',
+             coin        TEXT NOT NULL,
+             side        TEXT NOT NULL,
+             thesis      TEXT NOT NULL,
+             invalidation TEXT NOT NULL,
+             edge_class  TEXT NOT NULL,
+             created     INTEGER NOT NULL,
+             closed      INTEGER NOT NULL DEFAULT 0,
+             confidence  REAL NOT NULL DEFAULT 0,
+             UNIQUE (coin, mode)
+         );
+         INSERT INTO queen_thesis_migrated
+             (id, mode, coin, side, thesis, invalidation, edge_class, created, closed, confidence)
+         SELECT id, 'paper', coin, side, thesis, invalidation, edge_class, created, closed, confidence
+         FROM queen_thesis;
+         DROP TABLE queen_thesis;
+         ALTER TABLE queen_thesis_migrated RENAME TO queen_thesis;
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
+/// Rebuild `queen_tool_stats` so its primary key includes the mode. The old
+/// key `(tool, regime)` would merge a paper hit count into the live one.
+fn migrate_queen_tool_stats(conn: &Connection) -> rusqlite::Result<()> {
+    if column_exists(conn, "queen_tool_stats", "mode")? {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS queen_tool_stats_migrated;
+         BEGIN IMMEDIATE;
+         CREATE TABLE queen_tool_stats_migrated (
+             mode       TEXT NOT NULL DEFAULT 'paper',
+             tool       TEXT NOT NULL,
+             regime     TEXT NOT NULL,
+             uses       INTEGER NOT NULL DEFAULT 0,
+             hits       INTEGER NOT NULL DEFAULT 0,
+             usefulness REAL NOT NULL DEFAULT 0,
+             PRIMARY KEY (mode, tool, regime)
+         );
+         INSERT INTO queen_tool_stats_migrated (mode, tool, regime, uses, hits, usefulness)
+         SELECT 'paper', tool, regime, uses, hits, usefulness FROM queen_tool_stats;
+         DROP TABLE queen_tool_stats;
+         ALTER TABLE queen_tool_stats_migrated RENAME TO queen_tool_stats;
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
+fn column_exists(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(columns.iter().any(|name| name == column))
+}
+
 /// Add a column to an existing table when it is not there yet. Idempotent:
 /// an already-migrated database is left alone.
 fn add_column_if_missing(
@@ -192,15 +295,97 @@ fn add_column_if_missing(
     column: &str,
     definition: &str,
 ) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let columns = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    if columns.iter().any(|name| name == column) {
+    if column_exists(conn, table, column)? {
         return Ok(());
     }
     conn.execute_batch(&format!(
         "ALTER TABLE {table} ADD COLUMN {column} {definition};"
     ))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{column_exists, create_schema};
+    use rusqlite::Connection;
+
+    #[test]
+    fn an_old_database_is_rebuilt_for_mode_scoping() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE queen_thesis (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                coin        TEXT NOT NULL UNIQUE,
+                side        TEXT NOT NULL,
+                thesis      TEXT NOT NULL,
+                invalidation TEXT NOT NULL,
+                edge_class  TEXT NOT NULL,
+                created     INTEGER NOT NULL,
+                closed      INTEGER NOT NULL DEFAULT 0,
+                confidence  REAL NOT NULL DEFAULT 0
+            );
+            CREATE TABLE queen_tool_stats (
+                tool       TEXT NOT NULL,
+                regime     TEXT NOT NULL,
+                uses       INTEGER NOT NULL DEFAULT 0,
+                hits       INTEGER NOT NULL DEFAULT 0,
+                usefulness REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY (tool, regime)
+            );
+            INSERT INTO queen_thesis
+                (coin, side, thesis, invalidation, edge_class, created, confidence)
+            VALUES ('BTCUSDT', 'long', 'paper', 'x', 'trend', 1, 0.6);
+            INSERT INTO queen_tool_stats (tool, regime, uses, hits)
+            VALUES ('klines', 'all', 3, 2);",
+        )
+        .unwrap();
+
+        create_schema(&conn).unwrap();
+
+        assert!(column_exists(&conn, "queen_thesis", "mode").unwrap());
+        assert!(column_exists(&conn, "queen_tool_stats", "mode").unwrap());
+        assert!(column_exists(&conn, "queen_journal", "mode").unwrap());
+
+        let thesis_mode: String = conn
+            .query_row(
+                "SELECT mode FROM queen_thesis WHERE coin = 'BTCUSDT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(thesis_mode, "paper");
+
+        // The old table made `coin` unique. A live thesis for the same coin
+        // must now be allowed beside the paper one.
+        conn.execute(
+            "INSERT INTO queen_thesis
+                (mode, coin, side, thesis, invalidation, edge_class, created, confidence)
+             VALUES ('live', 'BTCUSDT', 'short', 'live', 'x', 'trend', 2, 0.5)",
+            [],
+        )
+        .unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM queen_thesis WHERE coin = 'BTCUSDT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+
+        let tool_mode: String = conn
+            .query_row(
+                "SELECT mode FROM queen_tool_stats WHERE tool = 'klines'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tool_mode, "paper");
+        conn.execute(
+            "INSERT INTO queen_tool_stats (mode, tool, regime, uses, hits)
+             VALUES ('live', 'klines', 'all', 1, 1)",
+            [],
+        )
+        .unwrap();
+    }
 }

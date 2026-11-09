@@ -24,6 +24,10 @@ pub struct Snapshot {
     pub paused: bool,
     pub mode: String,
     pub dry_run: bool,
+    /// True when the live path points at Binance's demo venue. The dashboard
+    /// uses this to distinguish demo from real-money live.
+    #[serde(default)]
+    pub demo: bool,
     pub provider: String,
     pub model: String,
     /// The reasoning level the deep model is asked for, as configured.

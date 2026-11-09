@@ -39,8 +39,8 @@ function QueenCard({ snapshot }: { snapshot: Snapshot | null }) {
         <span className="dim num">up {duration(s?.uptime_secs ?? 0)}</span>
       </div>
       <div className="queen-chips">
-        <Chip tone={modeTone(s?.mode, s?.dry_run) === "live" ? "red" : modeTone(s?.mode, s?.dry_run) === "demo" ? "violet" : "gold"}>
-          {modeLabel(s?.mode, s?.dry_run)}
+        <Chip tone={modeTone(s?.mode, s?.dry_run, s?.demo) === "live" ? "red" : modeTone(s?.mode, s?.dry_run, s?.demo) === "demo" ? "violet" : "gold"}>
+          {modeLabel(s?.mode, s?.dry_run, s?.demo)}
         </Chip>
         <Chip tone="violet">{s?.provider || "no brain"}</Chip>
         <Chip>{s?.model || "—"}</Chip>

@@ -218,7 +218,7 @@ impl QueenLoop {
     ) -> Self {
         let now = chrono::Utc::now().timestamp();
         let last_evolved = memory
-            .meta("evolution:last_closed")
+            .meta_mode("evolution:last_closed")
             .ok()
             .flatten()
             .and_then(|v| v.parse::<u64>().ok())
@@ -2160,7 +2160,7 @@ impl QueenLoop {
             self.last_evolved.store(closed, Ordering::Relaxed);
             let _ = self
                 .memory
-                .set_meta("evolution:last_closed", &closed.to_string());
+                .set_meta_mode("evolution:last_closed", &closed.to_string());
             let window = evolution::ShadowWindow::new(version, body, self.cfg.shadow_trades)
                 .with_fee_bps(self.cfg.sim_fee_bps);
             tracing::debug!(

@@ -93,15 +93,23 @@ export const timeOf = (tsSeconds: number): string =>
     minute: "2-digit"
   });
 
-export const modeLabel = (mode: string | undefined, dry: boolean | undefined): string => {
+export const modeLabel = (
+  mode: string | undefined,
+  dry: boolean | undefined,
+  demo: boolean | undefined
+): string => {
   if (mode === "disabled") return "AGENT OFF";
-  if (mode === "live" && !dry) return "LIVE MONEY";
+  if (mode === "live" && !dry) return demo ? "DEMO" : "LIVE MONEY";
   if (mode === "demo") return "DEMO";
   return "PAPER";
 };
 
-export const modeTone = (mode: string | undefined, dry: boolean | undefined): "live" | "demo" | "paper" => {
-  if (mode === "live" && !dry) return "live";
+export const modeTone = (
+  mode: string | undefined,
+  dry: boolean | undefined,
+  demo: boolean | undefined
+): "live" | "demo" | "paper" => {
+  if (mode === "live" && !dry) return demo ? "demo" : "live";
   if (mode === "demo") return "demo";
   return "paper";
 };

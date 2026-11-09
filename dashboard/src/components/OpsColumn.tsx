@@ -108,7 +108,7 @@ function SystemHealthCard({
           ["last cycle", ago(s?.last_cycle_at)],
           ["database", bytes(s?.db_bytes ?? 0)],
           ["agent", s?.agent_enabled ? "enabled" : "disabled"],
-          ["mode", `${modeLabel(s?.mode, s?.dry_run)}${s?.dry_run ? " · dry" : ""}`],
+          ["mode", `${modeLabel(s?.mode, s?.dry_run, s?.demo)}${s?.dry_run ? " · dry" : ""}`],
           ["review", `${s?.review_min ?? 0}m`]
         ]}
       />
@@ -123,7 +123,7 @@ function ConfigCard({ snapshot }: { snapshot: Snapshot | null }) {
       <CardHead eyebrow="configuration" value={s?.trigger || "—"} sub="candle trigger" />
       <Rows
         items={[
-          ["mode", modeLabel(s?.mode, s?.dry_run)],
+          ["mode", modeLabel(s?.mode, s?.dry_run, s?.demo)],
           ["dry run", s?.dry_run ? "true" : "false"],
           ["max positions", `${s?.max_positions ?? 0}`],
           ["review", `${s?.review_min ?? 0}m`],
