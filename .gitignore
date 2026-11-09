@@ -10,6 +10,9 @@ dashboard/dist/
 /intel
 /intel.pub
 
+# Self-generated Binance API key pair (private key must never be committed).
+/keys/
+
 # Agent tooling state directories
 /.claude-flow/
 /.swarm/

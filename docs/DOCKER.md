@@ -147,9 +147,12 @@ QUEEN_BINANCE_API_KEY_TYPE=ed25519
 QUEEN_BINANCE_PRIVATE_KEY_PATH=/keys/binance-private.pem
 ```
 
-Create `./keys`, place the PEM there with `chmod 600`, and uncomment the
-read-only `./keys:/keys` mount in `docker-compose.yml`. The API key is the
-value Binance issued when the public key was registered; the private key never
+Create `./keys` before starting Compose, place the PEM there with `chmod 600`,
+and keep both the directory and file owned by `PUID:PGID` (`1000:1000` by
+default). The `./keys:/keys` mount is read-only; Docker would create a missing
+host directory as root, which the engine user could not read. Set
+`QUEEN_BINANCE_PRIVATE_KEY_PATH=/keys/<file>.pem`. The API key is the value
+Binance issued when the public key was registered; the private key never
 leaves the host. `QUEEN_BINANCE_API_SECRET` still takes the classic HMAC
 secret.
 

@@ -130,9 +130,9 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/data
-      # Optional self-generated Binance key: create ./keys, place the PEM there
-      # (chmod 600), then uncomment the read-only mount.
-      # - ./keys:/keys:ro
+      # Self-generated Binance key pair. Create ./keys first and keep it owned
+      # by PUID:PGID; Docker would create a missing directory as root.
+      - ./keys:/keys:ro
     expose:
       - "3000"
     logging:
