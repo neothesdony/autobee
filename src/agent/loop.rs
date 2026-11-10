@@ -29,7 +29,7 @@ use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use crate::alerts;
 use crate::archive::Archive;
 use crate::events::EventBus;
-use crate::exchange::types::{Executor, Fill, MarketApi, OrderReq, Side};
+use crate::exchange::types::{Executor, Fill, MarketApi, OrderReq, Side, VenueAccount};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
 use crate::market::trend_cal::TrendCalCache;
@@ -466,31 +466,7 @@ impl QueenLoop {
         }
 
         let local = self.ledger.read().await.clone();
-        let mut notes = Vec::new();
-        for venue in &account.positions {
-            match local.positions.get(&venue.symbol) {
-                None => notes.push(format!(
-                    "{}: venue holds {} and the local book is flat",
-                    venue.symbol, venue.qty
-                )),
-                Some(position) if materially_different(position.qty.abs(), venue.qty) => notes
-                    .push(format!(
-                        "{}: venue {} vs local {}",
-                        venue.symbol,
-                        venue.qty,
-                        position.qty.abs()
-                    )),
-                Some(_) => {}
-            }
-        }
-        for symbol in local.positions.keys() {
-            if !account.positions.iter().any(|p| &p.symbol == symbol) {
-                notes.push(format!(
-                    "{symbol}: local holds a position the venue does not"
-                ));
-            }
-        }
-
+        let notes: Vec<String>;
         {
             let _exec = self.exec_lock.lock().await;
             // An order may have filled while the three account calls were in
@@ -503,7 +479,18 @@ impl QueenLoop {
                 self.reconcile_due.store(true, Ordering::Relaxed);
                 return false;
             }
+            // A position the venue no longer holds was closed while the engine
+            // was not looking. Book it from the venue's own fill history
+            // before the adoption overwrites the cash that says it happened.
+            let booked = self.book_vanished(&local, &account).await;
+            if !booked.is_empty() {
+                tracing::debug!(symbols = ?booked, "booked positions the venue closed");
+            }
+            // The bookings changed the book, so the divergence notes and the
+            // unbooked report must read the post-booking book.
+            let local = self.ledger.read().await.clone();
             let mut adopted = Ledger::from_account(&account);
+            let adopted_cash = adopted.cash;
             // A position the venue holds with no resting stop is a protection
             // gap, not a decision to drop the stop: keep the local intent and
             // let the convergence pass below put it back on the venue. A stop
@@ -520,6 +507,7 @@ impl QueenLoop {
                     position.take_profit_px = local_position.take_profit_px;
                 }
             }
+            notes = divergence_notes(&local, &account);
             tracing::debug!(
                 cash = %adopted.cash,
                 positions = adopted.positions.len(),
@@ -527,6 +515,34 @@ impl QueenLoop {
                 "adopted the venue book"
             );
             *self.ledger.write().await = adopted;
+
+            // Anything still local-only had no readable fill. The cash moved,
+            // so say so: a difference between local and venue cash is either
+            // a booked trade or an alert, never a silent write.
+            let delta = adopted_cash - local.cash;
+            let vanished_without_fill: Vec<&str> = local
+                .positions
+                .keys()
+                .filter(|symbol| !account.positions.iter().any(|p| &p.symbol == *symbol))
+                .map(String::as_str)
+                .collect();
+            if !vanished_without_fill.is_empty() && !delta.is_zero() {
+                let text = format!(
+                    "unbooked_pnl: {} closed at the venue without a readable fill; cash moved {delta}",
+                    vanished_without_fill.join(", ")
+                );
+                let _ = self
+                    .memory
+                    .append_journal("unbooked_pnl", None, &text, "", None);
+                self.bus.publish(
+                    "unbooked_pnl",
+                    serde_json::json!({
+                        "symbols": vanished_without_fill,
+                        "delta": delta.to_string(),
+                    }),
+                );
+                alerts::send(format!("autobees: {text}"));
+            }
         }
 
         if !notes.is_empty() {
@@ -925,6 +941,10 @@ impl QueenLoop {
     /// on the closing side, and no larger than the position. Anything else is
     /// left to the rejection path.
     async fn recover_close(&self, intent: &QueenIntent, since_ms: i64) -> bool {
+        // The trade's `time` is the venue's clock, `since_ms` is ours. They
+        // are synced but not identical, so a fill a clock skew behind the
+        // order start is still this order's fill.
+        const FILL_SKEW_MS: i64 = 120_000;
         let Some(coin) = intent.coin.as_deref() else {
             return false;
         };
@@ -935,10 +955,6 @@ impl QueenLoop {
             tracing::debug!(coin, "no venue fill to recover");
             return false;
         };
-        // The trade's `time` is the venue's clock, `since_ms` is ours. They
-        // are synced but not identical, so a fill a clock skew behind the
-        // order start is still this order's fill.
-        const FILL_SKEW_MS: i64 = 120_000;
         let reason = if venue.ts_ms.saturating_add(FILL_SKEW_MS) < since_ms {
             Some("fill predates this order")
         } else if venue.side != pos.side.exit_side() {
@@ -979,6 +995,51 @@ impl QueenLoop {
             "autobees: {coin} close recovered from the venue (pnl {pnl})"
         ));
         true
+    }
+
+    /// Book every local position the venue no longer holds, from the venue's
+    /// fill history. Returns the symbols booked. A position with no readable
+    /// fill is left to the caller's unbooked-PnL report.
+    ///
+    /// The fill applied here leaves the position flat in the book before the
+    /// protection sync runs, so the sync is cancel-only: a reconcile never
+    /// places an order.
+    async fn book_vanished(&self, local: &Ledger, account: &VenueAccount) -> Vec<String> {
+        let mut booked = Vec::new();
+        for (symbol, pos) in &local.positions {
+            if account.positions.iter().any(|p| &p.symbol == symbol) {
+                continue;
+            }
+            let Ok(Some(venue)) = self.exec.last_fill(symbol).await else {
+                tracing::debug!(symbol, "no venue fill for the vanished position");
+                continue;
+            };
+            if venue.side != pos.side.exit_side()
+                || venue.qty <= Decimal::ZERO
+                || venue.price <= Decimal::ZERO
+                || venue.ts_ms <= 0
+            {
+                tracing::debug!(
+                    symbol,
+                    side = ?venue.side,
+                    qty = %venue.qty,
+                    price = %venue.price,
+                    "venue fill does not close this position"
+                );
+                continue;
+            }
+            let fill = Fill {
+                symbol: venue.symbol.clone(),
+                side: venue.side,
+                qty: venue.qty.min(pos.qty.abs()),
+                price: venue.price,
+                fee: venue.fee,
+                leverage: pos.leverage,
+            };
+            self.book_exit(&fill, "reconcile").await;
+            booked.push(symbol.clone());
+        }
+        booked
     }
 
     /// One think cycle: decide → validate → persist → execute.
@@ -3262,6 +3323,36 @@ fn decision_specs(
 ///
 /// Used only to detect that the book moved while a reconcile was in flight; a
 /// price or a protective level is allowed to move, a position is not.
+/// The human-readable differences between the local book and the venue's.
+fn divergence_notes(local: &Ledger, account: &VenueAccount) -> Vec<String> {
+    let mut notes = Vec::new();
+    for venue in &account.positions {
+        match local.positions.get(&venue.symbol) {
+            None => notes.push(format!(
+                "{}: venue holds {} and the local book is flat",
+                venue.symbol, venue.qty
+            )),
+            Some(position) if materially_different(position.qty.abs(), venue.qty) => notes.push(
+                format!(
+                    "{}: venue {} vs local {}",
+                    venue.symbol,
+                    venue.qty,
+                    position.qty.abs()
+                ),
+            ),
+            Some(_) => {}
+        }
+    }
+    for symbol in local.positions.keys() {
+        if !account.positions.iter().any(|p| &p.symbol == symbol) {
+            notes.push(format!(
+                "{symbol}: local holds a position the venue does not"
+            ));
+        }
+    }
+    notes
+}
+
 fn same_book(a: &Ledger, b: &Ledger) -> bool {
     if a.positions.len() != b.positions.len() {
         return false;
