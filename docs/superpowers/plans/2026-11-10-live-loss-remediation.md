@@ -992,8 +992,10 @@ async fn a_zero_hit_record_halves_the_risk_cap() {
     let queen = build(memory.clone(), Box::new(FakeMaker(QueenDecision {
         actions: vec![open(75)], rationale: "x".into() })), exec.clone(), true);
 
-    // 75 notional at 100 with the fixture's stop at 90 = 7.5 risk = 0.75% of
-    // 1_000 equity. It fits the full 1% cap and not the halved 0.5% cap.
+    // The loop's ledger starts empty (equity 0 skips the risk check), so the
+    // fixture must set cash: `*queen.ledger.write().await = Ledger { cash:
+    // 1_000, .. }`. Then 75 notional at 100 with the stop at 90 = 7.5 risk =
+    // 0.75% of 1_000 equity: it fits the full 1% cap, not the halved 0.5%.
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
     assert!(exec.orders.lock().unwrap().is_empty(), "the halved cap must refuse it");

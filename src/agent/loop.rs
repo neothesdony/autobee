@@ -826,6 +826,28 @@ impl QueenLoop {
         closed
     }
 
+    /// The per-trade risk cap, halved while the record is degraded.
+    ///
+    /// A record of 0 for 3 or more, or a Brier above the supersede threshold
+    /// on enough samples, means the Queen has not earned the full cap. She may
+    /// still choose less than the cap; she may not choose above it.
+    fn effective_risk_cap(&self) -> Decimal {
+        let (samples, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
+        let closed = self.memory.closed_count().unwrap_or(0);
+        let hits = self.memory.calibration_hits().unwrap_or(0);
+        let degraded = evolution::supersede_due(
+            brier,
+            self.cfg.supersede_brier,
+            samples,
+            self.cfg.supersede_min_samples,
+        ) || (closed >= 3 && hits == 0);
+        if degraded {
+            self.cfg.max_risk_pct / Decimal::TWO
+        } else {
+            self.cfg.max_risk_pct
+        }
+    }
+
     /// Book one exit fill: mark, ledger, trade row, calibration, archive,
     /// thesis close, protection sync. Returns the realized cash delta.
     ///
@@ -1645,7 +1667,7 @@ impl QueenLoop {
                 let risk = RiskContext {
                     equity,
                     mark,
-                    max_risk_pct: self.cfg.max_risk_pct,
+                    max_risk_pct: self.effective_risk_cap(),
                     cost_ratio_max: self.cfg.cost_ratio_max,
                     taker_bps: self.cfg.taker_bps,
                     slip_bps: self.cfg.slip_bps,

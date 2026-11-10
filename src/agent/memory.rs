@@ -1122,6 +1122,16 @@ impl Memory {
         Ok(())
     }
 
+    /// Calibration samples that resolved in the Queen's favour.
+    pub fn calibration_hits(&self) -> rusqlite::Result<i64> {
+        let conn = self.guard();
+        conn.query_row(
+            "SELECT COUNT(*) FROM queen_calibration WHERE mode = ?1 AND realised > 0",
+            params![self.mode],
+            |row| row.get(0),
+        )
+    }
+
     pub fn closed_count(&self) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.query_row(
