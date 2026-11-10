@@ -881,10 +881,6 @@ impl QueenLoop {
                 .await
                 .insert(fill.symbol.clone(), fill.price);
         }
-        let thesis = self.memory.open_thesis_by_coin(&fill.symbol).ok().flatten();
-        let edge = thesis
-            .as_ref()
-            .map_or_else(|| "other".to_string(), |thesis| thesis.edge_class.clone());
         if !self.ledger.read().await.positions.contains_key(&fill.symbol) {
             // An exit fill for a coin the book does not hold is a race with
             // another exit or a stale instruction. Applying it would open a
@@ -898,9 +894,30 @@ impl QueenLoop {
         }
         let cash_before = self.ledger.read().await.cash;
         self.ledger.write().await.apply_fill(fill);
+        self.book_applied(fill, cash_before, origin, false).await
+    }
+
+    /// The booking half of an exit, after the fill has been applied to the
+    /// book. Both the cycle's discretionary close and the guard's stop close
+    /// run through here, so an exit is attributed, scored and archived
+    /// identically whichever path filled it.
+    ///
+    /// `closed` is the caller's assertion that this exit is complete: the
+    /// cycle passes it for `Action::Close`, which ends the thesis even if the
+    /// venue left dust behind. The guard and the recovery paths leave it
+    /// false and let the book decide.
+    async fn book_applied(
+        &self,
+        fill: &Fill,
+        cash_before: Decimal,
+        origin: &str,
+        closed: bool,
+    ) -> Decimal {
+        let thesis = self.memory.open_thesis_by_coin(&fill.symbol).ok().flatten();
+        let (edge, stated) = thesis_edge(thesis.as_ref());
         let cash_after = self.ledger.read().await.cash;
         let pnl = cash_after - cash_before;
-        let flat = !self.ledger.read().await.positions.contains_key(&fill.symbol);
+        let flat = closed || !self.ledger.read().await.positions.contains_key(&fill.symbol);
         tracing::debug!(
             symbol = %fill.symbol,
             side = ?fill.side,
@@ -913,38 +930,36 @@ impl QueenLoop {
             "exit fill booked"
         );
         if flat {
-            let _ = self.memory.record_trade(&fill.symbol, &edge, pnl);
+            let _ = self.memory.record_trade(&fill.symbol, edge.as_str(), pnl);
             // A stop exit is a closed trade, so it must be scored like one.
             // The Queen said how confident she was when she opened the edge,
             // and that number is the only thing this exit can be measured
             // against. Without a thesis there is no stated confidence, and a
             // default would be a calibration fiction.
-            if let Some(thesis) = &thesis {
-                if thesis.confidence > 0.0 {
-                    let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
-                    let brier = metrics::brier(thesis.confidence, &[realised]);
-                    let _ = self
-                        .memory
-                        .append_calibration(thesis.confidence, realised, brier);
-                    if let Some(archive) = &self.archive {
-                        archive.append_daily(
-                            "calibration",
-                            &serde_json::json!({
-                                "ts": chrono::Utc::now().to_rfc3339(),
-                                "said": thesis.confidence,
-                                "realised": realised,
-                                "brier": brier,
-                                "pnl": pnl.to_string(),
-                                "exit": origin,
-                            }),
-                        );
-                    }
+            if let Some(confidence) = stated {
+                let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
+                let brier = metrics::brier(confidence, &[realised]);
+                let _ = self
+                    .memory
+                    .append_calibration(confidence, realised, brier);
+                if let Some(archive) = &self.archive {
+                    archive.append_daily(
+                        "calibration",
+                        &serde_json::json!({
+                            "ts": chrono::Utc::now().to_rfc3339(),
+                            "said": confidence,
+                            "realised": realised,
+                            "brier": brier,
+                            "pnl": pnl.to_string(),
+                            "exit": origin,
+                        }),
+                    );
                 }
             }
         } else {
             let _ = self
                 .memory
-                .record_partial_trade(&fill.symbol, &edge, pnl);
+                .record_partial_trade(&fill.symbol, edge.as_str(), pnl);
         }
         if let Some(archive) = &self.archive {
             if flat {
@@ -2008,86 +2023,13 @@ impl QueenLoop {
                                 // the book that now exists.
                                 self.sync_venue_protection(&fill.symbol).await;
                                 if matches!(clamped.action, Action::Close | Action::Trim) {
-                                    let thesis = clamped.coin.as_deref().and_then(|coin| {
-                                        self.memory.open_thesis_by_coin(coin).ok().flatten()
-                                    });
-                                    let (edge, stated) = exit_score(thesis.as_ref(), &clamped);
-                                    let pnl = cash_after - cash_before;
-                                    tracing::debug!(
-                                        cycle = round,
-                                        index,
-                                        coin = ?clamped.coin,
-                                        action = ?clamped.action,
-                                        edge = %edge.as_str(),
-                                        stated_confidence = ?stated,
-                                        pnl = %pnl,
-                                        "reduction realised pnl"
-                                    );
-                                    // A trim that leaves a position is a partial exit: its
-                                    // PnL belongs in edge attribution but must not advance the
-                                    // evolution cadence or score the same entry twice. A close
-                                    // always ends the thesis, even if the venue left dust behind.
-                                    let remaining_qty = {
-                                        let ledger = self.ledger.read().await;
-                                        clamped
-                                            .coin
-                                            .as_deref()
-                                            .and_then(|coin| ledger.positions.get(coin))
-                                            .map_or(Decimal::ZERO, |pos| pos.qty.abs())
-                                    };
-                                    let fully_closed =
-                                        clamped.action == Action::Close || remaining_qty.is_zero();
-                                    if fully_closed {
-                                        if let Some(confidence) = stated {
-                                            let realised =
-                                                if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
-                                            let brier = metrics::brier(confidence, &[realised]);
-                                            let _ = self
-                                                .memory
-                                                .append_calibration(confidence, realised, brier);
-                                            if let Some(archive) = &self.archive {
-                                                archive.append_daily(
-                                                    "calibration",
-                                                    &serde_json::json!({
-                                                        "ts": chrono::Utc::now().to_rfc3339(),
-                                                        "said": confidence,
-                                                        "realised": realised,
-                                                        "brier": brier,
-                                                        "pnl": pnl.to_string(),
-                                                    }),
-                                                );
-                                            }
-                                        }
-                                    }
-                                    if let Some(coin) = clamped.coin.as_deref() {
-                                        if fully_closed {
-                                            let _ =
-                                                self.memory.record_trade(coin, edge.as_str(), pnl);
-                                        } else {
-                                            let _ = self.memory.record_partial_trade(
-                                                coin,
-                                                edge.as_str(),
-                                                pnl,
-                                            );
-                                        }
-                                    }
-                                    if fully_closed {
-                                        if let Some(coin) = clamped.coin.as_deref() {
-                                            if let Some(archive) = &self.archive {
-                                                archive.append_daily(
-                                                    "theses",
-                                                    &serde_json::json!({
-                                                        "event": "close",
-                                                        "coin": coin,
-                                                        "thesis": thesis.as_ref().map(|t| t.thesis.clone()),
-                                                        "invalidation": thesis.as_ref().map(|t| t.invalidation.clone()),
-                                                        "edge_class": edge.as_str(),
-                                                    }),
-                                                );
-                                            }
-                                            let _ = self.memory.close_thesis(coin);
-                                        }
-                                    }
+                                    self.book_applied(
+                                        &fill,
+                                        cash_before,
+                                        "queen",
+                                        clamped.action == Action::Close,
+                                    )
+                                    .await;
                                 }
                                 if matches!(clamped.action, Action::Open | Action::Add) {
                                     if let Some(coin) = clamped.coin.as_deref() {
@@ -2114,17 +2056,22 @@ impl QueenLoop {
                                     }
                                 }
                                 if let Some(archive) = &self.archive {
-                                    archive.append_daily(
-                                        "fills",
-                                        &serde_json::json!({
-                                            "symbol": fill.symbol,
-                                            "side": fill.side,
-                                            "qty": fill.qty.to_string(),
-                                            "price": fill.price.to_string(),
-                                            "leverage": fill.leverage,
-                                            "ts": chrono::Utc::now().to_rfc3339(),
-                                        }),
-                                    );
+                                    // An exit's fill row is written by
+                                    // `book_applied` with its origin; only an
+                                    // entry is archived here.
+                                    if matches!(clamped.action, Action::Open | Action::Add) {
+                                        archive.append_daily(
+                                            "fills",
+                                            &serde_json::json!({
+                                                "symbol": fill.symbol,
+                                                "side": fill.side,
+                                                "qty": fill.qty.to_string(),
+                                                "price": fill.price.to_string(),
+                                                "leverage": fill.leverage,
+                                                "ts": chrono::Utc::now().to_rfc3339(),
+                                            }),
+                                        );
+                                    }
                                     archive.append_daily(
                                         "theses",
                                         &serde_json::json!({
@@ -3401,14 +3348,17 @@ fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<Work
 /// closed. The thesis recorded at entry is the only honest label: the exit
 /// action's `edge_class` is a re-declaration by the same model, and the entry
 /// confidence is the number the open actually claimed.
-fn exit_score(thesis: Option<&Thesis>, exit: &QueenIntent) -> (EdgeClass, Option<f64>) {
+fn thesis_edge(thesis: Option<&Thesis>) -> (EdgeClass, Option<f64>) {
     match thesis {
         Some(thesis) => {
             let edge = EdgeClass::parse(&thesis.edge_class).unwrap_or(EdgeClass::Other);
             let stated = (thesis.confidence > 0.0).then_some(thesis.confidence);
             (edge, stated)
         }
-        None => (exit.edge_class, None),
+        // Attribution follows the entry thesis. A close with no thesis is
+        // `other`: the exit intent's declared class describes the exit, not
+        // the edge that was scored.
+        None => (EdgeClass::Other, None),
     }
 }
 
@@ -3700,9 +3650,9 @@ mod tests {
     }
 
     #[test]
-    fn exit_score_prefers_the_entry_thesis() {
+    fn thesis_edge_prefers_the_entry_thesis() {
         let thesis = thesis_with("funding", 0.7);
-        let (edge, said) = exit_score(Some(&thesis), &exit_intent(EdgeClass::MeanReversion, 0.9));
+        let (edge, said) = thesis_edge(Some(&thesis));
         assert_eq!(
             edge,
             EdgeClass::Funding,
@@ -3712,13 +3662,9 @@ mod tests {
     }
 
     #[test]
-    fn exit_score_has_no_calibration_sample_without_a_thesis() {
-        let (edge, said) = exit_score(None, &exit_intent(EdgeClass::MeanReversion, 0.9));
-        assert_eq!(
-            edge,
-            EdgeClass::MeanReversion,
-            "no thesis: keep the only label"
-        );
+    fn thesis_edge_has_no_calibration_sample_without_a_thesis() {
+        let (edge, said) = thesis_edge(None);
+        assert_eq!(edge, EdgeClass::Other, "no thesis: the edge is unknown");
         assert_eq!(
             said, None,
             "no stated confidence, so no calibration fiction"

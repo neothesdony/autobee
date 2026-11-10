@@ -3907,6 +3907,55 @@ async fn a_close_on_a_flat_book_invents_nothing() {
     assert_eq!(queen.ledger.read().await.cash, Decimal::from(1_000));
 }
 
+#[tokio::test]
+async fn a_close_without_a_thesis_is_attributed_to_other() {
+    // A thesis-bearing close already agrees on both paths
+    // (`a_close_is_attributed_and_scored_at_entry`). The arm that differs is
+    // this one: with no thesis the cycle booked the exit intent's declared
+    // class, while the guard booked "other". Both must say other.
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let mut exit = close(1);
+    exit.edge_class = EdgeClass::MeanReversion;
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![exit],
+            rationale: "close".into(),
+        })),
+        exec,
+        true,
+    );
+    *queen.ledger.write().await = Ledger {
+        cash: Decimal::from(1_000),
+        margin_used: Decimal::ZERO,
+        positions: HashMap::from([(
+            "BTCUSDT".into(),
+            position(
+                "BTCUSDT",
+                Decimal::ONE,
+                Decimal::from(100),
+                Some(Decimal::from(90)),
+            ),
+        )]),
+    };
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let trades = memory.closed_trades(5).unwrap();
+    assert_eq!(trades.len(), 1);
+    assert_eq!(
+        trades[0].edge_class,
+        EdgeClass::Other,
+        "no thesis, no declared edge"
+    );
+}
+
 /// The live record alone would not trigger a playbook rewrite: five trades at
 /// Brier 0.30 against a 0.35 threshold, below the ten-trade cadence. Pooled
 /// with paper's 27 rows at 0.45 the Brier crosses the threshold, and the
