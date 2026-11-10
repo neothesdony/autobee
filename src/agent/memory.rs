@@ -1063,6 +1063,25 @@ impl Memory {
         rows.collect()
     }
 
+    /// Lessons written by this mode and by paper, newest first.
+    ///
+    /// A lesson is a rule, not a position, so it may cross the mode boundary;
+    /// a thesis, trade, ledger row or journal prose may not.
+    pub fn recent_lessons_any_mode(&self, n: usize) -> rusqlite::Result<Vec<JournalEntry>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT id, ts, kind, coin, text, tags, decision_id
+             FROM queen_journal
+             WHERE kind = 'lesson' AND mode IN (?1, ?2)
+             ORDER BY id DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![self.mode, "paper", i64::try_from(n).unwrap_or(i64::MAX)],
+            row_to_journal,
+        )?;
+        rows.collect()
+    }
+
     /// Everything the Queen should see at wake, bounded by a token budget.
     ///
     /// The pack is ordered by how much each part can change a decision:
@@ -1087,6 +1106,21 @@ impl Memory {
                 "PLAYBOOK v{} (subordinate to CORE RULES):\n{}\n\n",
                 playbook.version, playbook.body
             ));
+        }
+
+        // Paper's lessons are rules, not positions: they are the one kind of
+        // paper journal row a live decision may read. The block sits ahead of
+        // the theses so a tight budget keeps it; the truncation at the end of
+        // the function still applies.
+        if self.mode != "paper" {
+            let lessons = self.recent_lessons_any_mode(3).unwrap_or_default();
+            if !lessons.is_empty() {
+                out.push_str("PAPER LESSONS (rules written in paper mode; not positions):\n");
+                for lesson in &lessons {
+                    out.push_str(&format!("- {}\n", lesson.text));
+                }
+                out.push('\n');
+            }
         }
 
         let theses = self.open_theses()?;
@@ -1353,6 +1387,67 @@ mod tests {
                 .with_paper_weight(0.3),
             Memory::open_with_mode(&path, "paper").unwrap(),
         )
+    }
+
+    #[test]
+    fn a_live_pack_reads_paper_lessons_but_not_paper_theses() {
+        let dir = tempfile::tempdir().unwrap();
+        let (live, paper) = paper_and_live(dir.path());
+        paper
+            .append_journal(
+                "lesson",
+                None,
+                "never short into support",
+                "auto",
+                None,
+            )
+            .unwrap();
+        paper
+            .upsert_thesis(&Thesis {
+                id: 0,
+                coin: "ETHUSDT".into(),
+                side: "short".into(),
+                thesis: "paper thesis".into(),
+                invalidation: "i".into(),
+                edge_class: "trend".into(),
+                created: 0,
+                closed: false,
+                confidence: 0.6,
+            })
+            .unwrap();
+
+        let pack = live.context_pack(None, 8_000, 0).unwrap();
+        assert!(pack.contains("PAPER LESSONS"), "{pack}");
+        assert!(pack.contains("never short into support"), "{pack}");
+        assert!(
+            !pack.contains("paper thesis"),
+            "no paper thesis may cross: {pack}"
+        );
+    }
+
+    #[test]
+    fn a_paper_pack_does_not_get_a_paper_lessons_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_live, paper) = paper_and_live(dir.path());
+        paper
+            .append_journal(
+                "lesson",
+                None,
+                "never short into support",
+                "auto",
+                None,
+            )
+            .unwrap();
+
+        let pack = paper.context_pack(None, 8_000, 0).unwrap();
+        assert!(
+            pack.contains("never short into support"),
+            "its own lesson is in the journal: {pack}"
+        );
+        assert!(
+            !pack.contains("PAPER LESSONS"),
+            "a paper handle has no paper block: {pack}"
+        );
     }
 
     #[test]
