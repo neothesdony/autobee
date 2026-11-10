@@ -166,10 +166,13 @@ impl BinanceExecutor {
                 Err(err) => {
                     // A hung socket is not a rate limit: the caller has its own
                     // deadline and retrying triples the time it spends there.
+                    // The url is part of the message because a transport
+                    // failure is often the base itself being wrong, and the
+                    // client's own text ("builder error") names nothing.
                     return Err(if err.is_timeout() {
-                        ExchangeError::Timeout(err.to_string())
+                        ExchangeError::Timeout(format!("GET {url}: {err}"))
                     } else {
-                        ExchangeError::Other(err.to_string())
+                        ExchangeError::Other(format!("GET {url}: {err}"))
                     });
                 }
             }
@@ -209,7 +212,7 @@ impl BinanceExecutor {
             SignedMethod::Delete => self.client.delete(format!("{url}?{signed}")),
             SignedMethod::Post => self
                 .client
-                .post(url)
+                .post(&url)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .body(signed),
         };
@@ -222,7 +225,10 @@ impl BinanceExecutor {
                     error = %err,
                     "venue transport failure"
                 );
-                return Err(ExchangeError::Transport(err.to_string()));
+                // Name the method and the url: the client's own text for a bad
+                // base or a bad header is just "builder error", which points at
+                // nothing.
+                return Err(ExchangeError::Transport(format!("{method:?} {url}: {err}")));
             }
         };
         let status = resp.status();

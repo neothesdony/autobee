@@ -269,6 +269,30 @@ where
     }
 }
 
+/// Parse an optional venue base URL, refusing anything that is not an absolute
+/// `http(s)` URL with a host.
+///
+/// The base is concatenated with an API path and handed to the HTTP client,
+/// which answers a malformed one with a bare `builder error` — a message that
+/// names neither the variable nor the value, and arrives only at the first
+/// request rather than at boot. A `.env` line meant as a comment
+/// (`BINANCE_DEMO_API_BASE= # https://demo-fapi.binance.com`) is exactly such a
+/// value: a leading `#` makes the rest data, not a comment. Refuse it here, by
+/// name, instead of failing every venue call later.
+fn parse_api_base(key: &'static str, raw: &str) -> Result<String, ConfigError> {
+    let refuse = || ConfigError::Invalid {
+        key,
+        value: format!(
+            "{raw:?} (expected an absolute http:// or https:// URL, or empty to use the default)"
+        ),
+    };
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| refuse())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err(refuse());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         let mode = get_or("MODE", "paper");
@@ -342,6 +366,13 @@ impl Config {
         let deep_provider = get_or("AGENT_DEEP_PROVIDER", "ollama");
         let deep_api_base =
             get("AGENT_DEEP_API_BASE").unwrap_or_else(|| deep_preset(&deep_provider).to_string());
+        // Unset means mainnet; set means the demo venue. Either way the value
+        // is checked at boot, because a base the HTTP client cannot parse fails
+        // every venue call with an error that names nothing.
+        let binance_demo_api_base = match get("BINANCE_DEMO_API_BASE") {
+            Some(raw) => Some(parse_api_base("BINANCE_DEMO_API_BASE", &raw)?),
+            None => None,
+        };
 
         // A threshold outside 0..=1 would either never degrade or always
         // degrade; clamp it. A sample floor below one would judge an empty
@@ -422,7 +453,7 @@ impl Config {
                 })?,
             },
             queen_binance_private_key_path: get("QUEEN_BINANCE_PRIVATE_KEY_PATH"),
-            binance_demo_api_base: get("BINANCE_DEMO_API_BASE"),
+            binance_demo_api_base,
             typesafe_api_key: get("TYPESAFE_API_KEY").or_else(|| get("LAYA_API_KEY")),
             typesafe_api_base: get_or("TYPESAFE_API_BASE", "https://api.typesafe.ai"),
             jev_model: get_or("JEV_MODEL", "jev-latest"),
@@ -520,7 +551,8 @@ fn deep_preset(provider: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        ReasoningEffort, capped_watchlist, parse_deep_temperature, parse_reasoning_effort,
+        ReasoningEffort, capped_watchlist, parse_api_base, parse_deep_temperature,
+        parse_reasoning_effort,
     };
 
     fn list(items: &[&str]) -> Vec<String> {
@@ -629,5 +661,42 @@ mod tests {
         let err = parse_deep_temperature("warm").expect_err("warm is not a number");
         let message = err.to_string();
         assert!(message.contains("AGENT_DEEP_TEMPERATURE"), "{message}");
+    }
+
+    #[test]
+    fn a_venue_base_url_must_be_absolute() {
+        // The trailing slash `Url` adds is trimmed so the caller can append a
+        // path without doubling it.
+        assert_eq!(
+            parse_api_base("BINANCE_DEMO_API_BASE", "https://demo-fapi.binance.com")
+                .expect("absolute https URL"),
+            "https://demo-fapi.binance.com"
+        );
+        assert_eq!(
+            parse_api_base("BINANCE_DEMO_API_BASE", "  http://127.0.0.1:8080/  ")
+                .expect("absolute http URL"),
+            "http://127.0.0.1:8080"
+        );
+    }
+
+    #[test]
+    fn a_commented_placeholder_is_not_a_venue_base_url() {
+        // `BINANCE_DEMO_API_BASE= # https://demo-fapi.binance.com` reaches the
+        // process as the literal comment, because a `.env` value that starts
+        // with `#` is data, not a comment. Handed to the HTTP client it is a
+        // relative URL and every venue request dies as a bare `builder error`
+        // that names neither the variable nor the value.
+        for raw in [
+            "# https://demo-fapi.binance.com",
+            "demo-fapi.binance.com",
+            "ftp://demo-fapi.binance.com",
+            "https://",
+            "",
+        ] {
+            let err = parse_api_base("BINANCE_DEMO_API_BASE", raw).expect_err(raw);
+            let message = err.to_string();
+            assert!(message.contains("BINANCE_DEMO_API_BASE"), "{message}");
+            assert!(message.contains("http"), "{message}");
+        }
     }
 }
