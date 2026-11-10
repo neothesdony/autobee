@@ -543,6 +543,36 @@ impl QueenLoop {
                 );
                 alerts::send(format!("autobees: {text}"));
             }
+
+            // A position the venue holds with no resting stop is unprotected
+            // until someone notices. The convergence pass re-places a stop the
+            // book has; this reports the case where the book has none.
+            let mut gaps: Vec<String> = self
+                .ledger
+                .read()
+                .await
+                .positions
+                .values()
+                .filter(|p| p.stop_px.is_none())
+                .map(|p| p.symbol.clone())
+                .collect();
+            // Sorted so the text is stable while the gap persists.
+            // `alerts::send` dedupes identical text for ten minutes; an
+            // unstable order would defeat it.
+            gaps.sort();
+            if !gaps.is_empty() {
+                let text =
+                    format!("protection_gap: {} held with no resting stop", gaps.join(", "));
+                let _ = self
+                    .memory
+                    .append_journal("reconcile", None, &text, "", None);
+                self.bus
+                    .publish("protection_gap", serde_json::json!({ "symbols": gaps }));
+                // No `reconcile_due` here: the periodic reconcile and the
+                // convergence pass already retry, and a due flag would re-run
+                // this on every tick for as long as the gap exists.
+                alerts::send(format!("autobees: {text}"));
+            }
         }
 
         if !notes.is_empty() {
