@@ -828,12 +828,12 @@ impl QueenLoop {
 
     /// The per-trade risk cap, halved while the record is degraded.
     ///
-    /// A record of 0 for 3 or more, or a Brier above the supersede threshold
-    /// on enough samples, means the Queen has not earned the full cap. She may
-    /// still choose less than the cap; she may not choose above it.
-    /// The calibration record the Queen is judged on: live, with paper's
-    /// contribution weighted in permanently. With `AGENT_PAPER_WEIGHT=0` this
-    /// is exactly the live-only record it replaces.
+    /// The record is the live calibration with paper's contribution weighted
+    /// in permanently (D7); with `AGENT_PAPER_WEIGHT=0` it is exactly the
+    /// live-only record this replaces. A record of 0 for 3 or more, or a
+    /// Brier above the supersede threshold on enough samples, means the Queen
+    /// has not earned the full cap. She may still choose less than the cap;
+    /// she may not choose above it.
     fn effective_risk_cap(&self) -> Decimal {
         let pool = self.memory.pooled_calibration().unwrap_or_default();
         let closed = self.memory.closed_count().unwrap_or(0);
@@ -998,9 +998,11 @@ impl QueenLoop {
     ///
     /// `-2022 ReduceOnly Order is rejected` is what a second close for a
     /// position that is already flat looks like; the first close filled and
-    /// its response was lost. Believe the venue's own fill when it is fresh,
-    /// on the closing side, and no larger than the position. Anything else is
-    /// left to the rejection path.
+    /// its response was lost. The caller only asks after that refusal, so a
+    /// timeout or a 5xx cannot turn an older fill into this close's fill.
+    /// Believe the venue's own fill when it is fresh, on the closing side, and
+    /// no larger than the position; anything else is left to the rejection
+    /// path.
     async fn recover_close(&self, intent: &QueenIntent, since_ms: i64) -> bool {
         // The trade's `time` is the venue's clock, `since_ms` is ours. They
         // are synced but not identical, so a fill a clock skew behind the
@@ -2131,7 +2133,14 @@ impl QueenLoop {
                                 // already have filled: the common shape is a
                                 // retried close that finds nothing left. The
                                 // venue's fill is the truth, not the error.
+                                //
+                                // Only that refusal is evidence of a filled
+                                // close. A timeout or a 5xx says the order may
+                                // have failed for its own reasons, and booking
+                                // an older fill on it would double-count an exit
+                                // the book already has.
                                 if matches!(clamped.action, Action::Close | Action::Trim)
+                                    && err.to_string().contains("-2022")
                                     && self.recover_close(&clamped, order_started_ms).await
                                 {
                                     continue;

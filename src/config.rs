@@ -315,7 +315,8 @@ impl Config {
             0.0
         };
         // A threshold outside the range, or an inverted pair, would veto every
-        // entry or none. Refuse the nonsense and keep the code's own defaults.
+        // entry or none. Fall back to the code's own defaults rather than
+        // refusing to boot on a typo.
         let range_chase_low: f64 = parse_or("AGENT_RANGE_CHASE_LOW", RANGE_CHASE_LOW)?;
         let range_chase_high: f64 = parse_or("AGENT_RANGE_CHASE_HIGH", RANGE_CHASE_HIGH)?;
         let (agent_range_chase_low, agent_range_chase_high) =
