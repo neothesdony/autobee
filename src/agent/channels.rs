@@ -59,10 +59,12 @@ impl Channel {
             ),
             Self::SelfReview => "Review the calibration record only. Return \
                  {\"actions\":[],\"rationale\":\"<Brier, sample count, hit rate, \
-                 over/under-confidence>\",\"metrics\":{\"calibration_ok\":1}} where \
-                 calibration_ok is 1 when recent calls are well calibrated, else 0. \
-                 Do not restate trade rationales or journal conclusions; report the \
-                 calibration numbers only."
+                 over/under-confidence>\",\"metrics\":{\"samples\":12.1,\"mean_brier\":0.278,\"calibration_ok\":1}} \
+                 where calibration_ok is 1 when recent calls are well calibrated, \
+                 else 0. The record is the live one pooled with paper's weighted \
+                 prior; live-only figures are reported beside it and the buckets \
+                 are split live/paper. Do not restate trade rationales or journal \
+                 conclusions; report the calibration numbers only."
                 .to_string(),
         }
     }

@@ -237,6 +237,17 @@ impl Memory {
         &self.mode
     }
 
+    /// How much paper's calibration record counts here. Zero on a paper
+    /// handle or when the blend is off.
+    #[must_use]
+    pub fn paper_weight(&self) -> f64 {
+        if self.mode == "paper" {
+            0.0
+        } else {
+            self.paper_weight
+        }
+    }
+
     fn guard(&self) -> MutexGuard<'_, Connection> {
         self.conn
             .lock()
@@ -1050,14 +1061,18 @@ impl Memory {
         )
     }
 
-    pub fn calibration_buckets(&self, n: usize) -> rusqlite::Result<Vec<(f64, f64, f64)>> {
+    pub fn calibration_buckets(
+        &self,
+        mode: &str,
+        n: usize,
+    ) -> rusqlite::Result<Vec<(f64, f64, f64)>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
             "SELECT said, realised, brier FROM queen_calibration
              WHERE mode = ?1 ORDER BY ts DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(
-            params![self.mode, i64::try_from(n).unwrap_or(i64::MAX)],
+            params![mode, i64::try_from(n).unwrap_or(i64::MAX)],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         rows.collect()

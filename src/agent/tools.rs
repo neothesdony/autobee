@@ -737,18 +737,37 @@ async fn call_inner(
             Ok(ToolOutput(json!({ "version": version, "active": active })))
         }
         ToolName::Calibration => {
-            let (samples, brier) = ctx
+            // The record the Queen is judged on is live plus paper's weighted
+            // prior. Reporting the live rows alone told the self-review worker
+            // "n=4" while every decision was being scored on 12.1.
+            let pool = ctx
                 .memory
-                .calibration_summary()
+                .pooled_calibration()
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
             let buckets = ctx
                 .memory
-                .calibration_buckets(50)
+                .calibration_buckets(ctx.memory.mode(), 50)
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
+            let paper_buckets = if pool.paper_samples > 0 {
+                ctx.memory
+                    .calibration_buckets("paper", 50)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             Ok(ToolOutput(json!({
-                "samples": samples,
-                "mean_brier": brier,
+                // `samples` stays a whole number for consumers that count
+                // rows; `effective_samples` carries the fractional weight.
+                "samples": pool.effective_samples.round() as i64,
+                "effective_samples": pool.effective_samples,
+                "mean_brier": pool.effective_brier,
+                "live_samples": pool.live_samples,
+                "live_mean_brier": pool.live_brier,
+                "paper_samples": pool.paper_samples,
+                "paper_mean_brier": pool.paper_brier,
+                "paper_weight": ctx.memory.paper_weight(),
                 "buckets": buckets,
+                "paper_buckets": paper_buckets,
             })))
         }
         ToolName::SpawnWorker => {
@@ -1051,5 +1070,55 @@ mod tests {
             .expect("a 1h feed failure must not kill the setup numbers");
         assert!(out.0["trend"].is_null());
         assert!(out.0["rsi14"].is_string());
+    }
+
+    /// The self-review worker reads this tool. Reporting the live rows alone
+    /// made it say "n=4" while every decision was scored on the pooled 12.1.
+    #[tokio::test]
+    async fn the_calibration_tool_reports_the_pooled_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.sqlite");
+        let memory = Memory::open_with_mode(&path, "live")
+            .unwrap()
+            .with_paper_weight(0.3);
+        let paper = Memory::open_with_mode(&path, "paper").unwrap();
+        for _ in 0..4 {
+            memory.append_calibration(0.6, 0.25, 0.29).unwrap();
+        }
+        for _ in 0..27 {
+            paper.append_calibration(0.5, 1.0, 0.2718).unwrap();
+        }
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let ctx = ToolCtx {
+            memory: &memory,
+            trend_cal: None,
+            market: None,
+            executor: None,
+            ledger: &ledger,
+            marks: &marks,
+            worker: false,
+            workers: None,
+            news: None,
+            archive: None,
+            spawned: None,
+            max_workers: 0,
+            universe_max: 0,
+            bus: None,
+            judge: None,
+            playbook_auto_approve: false,
+        };
+
+        let out = call(ToolName::Calibration, json!({}), &ctx)
+            .await
+            .expect("the calibration tool");
+
+        assert_eq!(out.0["live_samples"], json!(4));
+        assert_eq!(out.0["paper_samples"], json!(27));
+        assert_eq!(out.0["samples"], json!(12));
+        let effective = out.0["effective_samples"].as_f64().unwrap();
+        assert!((effective - 12.1).abs() < 1e-9, "effective samples {effective}");
+        let brier = out.0["mean_brier"].as_f64().unwrap();
+        assert!((brier - 0.277_81).abs() < 1e-4, "pooled brier {brier}");
     }
 }
