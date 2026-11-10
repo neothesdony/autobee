@@ -18,6 +18,8 @@ use crate::agent::validate::{
     MarginView, RejectReason, VenueView, physical_validate,
 };
 use crate::agent::workers::WorkerMemo;
+use crate::alerts;
+use crate::exchange::types::ExchangeError;
 
 pub(crate) struct ExecEnv<'a> {
     pub venue: &'a dyn VenueView,
@@ -687,6 +689,48 @@ impl QueenLoop {
                                     "edge_class": clamped.edge_class,
                                 }),
                             );
+                        }
+                        // The venue filled but no source could price it. The
+                        // local book is not the truth yet, so this is neither a
+                        // failed order nor a bookable fill: force a reconcile,
+                        // say so under its own kind, and write no thesis.
+                        Err(err @ ExchangeError::FilledWithoutPrice { .. }) => {
+                            self.reconcile_due.store(true, Ordering::Relaxed);
+                            let text = err.to_string();
+                            tracing::warn!(
+                                cycle = round,
+                                index,
+                                coin = ?clamped.coin,
+                                %text,
+                                "order filled without a price"
+                            );
+                            if let Some(coin) = clamped.coin.as_deref() {
+                                let _ = self.memory.append_journal(
+                                    "unbooked_fill",
+                                    Some(coin),
+                                    &text,
+                                    "",
+                                    decision_id,
+                                );
+                            }
+                            self.bus.publish(
+                                "unbooked_fill",
+                                serde_json::json!({
+                                    "coin": &clamped.coin,
+                                    "reason": &text,
+                                }),
+                            );
+                            alerts::send(format!("autobees: {text}"));
+                            if let Some(archive) = &self.archive {
+                                archive.append_daily(
+                                    "rejections",
+                                    &serde_json::json!({
+                                        "kind": "unbooked_fill",
+                                        "coin": &clamped.coin,
+                                        "reason": &text,
+                                    }),
+                                );
+                            }
                         }
                         Err(err) => {
                             tracing::debug!(

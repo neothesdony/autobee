@@ -621,6 +621,8 @@ fn retryable(err: &ExchangeError) -> bool {
     match err {
         ExchangeError::Timeout(_) | ExchangeError::Transport(_) => true,
         ExchangeError::Other(message) => message.contains(" 429 ") || message.contains(" 418 "),
+        // A fully-known fill outcome never comes from the algo-leg path.
+        ExchangeError::FilledWithoutPrice { .. } => false,
     }
 }
 
@@ -631,7 +633,10 @@ fn duplicate_client_id(err: &ExchangeError) -> bool {
         ExchangeError::Other(message) => {
             message.contains("-4116") || message.to_lowercase().contains("duplicate")
         }
-        ExchangeError::Timeout(_) | ExchangeError::Transport(_) => false,
+        // A fully-known fill outcome never comes from the algo-leg path.
+        ExchangeError::Timeout(_)
+        | ExchangeError::Transport(_)
+        | ExchangeError::FilledWithoutPrice { .. } => false,
     }
 }
 
@@ -704,10 +709,11 @@ impl Executor for BinanceExecutor {
             )));
         }
         if order.price <= Decimal::ZERO {
-            return Err(ExchangeError::Other(format!(
-                "order filled at no price (status {})",
-                order.status
-            )));
+            return Err(ExchangeError::FilledWithoutPrice {
+                symbol: req.symbol,
+                qty: order.qty,
+                status: order.status,
+            });
         }
 
         // The venue's own commission, from the trade rows. The order response

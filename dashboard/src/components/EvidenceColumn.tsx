@@ -54,7 +54,8 @@ const ACTIVITY_META: Record<string, { glyph: string; label: string; tone: string
   review_due: { glyph: "◷", label: "review", tone: "muted" },
   playbook_change: { glyph: "▤", label: "playbook", tone: "violet" },
   perception: { glyph: "◉", label: "perception", tone: "violet" },
-  lesson: { glyph: "✧", label: "lesson", tone: "teal" }
+  lesson: { glyph: "✧", label: "lesson", tone: "teal" },
+  unbooked_fill: { glyph: "!", label: "unbooked", tone: "red" }
 };
 
 function liveText(event: FeedEvent): string {
@@ -65,6 +66,8 @@ function liveText(event: FeedEvent): string {
     case "thesis":
       return `${String(p.coin ?? "—")} · ${String(p.edge_class ?? "")} — ${String(p.thesis ?? "")}`;
     case "code_veto":
+      return `${String(p.coin ?? "—")} · ${String(p.reason ?? "")}`;
+    case "unbooked_fill":
       return `${String(p.coin ?? "—")} · ${String(p.reason ?? "")}`;
     case "tool_call":
       return `${String(p.tool ?? "tool")} ${p.ok ? "ok" : `failed${p.reason ? `: ${String(p.reason)}` : ""}`}`;

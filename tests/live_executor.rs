@@ -11,7 +11,7 @@ use std::sync::Arc;
 use autobees::exchange::binance::BinanceExecutor;
 use autobees::exchange::binance::sign::{ApiKeyType, RequestSigner};
 use autobees::exchange::rate_limit::RateLimiter;
-use autobees::exchange::types::{Executor, OrderReq, Side};
+use autobees::exchange::types::{ExchangeError, Executor, OrderReq, Side};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use common::venue::VenueStub;
@@ -351,6 +351,39 @@ async fn a_filled_ack_with_no_executed_quantity_is_priced_from_the_trades() {
     assert_eq!(fill.price, Decimal::from(100));
 }
 
+/// The last resort is the order's trade rows. When even they are empty, the
+/// fill is unbookable and must be reported as such: a fill is not a rejection.
+#[tokio::test]
+async fn a_fill_no_source_can_price_is_a_typed_outcome() {
+    let stub = VenueStub::start(vec![
+        (
+            "/fapi/v1/order",
+            200,
+            serde_json::json!({
+                "orderId": 7, "status": "FILLED",
+                "executedQty": "10", "price": "0.0000"
+            }),
+        ),
+        ("/fapi/v1/userTrades", 200, serde_json::json!([])),
+    ])
+    .await;
+    let exec = executor_for(&stub);
+
+    let err = exec.place(entry_order()).await.unwrap_err();
+
+    match err {
+        ExchangeError::FilledWithoutPrice {
+            symbol,
+            qty,
+            status,
+        } => {
+            assert_eq!(symbol, "BTCUSDT");
+            assert_eq!(qty, Decimal::from(10));
+            assert_eq!(status, "FILLED");
+        }
+        other => panic!("expected FilledWithoutPrice, got {other:?}"),
+    }
+}
 /// A reduction sends the exact position quantity, rounded down to the venue's
 /// step, and is marked reduce-only so a fill cannot flip the book.
 #[tokio::test]

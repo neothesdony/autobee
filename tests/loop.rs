@@ -2896,6 +2896,64 @@ async fn a_refused_venue_protection_is_journaled_not_hidden() {
     );
 }
 
+/// A fill the venue cannot price is not a placement failure. The book must not
+/// pretend the position does not exist: reconcile is forced, the outcome is
+/// journalled under its own kind, and no thesis is written for an entry that
+/// was never booked.
+struct UnpricedFillExec {
+    orders: Mutex<Vec<OrderReq>>,
+}
+
+#[async_trait]
+impl Executor for UnpricedFillExec {
+    async fn place(&self, req: OrderReq) -> Result<Fill, ExchangeError> {
+        self.orders.lock().unwrap().push(req.clone());
+        Err(ExchangeError::FilledWithoutPrice {
+            symbol: req.symbol,
+            qty: req.qty,
+            status: "FILLED".into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_unpriced_fill_is_not_booked_and_is_journalled_as_unbooked() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(UnpricedFillExec {
+        orders: Mutex::new(Vec::new()),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(exec.orders.lock().unwrap().len(), 1, "one order was sent");
+    assert!(
+        queen.ledger.read().await.positions.is_empty(),
+        "an unpriced fill must not enter the book"
+    );
+    assert!(
+        memory.open_theses().unwrap().is_empty(),
+        "no thesis without a booked entry"
+    );
+    let rows = memory.recent_journal_kinds(&["unbooked_fill"], 5).unwrap();
+    assert_eq!(rows.len(), 1, "the outcome has its own kind: {rows:?}");
+    assert!(rows[0].text.contains("no price"), "{}", rows[0].text);
+    assert!(rows[0].text.contains("FILLED"), "{}", rows[0].text);
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        !vetoes.iter().any(|e| e.text.contains("exec_error")),
+        "a filled order is not a placement failure: {vetoes:?}"
+    );
+}
+
 #[tokio::test]
 async fn book_exit_books_a_guard_close_once() {
     let memory = Arc::new(Memory::in_memory().unwrap());

@@ -180,6 +180,15 @@ pub enum ExchangeError {
     /// timeout, this is not a refusal: the order may be resting or filled.
     #[error("exchange transport: {0}")]
     Transport(String),
+    /// The order filled, but no source could price it. This is not a rejected
+    /// order: the position may exist at the venue, so the caller must re-read
+    /// the account before doing anything else.
+    #[error("order for {symbol} filled {qty} but the venue reported no price (status {status})")]
+    FilledWithoutPrice {
+        symbol: String,
+        qty: Decimal,
+        status: String,
+    },
 }
 
 impl ExchangeError {

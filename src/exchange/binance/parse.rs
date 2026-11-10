@@ -765,7 +765,7 @@ mod tests {
         assert_eq!(summary.qty, Decimal::from(10));
         assert_eq!(summary.average_price(), Some(Decimal::new(1006, 1)));
         assert_eq!(summary.fees.quote, Decimal::new(5, 2));
-        assert!(summary.fees.other.is_empty());
+        assert_eq!(summary.fees.other, Vec::<String>::new());
     }
 
     #[test]
