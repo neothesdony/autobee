@@ -12,20 +12,16 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::channels;
 use crate::agent::diagnose;
 use crate::agent::evolution;
+use crate::agent::execute::ExecEnv;
 use crate::agent::guard::Guard;
-use crate::agent::memory::{Memory, Thesis};
+use crate::agent::memory::Memory;
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, perceive};
-use crate::agent::risk::RiskContext;
-use crate::agent::sizing;
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
-use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent};
-use crate::agent::validate::{
-    MarginView, RejectReason, VenueView, partition_actions, partition_invalid,
-    physical_validate,
-};
+use crate::agent::types::{Action, QueenDecision, QueenIntent};
+use crate::agent::validate::{VenueView, partition_actions, partition_invalid};
 use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use crate::alerts;
 use crate::archive::Archive;
@@ -219,7 +215,7 @@ pub struct QueenLoop {
     /// Set when something the engine did not control may have moved the
     /// venue book: an order error, a close with nothing to close, or a stop
     /// the guard could not place. The next tick reconciles.
-    reconcile_due: AtomicBool,
+    pub(crate) reconcile_due: AtomicBool,
 }
 
 impl QueenLoop {
@@ -358,7 +354,7 @@ impl QueenLoop {
     /// rules, the executor. It is not the Queen's own decision, so it does
     /// not belong in the `hold` kind with her rationales, and it is what the
     /// dashboard's "Code vetoes" card reads.
-    fn record_code_veto(&self, coin: &str, reason: &str, decision_id: Option<i64>) {
+    pub(crate) fn record_code_veto(&self, coin: &str, reason: &str, decision_id: Option<i64>) {
         tracing::debug!(
             coin,
             reason,
@@ -379,7 +375,7 @@ impl QueenLoop {
     /// The ledger is the intent; the venue is where it has to be true. Every
     /// call replaces the symbol's resting protective orders, so an add, a
     /// trim, a close and a stop update all converge on the same call.
-    async fn sync_venue_protection(&self, symbol: &str) {
+    pub(crate) async fn sync_venue_protection(&self, symbol: &str) {
         if !self.exec.has_venue() {
             // Paper has no venue orders: the guard is the only exit authority.
             tracing::debug!(symbol, "venue protection skipped: paper book");
@@ -843,7 +839,7 @@ impl QueenLoop {
     /// threshold on enough samples, means the Queen has not earned the full
     /// cap. She may still choose less than the cap; she may not choose above
     /// it.
-    fn effective_risk_cap(&self) -> Decimal {
+    pub(crate) fn effective_risk_cap(&self) -> Decimal {
         let pool = self.memory.pooled_calibration().unwrap_or_default();
         let hit_rate = if pool.live_samples > 0 {
             pool.live_hits as f64 / pool.live_samples as f64
@@ -864,169 +860,6 @@ impl QueenLoop {
         }
     }
 
-    /// Book one exit fill: mark, ledger, trade row, calibration, archive,
-    /// thesis close, protection sync. Returns the realized cash delta.
-    ///
-    /// A fill that leaves a position is a trim: it is attributed but does not
-    /// advance the evolution cadence or score the entry. `origin` names the
-    /// path that filled the order — `guard`, `recover`, `reconcile`, or a
-    /// test — so the journal, the archive and the dashboard event stay
-    /// distinguishable.
-    pub async fn book_exit(&self, fill: &Fill, origin: &str) -> Decimal {
-        // A fill price of zero is not a collapsed market, it is a malformed
-        // response; it must never become a mark.
-        if fill.price > Decimal::ZERO {
-            self.marks
-                .write()
-                .await
-                .insert(fill.symbol.clone(), fill.price);
-        }
-        if !self.ledger.read().await.positions.contains_key(&fill.symbol) {
-            // An exit fill for a coin the book does not hold is a race with
-            // another exit or a stale instruction. Applying it would open a
-            // position in the opposite direction, so nothing is booked.
-            tracing::warn!(
-                symbol = %fill.symbol,
-                origin,
-                "exit fill for a symbol the book does not hold"
-            );
-            return Decimal::ZERO;
-        }
-        let cash_before = self.ledger.read().await.cash;
-        self.ledger.write().await.apply_fill(fill);
-        self.book_applied(fill, cash_before, origin, false).await
-    }
-
-    /// The booking half of an exit, after the fill has been applied to the
-    /// book. Both the cycle's discretionary close and the guard's stop close
-    /// run through here, so an exit is attributed, scored and archived
-    /// identically whichever path filled it.
-    ///
-    /// `closed` is the caller's assertion that this exit is complete: the
-    /// cycle passes it for `Action::Close`, which ends the thesis even if the
-    /// venue left dust behind. The guard and the recovery paths leave it
-    /// false and let the book decide.
-    async fn book_applied(
-        &self,
-        fill: &Fill,
-        cash_before: Decimal,
-        origin: &str,
-        closed: bool,
-    ) -> Decimal {
-        let thesis = self.memory.open_thesis_by_coin(&fill.symbol).ok().flatten();
-        let (edge, stated) = thesis_edge(thesis.as_ref());
-        let cash_after = self.ledger.read().await.cash;
-        let pnl = cash_after - cash_before;
-        let flat = closed || !self.ledger.read().await.positions.contains_key(&fill.symbol);
-        tracing::debug!(
-            symbol = %fill.symbol,
-            side = ?fill.side,
-            qty = %fill.qty,
-            price = %fill.price,
-            fee = %fill.fee,
-            pnl = %pnl,
-            flat,
-            origin,
-            "exit fill booked"
-        );
-        if flat {
-            let _ = self.memory.record_trade(&fill.symbol, edge.as_str(), pnl);
-            // A stop exit is a closed trade, so it must be scored like one.
-            // The Queen said how confident she was when she opened the edge,
-            // and that number is the only thing this exit can be measured
-            // against. Without a thesis there is no stated confidence, and a
-            // default would be a calibration fiction.
-            if let Some(confidence) = stated {
-                let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
-                let brier = metrics::brier(confidence, &[realised]);
-                let _ = self
-                    .memory
-                    .append_calibration(confidence, realised, brier);
-                if let Some(archive) = &self.archive {
-                    archive.append_daily(
-                        "calibration",
-                        &serde_json::json!({
-                            "ts": chrono::Utc::now().to_rfc3339(),
-                            "said": confidence,
-                            "realised": realised,
-                            "brier": brier,
-                            "pnl": pnl.to_string(),
-                            "exit": origin,
-                        }),
-                    );
-                }
-            }
-        } else {
-            let _ = self
-                .memory
-                .record_partial_trade(&fill.symbol, edge.as_str(), pnl);
-        }
-        if let Some(archive) = &self.archive {
-            if flat {
-                archive.append_daily(
-                    "theses",
-                    &serde_json::json!({
-                        "event": "close",
-                        "coin": fill.symbol,
-                        "thesis": thesis.as_ref().map(|t| t.thesis.clone()),
-                        "invalidation": thesis.as_ref().map(|t| t.invalidation.clone()),
-                        "edge_class": edge.as_str(),
-                    }),
-                );
-            }
-            archive.append_daily(
-                "fills",
-                &serde_json::json!({
-                    "symbol": fill.symbol,
-                    "side": fill.side,
-                    "qty": fill.qty.to_string(),
-                    "price": fill.price.to_string(),
-                    "leverage": fill.leverage,
-                    "exit": origin,
-                    "ts": chrono::Utc::now().to_rfc3339(),
-                }),
-            );
-        }
-        // The paper book lives in its own snapshot. A close booked through a
-        // recovered or reconciled path would otherwise never be saved.
-        if self.cfg.mode == "paper" {
-            let ledger = self.ledger.read().await.clone();
-            if let Err(err) = self
-                .memory
-                .save_ledger("paper", self.cfg.start_cash, &ledger)
-            {
-                tracing::warn!("paper ledger snapshot not saved: {err}");
-            }
-        }
-        if flat {
-            let _ = self.memory.close_thesis(&fill.symbol);
-        }
-        // The guard is the only origin with a row and an event of its own: a
-        // recovered or reconciled close already journals what it did.
-        if origin == "guard" {
-            let _ = self.memory.append_journal(
-                "guard",
-                Some(&fill.symbol),
-                "protection breached; closed",
-                "",
-                None,
-            );
-            self.bus.publish(
-                "guard_close",
-                serde_json::json!({
-                    "symbol": fill.symbol,
-                    "price": fill.price.to_string(),
-                    "qty": fill.qty.to_string(),
-                }),
-            );
-        }
-        // Flat is cancel-only: `sync_protection` cancels the orphaned legs and
-        // places nothing for a zero quantity. A trim re-sizes them to what is
-        // left, so this runs for both.
-        self.sync_venue_protection(&fill.symbol).await;
-        pnl
-    }
-
     /// A reduce-only order the venue rejected may already have filled.
     ///
     /// `-2022 ReduceOnly Order is rejected` is what a second close for a
@@ -1036,7 +869,7 @@ impl QueenLoop {
     /// Believe the venue's own fill when it is fresh, on the closing side, and
     /// no larger than the position; anything else is left to the rejection
     /// path.
-    async fn recover_close(&self, intent: &QueenIntent, since_ms: i64) -> bool {
+    pub(crate) async fn recover_close(&self, intent: &QueenIntent, since_ms: i64) -> bool {
         // The trade's `time` is the venue's clock, `since_ms` is ours. They
         // are synced but not identical, so a fill a clock skew behind the
         // order start is still this order's fill.
@@ -1505,702 +1338,18 @@ impl QueenLoop {
 
         // The execution phase is a scope of its own: the guard must be free
         // again before the snapshot/news refresh below, which can await.
-        {
-            // Nothing fills while the guard is closing: the guard runs on its
-            // own task, and a fill applied to a book another task is mutating
-            // could double-close or invent a position. The model turn is not
-            // under this lock, which is the point — the guard must work while
-            // the model thinks.
-            let _exec = self.exec_lock.lock().await;
-            // The book and the marks moved while this block waited for the
-            // lock. `margin` is the caller's reading from the start of the
-            // turn, so apply the guard's delta instead of trusting either
-            // number alone: a stale figure that is too high spends money a
-            // drawdown already took (the paper venue does not check funds) and
-            // one that is too low refuses a trade the guard's close just
-            // funded. Reading the ledger here keeps the caller's figure only
-            // as the baseline it is.
-            let marks = self.marks.read().await.clone();
-            let margin_now = self.ledger.read().await.free_margin(&marks);
-            let mut remaining = margin + (margin_now - margin_at_start);
-            tracing::debug!(
-                cycle = round,
-                actions = decision.actions.len(),
-                margin = %margin,
-                margin_now = %margin_now,
-                remaining = %remaining,
-                "execution phase start"
-            );
-            let equity = self.ledger.read().await.equity(&marks);
-            // The record cannot change inside one decision. Read it once so
-            // every action in this cycle is judged against the same cap.
-            let risk_cap = self.effective_risk_cap();
-            for (index, planned) in decision.actions.iter().enumerate() {
-                tracing::debug!(
-                    cycle = round,
-                    index,
-                    action = ?planned.action,
-                    coin = ?planned.coin,
-                    side = ?planned.side,
-                    size_usd = ?planned.size_usd,
-                    leverage = ?planned.leverage,
-                    stop_px = ?planned.stop_px,
-                    take_profit_px = ?planned.take_profit_px,
-                    "executing planned action"
-                );
-                // The book changes as this loop executes. Rebuild the venue view
-                // from the live ledger for every action, or the second close of a
-                // coin validates against the position the first close removed.
-                let (open_count, sizes, sides, qtys, risks) = {
-                    let ledger = self.ledger.read().await;
-                    (
-                        ledger.positions.len(),
-                        ledger
-                            .positions
-                            .iter()
-                            .map(|(symbol, pos)| (symbol.clone(), pos.qty.abs() * pos.entry))
-                            .collect::<HashMap<_, _>>(),
-                        ledger
-                            .positions
-                            .iter()
-                            .map(|(symbol, pos)| (symbol.clone(), pos.side))
-                            .collect::<HashMap<_, _>>(),
-                        ledger
-                            .positions
-                            .iter()
-                            .map(|(symbol, pos)| (symbol.clone(), pos.qty.abs()))
-                            .collect::<HashMap<_, _>>(),
-                        // The loss this coin would take from its mark to its
-                        // resting stop, as a fraction of equity. A held coin
-                        // with no stop is `None`: unknown loss is not zero.
-                        ledger
-                            .positions
-                            .iter()
-                            .map(|(symbol, pos)| {
-                                let mark = marks.get(symbol).copied().unwrap_or(pos.entry);
-                                let risk = if equity > Decimal::ZERO {
-                                    pos.stop_px
-                                        .map(|stop| pos.qty.abs() * (mark - stop).abs() / equity)
-                                } else {
-                                    Some(Decimal::ZERO)
-                                };
-                                (symbol.clone(), risk)
-                            })
-                            .collect::<HashMap<_, _>>(),
-                    )
-                };
-                let venue_view = LedgerVenue {
-                    inner: venue,
-                    positions: sizes,
-                    sides,
-                    qtys,
-                    marks: marks.clone(),
-                };
-
-                let intent = planned.clone();
-                // Quorum sizing: new risk follows channel agreement. Closes and
-                // trims are never clamped.
-                //
-                // The fan-out senses one coin per cycle, so a coin that was not
-                // sensed this cycle has no memos at all. "Uncovered" is not the
-                // same as "neutral": opening new risk on a coin with no evidence
-                // at all would size it at the Queen's full number, while the same
-                // coin on a sensed cycle is sized down. That makes the size of a
-                // trade depend on which coin happened to be rotated this cycle.
-                // New risk therefore requires evidence, and an unsensed coin is
-                // held rather than sized up.
-                //
-                // A coin that WAS sensed but whose every channel failed is also
-                // held: there is no evidence to size it on, and the Queen's full
-                // number is the largest size there is.
-                //
-                // With no worker service at all there is no sensing to speak of,
-                // so the quorum does not apply.
-                if matches!(intent.action, Action::Open | Action::Add) {
-                    if let Some(coin) = intent.coin.clone() {
-                        // A live engine whose book has not been reconciled
-                        // does not know what it holds, so it cannot know what
-                        // new risk it can carry.
-                        if !self.venue_ok.load(Ordering::Relaxed) {
-                            self.record_code_veto(&coin, "venue book not reconciled", decision_id);
-                            continue;
-                        }
-                        // With no worker service at all there is no sensing to
-                        // speak of, so the quorum does not apply and the
-                        // Queen's own number stands.
-                        if self.workers.is_some() {
-                            // The price-structure channel reports two readings:
-                            // the direction and the setup. They are complementary
-                            // per side, not competing readings: a long is
-                            // supported by a rising trend OR by a washed-out
-                            // setup, a short by a falling trend OR by an
-                            // overbought setup. So the channel votes for a side
-                            // when either reading supports it, and the quorum
-                            // counts the channels that agree with the side. No
-                            // judge call is needed here, and none is made: a
-                            // judgement that chose the scoring key was choosing
-                            // the rule, and it was measured unreliable.
-                            let report = sizing::evidence_report(&coin, &memos);
-                            tracing::debug!(
-                                coin = %coin,
-                                sensed = report.sensed,
-                                covered = report.covered,
-                                long_votes = ?report.long_votes,
-                                short_votes = ?report.short_votes,
-                                side = ?intent.side,
-                                "evidence report"
-                            );
-                            if !report.sensed {
-                                // The code refused this trade, so it is a code
-                                // veto: the dashboard's veto card reads this
-                                // kind, and a Queen-level hold is not one.
-                                self.record_code_veto(
-                                    &coin,
-                                    "evidence veto: coin not sensed this cycle",
-                                    decision_id,
-                                );
-                                continue;
-                            }
-                            if !report.covered {
-                                // The coin was sensed and every channel for it
-                                // failed, so there is no evidence to size the
-                                // trade on. New risk requires evidence: without
-                                // this the trade went out at the Queen's FULL
-                                // size, which is more than a coin with one weak
-                                // signal earns.
-                                self.record_code_veto(
-                                    &coin,
-                                    "evidence veto: no channel reported a signal",
-                                    decision_id,
-                                );
-                                continue;
-                            }
-                            match sizing::verdict(&report, intent.side.unwrap_or(Side::Long)) {
-                                sizing::Verdict::Allow => {}
-                                sizing::Verdict::OpposesSide => {
-                                    self.record_code_veto(
-                                        &coin,
-                                        "evidence veto: the channels oppose the side",
-                                        decision_id,
-                                    );
-                                    continue;
-                                }
-                                sizing::Verdict::TooWeak => {
-                                    self.record_code_veto(
-                                        &coin,
-                                        "evidence veto: fewer than two channels agree",
-                                        decision_id,
-                                    );
-                                    continue;
-                                }
-                            }
-                            // The quorum says the evidence agrees on the side;
-                            // it does not say the entry is priced at a sane
-                            // point in the range. A short at the 1h low and a
-                            // long at the 1h high are chases into the extreme,
-                            // which is the losing shape in the live record:
-                            // every 1h downtrend at the range bottom cleared
-                            // the quorum while the market rallied.
-                            let side = intent.side.unwrap_or(Side::Long);
-                            if let Some(pos) = sizing::chase_into_range(
-                                &coin,
-                                &memos,
-                                side,
-                                self.cfg.range_chase_low,
-                                self.cfg.range_chase_high,
-                            ) {
-                                let label = if side == Side::Short { "short" } else { "long" };
-                                self.record_code_veto(
-                                    &coin,
-                                    &format!(
-                                        "evidence veto: {label} at the range extreme ({pos:.2})"
-                                    ),
-                                    decision_id,
-                                );
-                                continue;
-                            }
-                        }
-                    }
-                }
-
-                let view = FixedMargin(remaining);
-                let mark = intent
-                    .coin
-                    .as_ref()
-                    .and_then(|c| marks.get(c))
-                    .copied()
-                    .unwrap_or_default();
-                let risk = RiskContext {
-                    equity,
-                    mark,
-                    max_risk_pct: risk_cap,
-                    position_risk: match intent.coin.as_ref().and_then(|coin| risks.get(coin)) {
-                        Some(risk) => *risk,
-                        None => Some(Decimal::ZERO),
-                    },
-                    cost_ratio_max: self.cfg.cost_ratio_max,
-                    taker_bps: self.cfg.taker_bps,
-                    slip_bps: self.cfg.slip_bps,
-                    funding_bps: self.cfg.funding_bps,
-                };
-                match physical_validate(
-                    intent.clone(),
-                    &venue_view,
-                    open_count,
-                    self.cfg.max_positions,
-                    &view,
-                    &risk,
-                ) {
-                    Ok(mut clamped) => {
-                        tracing::debug!(
-                            cycle = round,
-                            index,
-                            action = ?clamped.action,
-                            coin = ?clamped.coin,
-                            side = ?clamped.side,
-                            size_usd = ?clamped.size_usd,
-                            leverage = ?clamped.leverage,
-                            stop_px = ?clamped.stop_px,
-                            take_profit_px = ?clamped.take_profit_px,
-                            "physical validation passed"
-                        );
-                        // A close is always the full position, sized at the
-                        // current mark. The model may omit size_usd or repeat the
-                        // position side, and entry notional drifts from market
-                        // notional as price moves.
-                        if clamped.action == Action::Close {
-                            let ledger = self.ledger.read().await;
-                            if let Some(coin) = clamped.coin.as_deref() {
-                                if let Some(pos) = ledger.positions.get(coin) {
-                                    let mark = marks.get(coin).copied().unwrap_or(pos.entry);
-                                    clamped.size_usd = Some(pos.qty.abs() * mark);
-                                }
-                            }
-                        }
-                        // A hold never orders. On an open position it updates the
-                        // protective levels the paper guard enforces.
-                        if clamped.action == Action::Hold {
-                            if clamped.stop_px.is_some() || clamped.take_profit_px.is_some() {
-                                let symbol = clamped.coin.clone().unwrap_or_default();
-                                let position =
-                                    self.ledger.read().await.positions.get(&symbol).cloned();
-                                let Some(position) = position else {
-                                    tracing::debug!(
-                                        symbol = %symbol,
-                                        "protection hold skipped: no position"
-                                    );
-                                    continue;
-                                };
-                                let mark = marks.get(&symbol).copied();
-                                let updated_at = self.market_updated_at.load(Ordering::Relaxed);
-                                let age = if updated_at > 0 {
-                                    u64::try_from(
-                                        chrono::Utc::now().timestamp().saturating_sub(updated_at),
-                                    )
-                                    .unwrap_or(u64::MAX)
-                                } else {
-                                    u64::MAX
-                                };
-                                tracing::debug!(
-                                    symbol = %symbol,
-                                    mark = ?mark,
-                                    mark_age_secs = age,
-                                    requested_stop = ?clamped.stop_px,
-                                    requested_take_profit = ?clamped.take_profit_px,
-                                    "checking protection change"
-                                );
-                                match crate::agent::protection::check(
-                                    &position,
-                                    mark,
-                                    age,
-                                    self.cfg.protection_max_mark_age_secs,
-                                    clamped.stop_px,
-                                    clamped.take_profit_px,
-                                    self.cfg.allow_protection_widen,
-                                ) {
-                                    crate::agent::protection::ProtectionDecision::NoChange => {
-                                        continue;
-                                    }
-                                    crate::agent::protection::ProtectionDecision::Reject(
-                                        reject,
-                                    ) => {
-                                        self.record_code_veto(&symbol, reject.code(), decision_id);
-                                        continue;
-                                    }
-                                    crate::agent::protection::ProtectionDecision::Allow => {}
-                                }
-                                let Some(change) = self.ledger.write().await.set_protection(
-                                    &symbol,
-                                    clamped.stop_px,
-                                    clamped.take_profit_px,
-                                ) else {
-                                    continue;
-                                };
-                                if !change.changed {
-                                    tracing::debug!(
-                                        symbol = %symbol,
-                                        "protection unchanged"
-                                    );
-                                    continue;
-                                }
-                                tracing::debug!(
-                                    symbol = %symbol,
-                                    old_stop = ?change.old_stop,
-                                    new_stop = ?clamped.stop_px,
-                                    old_take_profit = ?change.old_take_profit,
-                                    new_take_profit = ?clamped.take_profit_px,
-                                    "protection updated"
-                                );
-                                {
-                                    if self.cfg.mode == "paper" {
-                                        let ledger = self.ledger.read().await.clone();
-                                        if let Err(err) = self.memory.save_ledger(
-                                            "paper",
-                                            self.cfg.start_cash,
-                                            &ledger,
-                                        ) {
-                                            tracing::warn!(
-                                                "paper ledger snapshot not saved: {err}"
-                                            );
-                                        }
-                                    }
-                                    let _ = self.memory.append_journal(
-                                        "protect",
-                                        Some(&symbol),
-                                        &format!(
-                                            "stop={:?}->{:?} take_profit={:?}->{:?}",
-                                            change.old_stop,
-                                            clamped.stop_px,
-                                            change.old_take_profit,
-                                            clamped.take_profit_px
-                                        ),
-                                        "",
-                                        decision_id,
-                                    );
-                                    // The venue's resting orders are the ones
-                                    // that protect the position while this
-                                    // process is down; a stop that only moved
-                                    // in the local ledger is not a stop.
-                                    self.sync_venue_protection(&symbol).await;
-                                }
-                            }
-                            continue;
-                        }
-
-                        let req = {
-                            let ledger = self.ledger.read().await;
-                            to_order(
-                                &clamped,
-                                &ledger,
-                                &marks,
-                                &venue_view,
-                                Some(client_order_id(decision_id, index)),
-                            )
-                        };
-                        let req = match req {
-                            Ok(req) => req,
-                            Err(reason) => {
-                                tracing::debug!(
-                                    cycle = round,
-                                    index,
-                                    coin = ?clamped.coin,
-                                    reason = %reason,
-                                    "order build refused"
-                                );
-                                if let Some(coin) = clamped.coin.as_deref() {
-                                    self.record_code_veto(coin, &reason, decision_id);
-                                }
-                                continue;
-                            }
-                        };
-                        tracing::debug!(
-                            cycle = round,
-                            index,
-                            symbol = %req.symbol,
-                            side = ?req.side,
-                            qty = %req.qty,
-                            notional = %req.notional,
-                            leverage = req.leverage,
-                            reduce_only = req.reduce_only,
-                            client_order_id = ?req.client_order_id,
-                            stop_px = ?req.stop_px,
-                            take_profit_px = ?req.take_profit_px,
-                            "placing order"
-                        );
-                        // The window a `last_fill` read must fall inside to
-                        // belong to this order rather than an older exit.
-                        let order_started_ms = chrono::Utc::now().timestamp_millis();
-                        match self.exec.place(req).await {
-                            Ok(fill) => {
-                                tracing::debug!(
-                                    cycle = round,
-                                    index,
-                                    symbol = %fill.symbol,
-                                    side = ?fill.side,
-                                    qty = %fill.qty,
-                                    price = %fill.price,
-                                    fee = %fill.fee,
-                                    leverage = fill.leverage,
-                                    "order filled"
-                                );
-                                if fill.qty.is_zero() {
-                                    tracing::debug!(
-                                        cycle = round,
-                                        index,
-                                        symbol = %fill.symbol,
-                                        "zero fill; order skipped"
-                                    );
-                                    let _ = self.memory.append_journal(
-                                        "hold",
-                                        clamped.coin.as_deref(),
-                                        "zero fill; order skipped",
-                                        "",
-                                        decision_id,
-                                    );
-                                    continue;
-                                }
-                                if fill.price > Decimal::ZERO {
-                                    self.marks
-                                        .write()
-                                        .await
-                                        .insert(fill.symbol.clone(), fill.price);
-                                }
-                                // A reduction releases the initial margin the
-                                // position tied up. Credit it before the next
-                                // action, or a close-then-open decision at the
-                                // position cap reads as unfunded.
-                                let released =
-                                    if matches!(clamped.action, Action::Close | Action::Trim) {
-                                        let ledger = self.ledger.read().await;
-                                        ledger.positions.get(&fill.symbol).map_or(
-                                            Decimal::ZERO,
-                                            |pos| {
-                                                let lev = Decimal::try_from(pos.leverage)
-                                                    .unwrap_or(Decimal::ONE)
-                                                    .max(Decimal::ONE);
-                                                pos.entry * fill.qty.min(pos.qty.abs()) / lev
-                                            },
-                                        )
-                                    } else {
-                                        Decimal::ZERO
-                                    };
-                                let cash_before = self.ledger.read().await.cash;
-                                {
-                                    let mut ledger = self.ledger.write().await;
-                                    ledger.apply_fill(&fill);
-                                    if matches!(clamped.action, Action::Open | Action::Add) {
-                                        let _ = ledger.set_protection(
-                                            &fill.symbol,
-                                            clamped.stop_px,
-                                            clamped.take_profit_px,
-                                        );
-                                    }
-                                }
-                                let cash_after = self.ledger.read().await.cash;
-                                tracing::debug!(
-                                    cycle = round,
-                                    index,
-                                    symbol = %fill.symbol,
-                                    cash_before = %cash_before,
-                                    cash_after = %cash_after,
-                                    released = %released,
-                                    "fill applied to the ledger"
-                                );
-                                remaining += released;
-                                if self.cfg.mode == "paper" {
-                                    let ledger = self.ledger.read().await.clone();
-                                    if let Err(err) = self.memory.save_ledger(
-                                        "paper",
-                                        self.cfg.start_cash,
-                                        &ledger,
-                                    ) {
-                                        tracing::warn!("paper ledger snapshot not saved: {err}");
-                                    }
-                                }
-                                // Open, add, trim and close all change the
-                                // position the venue should be protecting.
-                                // One call converges the venue's orders on
-                                // the book that now exists.
-                                self.sync_venue_protection(&fill.symbol).await;
-                                if matches!(clamped.action, Action::Close | Action::Trim) {
-                                    self.book_applied(
-                                        &fill,
-                                        cash_before,
-                                        "queen",
-                                        clamped.action == Action::Close,
-                                    )
-                                    .await;
-                                }
-                                if matches!(clamped.action, Action::Open | Action::Add) {
-                                    if let Some(coin) = clamped.coin.as_deref() {
-                                        let side = match clamped.side.unwrap_or(Side::Long) {
-                                            Side::Long => "long",
-                                            Side::Short => "short",
-                                        };
-                                        let _ = self.memory.upsert_thesis(&Thesis {
-                                            id: 0,
-                                            coin: coin.to_string(),
-                                            side: side.to_string(),
-                                            thesis: clamped.thesis.clone(),
-                                            invalidation: clamped.invalidation.clone(),
-                                            edge_class: clamped.edge_class.as_str().to_string(),
-                                            created: 0,
-                                            closed: false,
-                                            // The stated confidence rides with the
-                                            // thesis: a later stop-guard exit has
-                                            // no decision of its own, and this is
-                                            // the only number it can be scored
-                                            // against.
-                                            confidence: clamped.confidence,
-                                        });
-                                    }
-                                }
-                                if let Some(archive) = &self.archive {
-                                    // An exit's fill row is written by
-                                    // `book_applied` with its origin; only an
-                                    // entry is archived here.
-                                    if matches!(clamped.action, Action::Open | Action::Add) {
-                                        archive.append_daily(
-                                            "fills",
-                                            &serde_json::json!({
-                                                "symbol": fill.symbol,
-                                                "side": fill.side,
-                                                "qty": fill.qty.to_string(),
-                                                "price": fill.price.to_string(),
-                                                "leverage": fill.leverage,
-                                                "ts": chrono::Utc::now().to_rfc3339(),
-                                            }),
-                                        );
-                                    }
-                                    archive.append_daily(
-                                        "theses",
-                                        &serde_json::json!({
-                                            "event": format!("{:?}", clamped.action).to_lowercase(),
-                                            "coin": clamped.coin,
-                                            "thesis": clamped.thesis,
-                                            "invalidation": clamped.invalidation,
-                                            "edge_class": clamped.edge_class,
-                                            "confidence": clamped.confidence,
-                                        }),
-                                    );
-                                }
-                                if matches!(clamped.action, Action::Open | Action::Add) {
-                                    let lev = Decimal::try_from(clamped.leverage.unwrap_or(1.0))
-                                        .unwrap_or(Decimal::ONE)
-                                        .max(Decimal::ONE);
-                                    remaining -= clamped.size_usd.unwrap_or(Decimal::ZERO) / lev;
-                                }
-                                let _ = self.memory.append_journal(
-                                    "thesis",
-                                    clamped.coin.as_deref(),
-                                    &clamped.thesis,
-                                    "",
-                                    decision_id,
-                                );
-                                self.bus.publish(
-                                    "thesis",
-                                    serde_json::json!({
-                                        "coin": clamped.coin,
-                                        "thesis": clamped.thesis,
-                                        "edge_class": clamped.edge_class,
-                                    }),
-                                );
-                            }
-                            Err(err) => {
-                                tracing::debug!(
-                                    cycle = round,
-                                    index,
-                                    coin = ?clamped.coin,
-                                    symbol = ?clamped.coin,
-                                    error = %err,
-                                    "order placement failed"
-                                );
-                                // A reduce-only close the venue rejected may
-                                // already have filled: the common shape is a
-                                // retried close that finds nothing left. The
-                                // venue's fill is the truth, not the error.
-                                //
-                                // Only that refusal is evidence of a filled
-                                // close. A timeout or a 5xx says the order may
-                                // have failed for its own reasons, and booking
-                                // an older fill on it would double-count an exit
-                                // the book already has.
-                                if matches!(clamped.action, Action::Close | Action::Trim)
-                                    && err.to_string().contains("-2022")
-                                    && self.recover_close(&clamped, order_started_ms).await
-                                {
-                                    continue;
-                                }
-                                // The venue may have moved without the engine
-                                // (a rejected order is not a no-op). Ask it
-                                // what is true before the next decision.
-                                self.reconcile_due.store(true, Ordering::Relaxed);
-                                if let Some(coin) = clamped.coin.as_deref() {
-                                    self.record_code_veto(
-                                        coin,
-                                        &format!("exec_error: {err}"),
-                                        decision_id,
-                                    );
-                                }
-                                if let Some(archive) = &self.archive {
-                                    archive.append_daily(
-                                        "rejections",
-                                        &serde_json::json!({
-                                            "kind": "exec",
-                                            "coin": clamped.coin,
-                                            "reason": err.to_string(),
-                                        }),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    Err(reason) => {
-                        tracing::debug!(
-                            cycle = round,
-                            index,
-                            coin = ?intent.coin,
-                            action = ?intent.action,
-                            reason = reason.code(),
-                            "physical validation refused"
-                        );
-                        if let Some(coin) = intent.coin.as_deref() {
-                            if reason == RejectReason::NoPosition {
-                                // The guard may have closed the coin while the
-                                // model was thinking. An exit with nothing left
-                                // to exit never became an order, so it is not a
-                                // code refusal: the veto card would blame the
-                                // code for a race the guard legitimately won.
-                                //
-                                // It is also what a venue-side stop looks like
-                                // from here, so the next tick re-reads the
-                                // account instead of trusting the local book.
-                                self.reconcile_due.store(true, Ordering::Relaxed);
-                                let _ = self.memory.append_journal(
-                                    "hold",
-                                    Some(coin),
-                                    "exit skipped: position already closed",
-                                    "",
-                                    decision_id,
-                                );
-                            } else {
-                                self.record_code_veto(coin, reason.code(), decision_id);
-                            }
-                        }
-                        if let Some(archive) = &self.archive {
-                            archive.append_daily(
-                                "rejections",
-                                &serde_json::json!({
-                                    "kind": "physical",
-                                    "coin": intent.coin,
-                                    "reason": reason.code(),
-                                }),
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        self.execute_actions(
+            &decision,
+            ExecEnv {
+                venue,
+                margin,
+                margin_at_start,
+                memos: &memos,
+                round,
+                decision_id,
+            },
+        )
+        .await;
 
         {
             let (closed, samples, brier) = self.evolution_inputs();
@@ -3239,63 +2388,6 @@ impl LoopClock {
     }
 }
 
-struct FixedMargin(Decimal);
-impl MarginView for FixedMargin {
-    fn remaining(&self) -> Decimal {
-        self.0
-    }
-}
-
-/// The static venue view plus the live position sizes for reduce-only checks.
-struct LedgerVenue<'a> {
-    inner: &'a dyn VenueView,
-    positions: HashMap<String, Decimal>,
-    sides: HashMap<String, Side>,
-    qtys: HashMap<String, Decimal>,
-    marks: HashMap<String, Decimal>,
-}
-
-impl VenueView for LedgerVenue<'_> {
-    fn symbol_exists(&self, symbol: &str) -> bool {
-        self.inner.symbol_exists(symbol)
-    }
-    fn min_notional(&self, symbol: &str) -> Decimal {
-        self.inner.min_notional(symbol)
-    }
-    fn bracket_max_leverage(&self, symbol: &str, notional: Decimal) -> f64 {
-        self.inner.bracket_max_leverage(symbol, notional)
-    }
-    fn lot_size(&self, symbol: &str) -> Decimal {
-        self.inner.lot_size(symbol)
-    }
-    fn tick_size(&self, symbol: &str) -> Decimal {
-        self.inner.tick_size(symbol)
-    }
-    fn position_qty(&self, symbol: &str) -> Decimal {
-        self.qtys.get(symbol).copied().unwrap_or(Decimal::ZERO)
-    }
-    fn position_mark(&self, symbol: &str) -> Decimal {
-        // A missing mark falls back to the position's entry price. Refusing a
-        // close because the price feed is behind would leave the Queen
-        // unable to exit, and an exit that cannot happen is the worst failure
-        // this system has. The order carries the exact quantity, so the fill
-        // price does not change how much leaves the book.
-        self.marks.get(symbol).copied().unwrap_or_else(|| {
-            self.positions.get(symbol).map_or(Decimal::ZERO, |size| {
-                let qty = self.qtys.get(symbol).copied().unwrap_or(Decimal::ZERO);
-                if qty.is_zero() {
-                    Decimal::ZERO
-                } else {
-                    *size / qty
-                }
-            })
-        })
-    }
-    fn position_side(&self, symbol: &str) -> Option<Side> {
-        self.sides.get(symbol).copied()
-    }
-}
-
 /// The coins to sense this cycle.
 ///
 /// The rotating coin keeps the Queen looking across its watchlist even when
@@ -3348,20 +2440,6 @@ fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<Work
 /// closed. The thesis recorded at entry is the only honest label: the exit
 /// action's `edge_class` is a re-declaration by the same model, and the entry
 /// confidence is the number the open actually claimed.
-fn thesis_edge(thesis: Option<&Thesis>) -> (EdgeClass, Option<f64>) {
-    match thesis {
-        Some(thesis) => {
-            let edge = EdgeClass::parse(&thesis.edge_class).unwrap_or(EdgeClass::Other);
-            let stated = (thesis.confidence > 0.0).then_some(thesis.confidence);
-            (edge, stated)
-        }
-        // Attribution follows the entry thesis. A close with no thesis is
-        // `other`: the exit intent's declared class describes the exit, not
-        // the edge that was scored.
-        None => (EdgeClass::Other, None),
-    }
-}
-
 /// A hold the engine produced, not the model. It is journaled and published,
 /// but `decisions` holds model turns only.
 fn engine_hold(decision: &QueenDecision) -> Option<&'static str> {
@@ -3480,11 +2558,11 @@ fn materially_different(a: Decimal, b: Decimal) -> bool {
 /// names exactly one intended order. If the response is lost and the engine
 /// retries, the venue rejects the duplicate instead of filling it twice, and
 /// the engine can look the order up by this id instead of guessing.
-fn client_order_id(decision_id: Option<i64>, index: usize) -> String {
+pub(crate) fn client_order_id(decision_id: Option<i64>, index: usize) -> String {
     format!("ab{}-{index}", decision_id.unwrap_or(0))
 }
 
-fn floor_to(value: Decimal, step: Decimal) -> Decimal {
+pub(crate) fn floor_to(value: Decimal, step: Decimal) -> Decimal {
     if step <= Decimal::ZERO {
         value
     } else {
@@ -3492,7 +2570,7 @@ fn floor_to(value: Decimal, step: Decimal) -> Decimal {
     }
 }
 
-fn to_order(
+pub(crate) fn to_order(
     intent: &QueenIntent,
     ledger: &Ledger,
     marks: &HashMap<String, Decimal>,
@@ -3552,6 +2630,8 @@ fn to_order(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::booking::thesis_edge;
+    use crate::agent::memory::Thesis;
     use crate::agent::types::EdgeClass;
 
     fn thesis_with(edge: &str, confidence: f64) -> Thesis {

@@ -2,10 +2,12 @@
 //! path initialises none of it.
 
 pub mod attribution;
+pub mod booking;
 pub mod brain;
 pub mod channels;
 pub mod diagnose;
 pub mod evolution;
+pub mod execute;
 pub mod guard;
 pub mod r#loop;
 pub mod memory;
