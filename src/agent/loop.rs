@@ -29,7 +29,7 @@ use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use crate::alerts;
 use crate::archive::Archive;
 use crate::events::EventBus;
-use crate::exchange::types::{Executor, MarketApi, OrderReq, Side};
+use crate::exchange::types::{Executor, Fill, MarketApi, OrderReq, Side};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
 use crate::market::trend_cal::TrendCalCache;
@@ -767,93 +767,133 @@ impl QueenLoop {
             if fill.qty > pos.qty.abs() {
                 continue;
             }
-            let thesis = self.memory.open_thesis_by_coin(&fill.symbol).ok().flatten();
-            let edge = thesis
-                .as_ref()
-                .map_or_else(|| "other".to_string(), |thesis| thesis.edge_class.clone());
-            let cash_before = self.ledger.read().await.cash;
-            // A fill price of zero is not a collapsed market, it is a
-            // malformed response; it must never become a mark.
-            if fill.price > Decimal::ZERO {
-                self.marks
-                    .write()
-                    .await
-                    .insert(fill.symbol.clone(), fill.price);
-            }
-            let applied = self.ledger.write().await.apply_fill(&fill);
-            let cash_after = self.ledger.read().await.cash;
-            if applied.is_ok() {
-                let pnl = cash_after - cash_before;
-                tracing::debug!(
-                    symbol = %fill.symbol,
-                    side = ?fill.side,
-                    qty = %fill.qty,
-                    price = %fill.price,
-                    fee = %fill.fee,
-                    pnl = %pnl,
-                    "guard close applied"
-                );
-                let _ = self.memory.record_trade(&fill.symbol, &edge, pnl);
-                // A stop exit is a closed trade, so it must be scored like
-                // one. The Queen said how confident she was when she opened
-                // the edge, and that number is the only thing this exit can
-                // be measured against. Without a thesis there is no stated
-                // confidence, and a default would be a calibration fiction.
-                if let Some(thesis) = &thesis {
-                    if thesis.confidence > 0.0 {
-                        let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
-                        let brier = metrics::brier(thesis.confidence, &[realised]);
-                        let _ = self
-                            .memory
-                            .append_calibration(thesis.confidence, realised, brier);
-                        if let Some(archive) = &self.archive {
-                            archive.append_daily(
-                                "calibration",
-                                &serde_json::json!({
-                                    "ts": chrono::Utc::now().to_rfc3339(),
-                                    "said": thesis.confidence,
-                                    "realised": realised,
-                                    "brier": brier,
-                                    "pnl": pnl.to_string(),
-                                    "exit": "guard",
-                                }),
-                            );
-                        }
+            let pnl = self.book_exit(&fill, "guard").await;
+            tracing::debug!(symbol = %fill.symbol, pnl = %pnl, "guard close booked");
+            closed += 1;
+        }
+        closed
+    }
+
+    /// Book one exit fill: mark, ledger, trade row, calibration, archive,
+    /// thesis close, protection sync. Returns the realized cash delta.
+    ///
+    /// A fill that leaves a position is a trim: it is attributed but does not
+    /// advance the evolution cadence or score the entry. `origin` names the
+    /// path that filled the order — `guard`, `recover`, `reconcile`, or a
+    /// test — so the journal, the archive and the dashboard event stay
+    /// distinguishable.
+    pub async fn book_exit(&self, fill: &Fill, origin: &str) -> Decimal {
+        // A fill price of zero is not a collapsed market, it is a malformed
+        // response; it must never become a mark.
+        if fill.price > Decimal::ZERO {
+            self.marks
+                .write()
+                .await
+                .insert(fill.symbol.clone(), fill.price);
+        }
+        let thesis = self.memory.open_thesis_by_coin(&fill.symbol).ok().flatten();
+        let edge = thesis
+            .as_ref()
+            .map_or_else(|| "other".to_string(), |thesis| thesis.edge_class.clone());
+        let cash_before = self.ledger.read().await.cash;
+        if let Err(err) = self.ledger.write().await.apply_fill(fill) {
+            // The caller checked the book, so this is a race with another
+            // exit, not a caller bug. Nothing was applied, so nothing is
+            // booked.
+            tracing::warn!(symbol = %fill.symbol, error = %err, "exit fill not applied");
+            return Decimal::ZERO;
+        }
+        let cash_after = self.ledger.read().await.cash;
+        let pnl = cash_after - cash_before;
+        let flat = !self.ledger.read().await.positions.contains_key(&fill.symbol);
+        tracing::debug!(
+            symbol = %fill.symbol,
+            side = ?fill.side,
+            qty = %fill.qty,
+            price = %fill.price,
+            fee = %fill.fee,
+            pnl = %pnl,
+            flat,
+            origin,
+            "exit fill booked"
+        );
+        if flat {
+            let _ = self.memory.record_trade(&fill.symbol, &edge, pnl);
+            // A stop exit is a closed trade, so it must be scored like one.
+            // The Queen said how confident she was when she opened the edge,
+            // and that number is the only thing this exit can be measured
+            // against. Without a thesis there is no stated confidence, and a
+            // default would be a calibration fiction.
+            if let Some(thesis) = &thesis {
+                if thesis.confidence > 0.0 {
+                    let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
+                    let brier = metrics::brier(thesis.confidence, &[realised]);
+                    let _ = self
+                        .memory
+                        .append_calibration(thesis.confidence, realised, brier);
+                    if let Some(archive) = &self.archive {
+                        archive.append_daily(
+                            "calibration",
+                            &serde_json::json!({
+                                "ts": chrono::Utc::now().to_rfc3339(),
+                                "said": thesis.confidence,
+                                "realised": realised,
+                                "brier": brier,
+                                "pnl": pnl.to_string(),
+                                "exit": origin,
+                            }),
+                        );
                     }
                 }
-                let _ = self.memory.close_thesis(&fill.symbol);
             }
-            if applied.is_ok() && self.cfg.mode == "paper" {
-                let ledger = self.ledger.read().await.clone();
-                if let Err(err) = self
-                    .memory
-                    .save_ledger("paper", self.cfg.start_cash, &ledger)
-                {
-                    tracing::warn!("paper ledger snapshot not saved: {err}");
-                }
+        } else {
+            let _ = self
+                .memory
+                .record_partial_trade(&fill.symbol, &edge, pnl);
+        }
+        if let Some(archive) = &self.archive {
+            if flat {
+                archive.append_daily(
+                    "theses",
+                    &serde_json::json!({
+                        "event": "close",
+                        "coin": fill.symbol,
+                        "thesis": thesis.as_ref().map(|t| t.thesis.clone()),
+                        "invalidation": thesis.as_ref().map(|t| t.invalidation.clone()),
+                        "edge_class": edge.as_str(),
+                    }),
+                );
             }
-            if applied.is_ok() {
-                // The position is flat in the book, so the venue's resting
-                // stop and take-profit are now orphans: cancel them before
-                // they close the next position opened on this coin.
-                self.sync_venue_protection(&fill.symbol).await;
+            archive.append_daily(
+                "fills",
+                &serde_json::json!({
+                    "symbol": fill.symbol,
+                    "side": fill.side,
+                    "qty": fill.qty.to_string(),
+                    "price": fill.price.to_string(),
+                    "leverage": fill.leverage,
+                    "exit": origin,
+                    "ts": chrono::Utc::now().to_rfc3339(),
+                }),
+            );
+        }
+        // The paper book lives in its own snapshot. A close booked through a
+        // recovered or reconciled path would otherwise never be saved.
+        if self.cfg.mode == "paper" {
+            let ledger = self.ledger.read().await.clone();
+            if let Err(err) = self
+                .memory
+                .save_ledger("paper", self.cfg.start_cash, &ledger)
+            {
+                tracing::warn!("paper ledger snapshot not saved: {err}");
             }
-            if applied.is_ok() {
-                if let Some(archive) = &self.archive {
-                    archive.append_daily(
-                        "fills",
-                        &serde_json::json!({
-                            "symbol": fill.symbol,
-                            "side": fill.side,
-                            "qty": fill.qty.to_string(),
-                            "price": fill.price.to_string(),
-                            "leverage": fill.leverage,
-                            "exit": "guard",
-                            "ts": chrono::Utc::now().to_rfc3339(),
-                        }),
-                    );
-                }
-            }
+        }
+        if flat {
+            let _ = self.memory.close_thesis(&fill.symbol);
+        }
+        // The guard is the only origin with a row and an event of its own: a
+        // recovered or reconciled close already journals what it did.
+        if origin == "guard" {
             let _ = self.memory.append_journal(
                 "guard",
                 Some(&fill.symbol),
@@ -869,9 +909,12 @@ impl QueenLoop {
                     "qty": fill.qty.to_string(),
                 }),
             );
-            closed += 1;
         }
-        closed
+        // Flat is cancel-only: `sync_protection` cancels the orphaned legs and
+        // places nothing for a zero quantity. A trim re-sizes them to what is
+        // left, so this runs for both.
+        self.sync_venue_protection(&fill.symbol).await;
+        pnl
     }
 
     /// One think cycle: decide → validate → persist → execute.

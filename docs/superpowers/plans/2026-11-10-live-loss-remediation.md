@@ -327,8 +327,9 @@ pub async fn book_exit(&self, fill: &Fill, origin: &str) -> Decimal {
     // 12. publish "guard_close" only when origin == "guard"
     // 13. archive the fill row with "exit": origin
     // 14. close_thesis when flat
-    // 15. sync_venue_protection(symbol) — unless flat, where the book already
-    //     says qty 0 and the call is cancel-only (see Task 4's invariant)
+    // 15. sync_venue_protection(symbol) — always, with the post-fill book: a
+    //     flat position passes qty 0, which `sync_protection` answers by
+    //     cancelling the orphaned legs and placing nothing (see Task 4)
     // 16. pnl
 }
 ```
@@ -611,9 +612,11 @@ protection call, so `book_exit`'s `sync_venue_protection` sees `qty == 0` and
 is cancel-only. That is what keeps the global constraint "a reconcile never
 places a market order" true even though `BinanceExecutor::sync_protection`'s
 stop-leg fallback is a reduce-only market order. To make the invariant
-structural rather than incidental, `book_exit` skips `sync_venue_protection`
-entirely when the position is flat; a flat coin's resting legs are cancelled
-by the reconcile's own orphan-order pass. Add the test named in Step 1 for it.
+structural rather than incidental, the sync always runs with the post-fill
+book: a flat position passes `qty == 0`, and `BinanceExecutor::sync_protection`
+cancels the resting legs and returns before any placement (`executor.rs:779`).
+The guard depends on that same call to clear the stop it just orphaned. Add
+the test named in Step 1 for it.
 
 - [ ] **Step 4: Call it inside the lock, before adoption**
 

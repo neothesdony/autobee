@@ -75,9 +75,11 @@ book, every local position the venue no longer holds is booked from
 `last_fill`. When no fill is readable, the cash delta is journalled as
 `unbooked_pnl` and alerted instead of disappearing. The invariant is: a
 difference between local cash and venue cash is either a booked trade or an
-alert, never a silent write. `book_exit` skips the protection sync when the
-book is flat, so a reconcile can never reach the reduce-only market-order
-fallback: a reconcile places no market order.
+alert, never a silent write. `book_exit` syncs protection with the post-fill
+book, so a flat position passes quantity zero: `sync_protection` cancels the
+orphaned legs and places nothing (`executor.rs:779`), which is also what the
+guard needs to clear the stop it just orphaned. A reconcile therefore places
+no market order.
 
 **D3 — One booking path.** `QueenLoop::book_exit(&Fill, origin)` owns: mark
 update, `apply_fill`, the trade row (a full close advances the cadence, a trim
