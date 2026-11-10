@@ -1101,10 +1101,27 @@ impl Memory {
             out.push('\n');
         }
 
-        let (count, brier) = self.calibration_summary()?;
-        out.push_str(&format!(
-            "CALIBRATION: {count} samples, mean brier {brier:.3}\n\n"
-        ));
+        let pool = self.pooled_calibration()?;
+        if pool.paper_samples > 0 {
+            // The Queen is told both numbers: the pooled record she is judged
+            // on, and the live record it came from. A prompt that showed only
+            // the blend would hide how little of it is her own.
+            out.push_str(&format!(
+                "CALIBRATION: {:.1} effective samples (live {} + paper {} at weight {:.2}), \
+                 mean brier {:.3} | live-only {:.3}\n\n",
+                pool.effective_samples,
+                pool.live_samples,
+                pool.paper_samples,
+                self.paper_weight,
+                pool.effective_brier,
+                pool.live_brier
+            ));
+        } else {
+            out.push_str(&format!(
+                "CALIBRATION: {} samples, mean brier {:.3}\n\n",
+                pool.live_samples, pool.live_brier
+            ));
+        }
 
         let memos = self.recent_memos(4 + skip_recent_memos)?;
         let memos: Vec<_> = memos.into_iter().skip(skip_recent_memos).collect();
@@ -1211,16 +1228,6 @@ impl Memory {
             params![self.mode, now(), coin, edge_class, pnl.to_string()],
         )?;
         Ok(())
-    }
-
-    /// Calibration samples that resolved in the Queen's favour.
-    pub fn calibration_hits(&self) -> rusqlite::Result<i64> {
-        let conn = self.guard();
-        conn.query_row(
-            "SELECT COUNT(*) FROM queen_calibration WHERE mode = ?1 AND realised > 0",
-            params![self.mode],
-            |row| row.get(0),
-        )
     }
 
     pub fn closed_count(&self) -> rusqlite::Result<i64> {
@@ -1346,6 +1353,46 @@ mod tests {
                 .with_paper_weight(0.3),
             Memory::open_with_mode(&path, "paper").unwrap(),
         )
+    }
+
+    #[test]
+    fn the_pack_shows_the_paper_prior_beside_the_live_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let (live, paper) = paper_and_live(dir.path());
+        for _ in 0..3 {
+            live.append_calibration(0.6, 0.0, 0.36).unwrap();
+        }
+        for _ in 0..27 {
+            paper.append_calibration(0.5, 1.0, 0.25).unwrap();
+        }
+        let pack = live.context_pack(None, 4_000, 0).unwrap();
+        assert!(pack.contains("paper"), "{pack}");
+        assert!(
+            pack.contains("11.1"),
+            "the effective sample count must be shown: {pack}"
+        );
+        assert!(
+            pack.contains("0.280"),
+            "the pooled brier must be shown: {pack}"
+        );
+    }
+
+    #[test]
+    fn a_paper_handle_prints_the_old_calibration_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (live, paper) = paper_and_live(dir.path());
+        for _ in 0..3 {
+            live.append_calibration(0.6, 0.0, 0.36).unwrap();
+        }
+        for _ in 0..27 {
+            paper.append_calibration(0.5, 1.0, 0.25).unwrap();
+        }
+        let pack = paper.context_pack(None, 4_000, 0).unwrap();
+        assert!(
+            pack.contains("CALIBRATION: 27 samples, mean brier 0.250"),
+            "{pack}"
+        );
+        assert!(!pack.contains("paper"), "no blend on a paper handle: {pack}");
     }
 
     #[test]

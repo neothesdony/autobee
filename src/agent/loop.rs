@@ -831,16 +831,19 @@ impl QueenLoop {
     /// A record of 0 for 3 or more, or a Brier above the supersede threshold
     /// on enough samples, means the Queen has not earned the full cap. She may
     /// still choose less than the cap; she may not choose above it.
+    /// The calibration record the Queen is judged on: live, with paper's
+    /// contribution weighted in permanently. With `AGENT_PAPER_WEIGHT=0` this
+    /// is exactly the live-only record it replaces.
     fn effective_risk_cap(&self) -> Decimal {
-        let (samples, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
+        let pool = self.memory.pooled_calibration().unwrap_or_default();
         let closed = self.memory.closed_count().unwrap_or(0);
-        let hits = self.memory.calibration_hits().unwrap_or(0);
+        let samples = pool.effective_samples.round() as i64;
         let degraded = evolution::supersede_due(
-            brier,
+            pool.effective_brier,
             self.cfg.supersede_brier,
             samples,
             self.cfg.supersede_min_samples,
-        ) || (closed >= 3 && hits == 0);
+        ) || (closed >= 3 && pool.effective_hits < 0.5);
         if degraded {
             self.cfg.max_risk_pct / Decimal::TWO
         } else {
@@ -2205,8 +2208,7 @@ impl QueenLoop {
         }
 
         {
-            let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
-            let (samples, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
+            let (closed, samples, brier) = self.evolution_inputs();
             if evolution::evolution_due(
                 closed,
                 brier,
@@ -2373,10 +2375,22 @@ impl QueenLoop {
     /// Propose → forward A/B shadow → promote → activate. Inline execution is
     /// deliberate: a restart abandons the window, which is safer than promoting
     /// on half a sample.
-    async fn maybe_evolve(&self, marks: &HashMap<String, Decimal>, live: &QueenDecision) {
+    /// The inputs `evolution_due` is judged on: live closed trades for the
+    /// cadence, the pooled record for degradation. One helper so the proposal
+    /// and the `status: "due"` announcement cannot disagree.
+    fn evolution_inputs(&self) -> (u64, i64, f64) {
+        let pool = self.memory.pooled_calibration().unwrap_or_default();
         let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
+        (
+            closed,
+            pool.effective_samples.round() as i64,
+            pool.effective_brier,
+        )
+    }
+
+    async fn maybe_evolve(&self, marks: &HashMap<String, Decimal>, live: &QueenDecision) {
+        let (closed, samples, brier) = self.evolution_inputs();
         let idle = self.shadow.lock().await.is_none();
-        let (samples, brier) = self.memory.calibration_summary().unwrap_or((0, 0.0));
 
         if idle
             && evolution::evolution_due(
