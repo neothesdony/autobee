@@ -1,0 +1,3855 @@
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use autobees::agent::guard::Guard;
+use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
+use autobees::agent::memory::{Memory, Thesis};
+use autobees::agent::perception::{ChoiceOutcome, FakeJudge};
+use autobees::agent::tools::ToolCtx;
+use autobees::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
+use autobees::agent::validate::VenueView;
+use autobees::archive::{Archive, utc_day};
+use autobees::exchange::types::{
+    Candle, ExchangeError, Executor, Fill, Funding, Instrument, MarketApi, OrderReq, Ticker,
+    VenueAccount, VenueFill, VenuePosition,
+};
+use autobees::ledger::{Ledger, Position};
+use rust_decimal::Decimal;
+use tokio::sync::{Notify, RwLock};
+use tokio_util::sync::CancellationToken;
+
+struct FakeMaker(QueenDecision);
+
+#[async_trait]
+impl DecisionMaker for FakeMaker {
+    async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+        self.0.clone()
+    }
+}
+
+struct QueueMaker(Mutex<VecDeque<QueenDecision>>);
+
+#[async_trait]
+impl DecisionMaker for QueueMaker {
+    async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+        self.0.lock().unwrap().pop_front().expect("queued decision")
+    }
+}
+
+struct EvolvingMaker {
+    cand: Mutex<VecDeque<QueenDecision>>,
+    proposals: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl DecisionMaker for EvolvingMaker {
+    async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+        QueenDecision::hold("live")
+    }
+
+    async fn decide_under(&self, _ctx: &ToolCtx<'_>, _playbook: &str) -> QueenDecision {
+        self.cand
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("candidate decision")
+    }
+
+    async fn propose_playbook(&self, _ctx: &ToolCtx<'_>) -> Option<String> {
+        self.proposals
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(
+            "## edge_thesis\nCANDIDATE\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n"
+                .into(),
+        )
+    }
+}
+
+struct StubVenue;
+
+impl VenueView for StubVenue {
+    fn symbol_exists(&self, _symbol: &str) -> bool {
+        true
+    }
+    fn min_notional(&self, _symbol: &str) -> Decimal {
+        Decimal::from(5)
+    }
+    fn bracket_max_leverage(&self, _symbol: &str, _notional: Decimal) -> f64 {
+        20.0
+    }
+    fn lot_size(&self, _symbol: &str) -> Decimal {
+        Decimal::new(1, 3)
+    }
+    fn tick_size(&self, _symbol: &str) -> Decimal {
+        Decimal::new(1, 1)
+    }
+    fn position_qty(&self, _symbol: &str) -> Decimal {
+        Decimal::from(10)
+    }
+    fn position_mark(&self, _symbol: &str) -> Decimal {
+        Decimal::from(100)
+    }
+    fn position_side(&self, _symbol: &str) -> Option<Side> {
+        Some(Side::Long)
+    }
+}
+
+/// A venue whose minimum notional equals the size the Queen proposed, so a
+/// quorum clamp that halves the order would fall below the venue floor.
+struct MinNotionalVenue(Decimal);
+
+impl VenueView for MinNotionalVenue {
+    fn symbol_exists(&self, _symbol: &str) -> bool {
+        true
+    }
+    fn min_notional(&self, _symbol: &str) -> Decimal {
+        self.0
+    }
+    fn bracket_max_leverage(&self, _symbol: &str, _notional: Decimal) -> f64 {
+        20.0
+    }
+    fn lot_size(&self, _symbol: &str) -> Decimal {
+        Decimal::new(1, 3)
+    }
+    fn tick_size(&self, _symbol: &str) -> Decimal {
+        Decimal::new(1, 1)
+    }
+    fn position_qty(&self, _symbol: &str) -> Decimal {
+        Decimal::ZERO
+    }
+    fn position_mark(&self, _symbol: &str) -> Decimal {
+        Decimal::from(100)
+    }
+    fn position_side(&self, _symbol: &str) -> Option<Side> {
+        None
+    }
+}
+
+struct NoMacroVenue(StubVenue);
+
+impl VenueView for NoMacroVenue {
+    fn symbol_exists(&self, symbol: &str) -> bool {
+        symbol != "macro"
+    }
+    fn min_notional(&self, symbol: &str) -> Decimal {
+        self.0.min_notional(symbol)
+    }
+    fn bracket_max_leverage(&self, symbol: &str, notional: Decimal) -> f64 {
+        self.0.bracket_max_leverage(symbol, notional)
+    }
+    fn lot_size(&self, symbol: &str) -> Decimal {
+        self.0.lot_size(symbol)
+    }
+    fn tick_size(&self, symbol: &str) -> Decimal {
+        self.0.tick_size(symbol)
+    }
+    fn position_qty(&self, symbol: &str) -> Decimal {
+        self.0.position_qty(symbol)
+    }
+    fn position_mark(&self, symbol: &str) -> Decimal {
+        self.0.position_mark(symbol)
+    }
+    fn position_side(&self, symbol: &str) -> Option<Side> {
+        self.0.position_side(symbol)
+    }
+}
+
+struct NoopExec;
+
+#[async_trait]
+impl Executor for NoopExec {
+    async fn place(&self, _req: OrderReq) -> Result<Fill, ExchangeError> {
+        Ok(Fill {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::ONE,
+            price: Decimal::from(100),
+            fee: Decimal::ZERO,
+            leverage: 1.0,
+        })
+    }
+}
+
+struct RecordingExec {
+    orders: Mutex<Vec<OrderReq>>,
+    decisions_at_call: Mutex<Vec<i64>>,
+    memory: Arc<Memory>,
+    price: Decimal,
+}
+
+#[async_trait]
+impl Executor for RecordingExec {
+    async fn place(&self, req: OrderReq) -> Result<Fill, ExchangeError> {
+        self.decisions_at_call
+            .lock()
+            .unwrap()
+            .push(self.memory.decision_count().unwrap());
+        self.orders.lock().unwrap().push(req.clone());
+        Ok(Fill {
+            symbol: req.symbol,
+            // Mirror the venue: the caller names the exact base quantity, so
+            // the fill cannot drift from the decision's size.
+            qty: req.qty,
+            side: req.side,
+            price: self.price,
+            fee: Decimal::ZERO,
+            leverage: req.leverage,
+        })
+    }
+}
+
+/// A market that keeps the mark safe until the maker flips `breached`, then
+/// reports a stop-breaching price. Candles advance their open time on every
+/// call so the second tick is a candle-close trigger.
+struct CycleMarket {
+    breached: Arc<AtomicBool>,
+    bar: AtomicI64,
+}
+
+#[async_trait]
+impl MarketApi for CycleMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        _interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        let open_time = self.bar.fetch_add(1, Ordering::Relaxed) + 1;
+        Ok(vec![Candle {
+            open_time,
+            open: Decimal::from(101),
+            high: Decimal::from(101),
+            low: Decimal::from(101),
+            close: Decimal::from(101),
+            volume: Decimal::ONE,
+        }])
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        let price = if self.breached.load(Ordering::Relaxed) {
+            Decimal::from(90)
+        } else {
+            Decimal::from(101)
+        };
+        Ok(Ticker {
+            last: price,
+            mark: Some(price),
+        })
+    }
+}
+
+/// A maker that blocks inside the cycle, standing in for a long model turn,
+/// and flips the market to a breached stop the moment it starts thinking.
+struct BlockingMaker {
+    breached: Arc<AtomicBool>,
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+#[async_trait]
+impl DecisionMaker for BlockingMaker {
+    async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+        self.breached.store(true, Ordering::Relaxed);
+        self.started.notify_one();
+        self.release.notified().await;
+        QueenDecision::hold("released")
+    }
+}
+
+fn open(size: i64) -> QueenIntent {
+    QueenIntent {
+        action: Action::Open,
+        coin: Some("BTCUSDT".into()),
+        side: Some(Side::Long),
+        size_usd: Some(Decimal::from(size)),
+        leverage: Some(1.0),
+        stop_px: Some(Decimal::from(90)),
+        take_profit_px: None,
+        edge_class: EdgeClass::Funding,
+        thesis: "funding flip".into(),
+        invalidation: "funding normalises".into(),
+        confidence: 0.6,
+        evidence: Vec::new(),
+    }
+}
+
+fn open_short(size: i64) -> QueenIntent {
+    QueenIntent {
+        action: Action::Open,
+        coin: Some("BTCUSDT".into()),
+        side: Some(Side::Short),
+        size_usd: Some(Decimal::from(size)),
+        leverage: Some(1.0),
+        stop_px: Some(Decimal::from(110)),
+        take_profit_px: None,
+        edge_class: EdgeClass::Funding,
+        thesis: "funding flip".into(),
+        invalidation: "funding normalises".into(),
+        confidence: 0.6,
+        evidence: Vec::new(),
+    }
+}
+
+fn close(size: i64) -> QueenIntent {
+    QueenIntent {
+        action: Action::Close,
+        coin: Some("BTCUSDT".into()),
+        side: Some(Side::Long),
+        size_usd: Some(Decimal::from(size)),
+        leverage: Some(1.0),
+        stop_px: None,
+        take_profit_px: None,
+        edge_class: EdgeClass::Funding,
+        thesis: "funding flip".into(),
+        invalidation: "funding normalises".into(),
+        confidence: 0.6,
+        evidence: Vec::new(),
+    }
+}
+
+fn unpriced_close() -> QueenIntent {
+    QueenIntent {
+        size_usd: None,
+        ..close(0)
+    }
+}
+
+fn trim(size: i64) -> QueenIntent {
+    QueenIntent {
+        action: Action::Trim,
+        size_usd: Some(Decimal::from(size)),
+        ..close(size)
+    }
+}
+
+fn open_coin(coin: &str, size: i64) -> QueenIntent {
+    QueenIntent {
+        coin: Some(coin.into()),
+        ..open(size)
+    }
+}
+
+fn add_coin(coin: &str, size: i64) -> QueenIntent {
+    QueenIntent {
+        action: Action::Add,
+        coin: Some(coin.into()),
+        ..open(size)
+    }
+}
+
+fn position(coin: &str, qty: Decimal, entry: Decimal, stop: Option<Decimal>) -> Position {
+    Position {
+        symbol: coin.into(),
+        side: Side::Long,
+        qty,
+        entry,
+        leverage: 1.0,
+        stop_px: stop,
+        take_profit_px: None,
+    }
+}
+
+/// A maker that moves the mark before returning its decision, standing in for
+/// the minutes a real model turn takes.
+struct MarkMovingMaker {
+    marks: Arc<RwLock<HashMap<String, Decimal>>>,
+    mark: Decimal,
+    decision: QueenDecision,
+}
+
+#[async_trait]
+impl DecisionMaker for MarkMovingMaker {
+    async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+        self.marks.write().await.insert("BTCUSDT".into(), self.mark);
+        self.decision.clone()
+    }
+}
+
+/// A maker that loses a position while it thinks, standing in for the exit
+/// guard closing a breached stop mid-turn.
+struct PositionGoneMaker {
+    ledger: Arc<RwLock<Ledger>>,
+    decision: QueenDecision,
+}
+
+#[async_trait]
+impl DecisionMaker for PositionGoneMaker {
+    async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+        self.ledger.write().await.positions.clear();
+        self.decision.clone()
+    }
+}
+
+fn build(
+    memory: Arc<Memory>,
+    maker: Box<dyn DecisionMaker>,
+    exec: Arc<dyn Executor>,
+    enabled: bool,
+) -> QueenLoop {
+    let queen = QueenLoop::new(
+        memory,
+        exec,
+        maker,
+        LoopConfig {
+            agent_enabled: enabled,
+            max_positions: 10,
+            ..LoopConfig::default()
+        },
+    );
+    // An order is sized at a price. The fixtures model a feed that has
+    // already reached the coin; a test that needs another price overwrites
+    // this before its cycle.
+    queen
+        .marks
+        .try_write()
+        .expect("a fresh loop has no marks contention")
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    // The fixture models a live feed: a protection change is judged against a
+    // mark with an age, and the age is only meaningful once the feed ticked.
+    queen.note_marks_now();
+    queen
+}
+
+#[tokio::test]
+async fn open_upserts_thesis_and_close_closes_it() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let maker = QueueMaker(Mutex::new(VecDeque::from([
+        QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        },
+        QueenDecision {
+            actions: vec![close(50)],
+            rationale: "close".into(),
+        },
+    ])));
+    let queen = build(memory.clone(), Box::new(maker), Arc::new(NoopExec), true);
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let theses = memory.open_theses().unwrap();
+    assert_eq!(theses.len(), 1);
+    assert_eq!(theses[0].coin, "BTCUSDT");
+    assert_eq!(theses[0].side, "long");
+    assert_eq!(theses[0].thesis, "funding flip");
+    assert_eq!(theses[0].invalidation, "funding normalises");
+    assert_eq!(theses[0].edge_class, "funding");
+    assert!(!theses[0].closed);
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(memory.open_theses().unwrap().is_empty());
+    let closed = memory.thesis_by_coin("BTCUSDT").unwrap().unwrap();
+    assert!(closed.closed);
+
+    queen.refresh_snapshot().await;
+    assert_eq!(queen.snapshot.read().await.closed_trades, 1);
+
+    // A fresh loop on the same memory must see the same count (restart-safe).
+    let restarted = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold("restart"))),
+        Arc::new(NoopExec),
+        true,
+    );
+    restarted.refresh_snapshot().await;
+    assert_eq!(restarted.snapshot.read().await.closed_trades, 1);
+}
+
+/// The exit action carries its own edge and confidence. Neither is the one the
+/// position was opened on: a close must be attributed and scored at entry, or
+/// the record rewrites itself after the fact.
+#[tokio::test]
+async fn a_close_is_attributed_and_scored_at_entry() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let maker = QueueMaker(Mutex::new(VecDeque::from([
+        QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        },
+        QueenDecision {
+            actions: vec![QueenIntent {
+                edge_class: EdgeClass::MeanReversion,
+                confidence: 0.95,
+                ..close(50)
+            }],
+            rationale: "close".into(),
+        },
+    ])));
+    let queen = build(memory.clone(), Box::new(maker), Arc::new(NoopExec), true);
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(110));
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let trades = memory.closed_trades(10).unwrap();
+    assert_eq!(trades.len(), 1);
+    assert_eq!(
+        trades[0].edge_class,
+        EdgeClass::Funding,
+        "the position was opened on funding, whatever the close says"
+    );
+
+    let rows = memory.calibration_rows(4).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(
+        (rows[0].said - 0.6).abs() < 1e-9,
+        "the sample records the entry confidence, got {}",
+        rows[0].said
+    );
+}
+
+#[tokio::test]
+async fn a_live_engine_refuses_new_risk_until_the_venue_book_is_known() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let maker = QueueMaker(Mutex::new(VecDeque::from([QueenDecision {
+        actions: vec![open(50)],
+        rationale: "open".into(),
+    }])));
+    let queen = QueenLoop::new(
+        memory.clone(),
+        Arc::new(NoopExec),
+        Box::new(maker),
+        LoopConfig {
+            agent_enabled: true,
+            mode: "live".into(),
+            max_positions: 10,
+            ..LoopConfig::default()
+        },
+    );
+
+    // A live engine starts not knowing its book. Opening on that is exactly
+    // how a second position gets opened on a coin the venue already holds.
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        queen.ledger.read().await.positions.is_empty(),
+        "no position may be opened before the venue has been read"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes
+            .iter()
+            .any(|entry| entry.text.contains("venue book not reconciled")),
+        "the refusal must be a code veto naming the reason: {vetoes:?}"
+    );
+}
+
+#[tokio::test]
+async fn close_without_size_closes_the_full_position() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let maker = QueueMaker(Mutex::new(VecDeque::from([
+        QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        },
+        QueenDecision {
+            actions: vec![unpriced_close()],
+            rationale: "close".into(),
+        },
+    ])));
+    let queen = build(memory.clone(), Box::new(maker), exec.clone(), true);
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        queen.ledger.read().await.positions.is_empty(),
+        "an unpriced close must still exit the whole position"
+    );
+    assert_eq!(memory.closed_count().unwrap(), 1);
+    let trades = memory.closed_trades(10).unwrap();
+    assert_eq!(trades.len(), 1);
+    assert_eq!(trades[0].coin, "BTCUSDT");
+    assert_eq!(trades[0].pnl, Decimal::ZERO);
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(orders.len(), 2);
+    assert_eq!(orders[1].notional, Decimal::from(50));
+    assert!(orders[1].reduce_only);
+}
+
+#[tokio::test]
+async fn close_without_position_is_rejected_and_not_recorded() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![unpriced_close()],
+            rationale: "close".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(exec.orders.lock().unwrap().is_empty());
+    assert_eq!(memory.closed_count().unwrap(), 0);
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.text.contains("position already closed")),
+        "an exit naming a coin with no position is a stale instruction"
+    );
+    assert!(
+        !log.iter().any(|e| e.kind == "code_veto"),
+        "it never became an order, so it is not a code refusal"
+    );
+}
+
+#[tokio::test]
+async fn evolution_promotes_a_better_candidate() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    memory
+        .record_trade("BTCUSDT", "trend", Decimal::from(1))
+        .unwrap();
+    memory.append_calibration(0.9, 0.0, 0.9).unwrap();
+    let maker = EvolvingMaker {
+        cand: Mutex::new(VecDeque::from([
+            QueenDecision {
+                actions: vec![open(100)],
+                rationale: "open".into(),
+            },
+            QueenDecision {
+                actions: vec![close(110)],
+                rationale: "close".into(),
+            },
+        ])),
+        proposals: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let queen = QueenLoop::new(
+        memory.clone(),
+        Arc::new(NoopExec),
+        Box::new(maker),
+        LoopConfig {
+            agent_enabled: true,
+            max_positions: 10,
+            evolve_trades: 1,
+            shadow_trades: 2,
+            supersede_min_samples: 1,
+            ..LoopConfig::default()
+        },
+    );
+
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    let snap = queen.snapshot.read().await;
+    assert_eq!(snap.shadow_version, 1);
+    assert_eq!(snap.shadow_decisions, 1);
+    assert_eq!(snap.shadow_max, 2);
+    drop(snap);
+
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(110));
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    let playbook = memory.current_playbook().unwrap();
+    assert!(playbook.active);
+    assert_eq!(playbook.version, 1);
+    assert!(playbook.body.contains("CANDIDATE"));
+}
+
+#[tokio::test]
+async fn a_queen_proposal_is_not_active_until_the_shadow_completes() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    memory.record_trade("BTCUSDT", "trend", Decimal::from(1)).unwrap();
+    memory.append_calibration(0.9, 0.0, 0.9).unwrap();
+    let maker = EvolvingMaker {
+        cand: Mutex::new(VecDeque::from([
+            QueenDecision { actions: vec![open(100)], rationale: "open".into() },
+            QueenDecision { actions: vec![close(110)], rationale: "close".into() },
+        ])),
+        proposals: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let queen = QueenLoop::new(
+        memory.clone(),
+        Arc::new(NoopExec),
+        Box::new(maker),
+        LoopConfig {
+            agent_enabled: true,
+            max_positions: 10,
+            evolve_trades: 1,
+            shadow_trades: 2,
+            supersede_min_samples: 1,
+            playbook_auto_approve: true,
+            ..LoopConfig::default()
+        },
+    );
+    queen.marks.write().await.insert("BTCUSDT".into(), Decimal::from(100));
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    // The proposal is stored but inactive; the window has one decision.
+    assert_eq!(memory.current_playbook().unwrap().version, 0);
+    let v1 = memory.playbook_versions().unwrap()
+        .into_iter().find(|p| p.version == 1).unwrap();
+    assert!(!v1.active);
+    let snap = queen.snapshot.read().await;
+    assert_eq!(snap.shadow_version, 1);
+    assert_eq!(snap.shadow_decisions, 1);
+    assert_eq!(snap.shadow_max, 2);
+    drop(snap);
+
+    // The window survives a restart: a new loop loads it from the same memory.
+    let restarted = QueenLoop::new(
+        memory.clone(),
+        Arc::new(NoopExec),
+        Box::new(EvolvingMaker {
+            cand: Mutex::new(VecDeque::new()),
+            proposals: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }),
+        LoopConfig {
+            agent_enabled: true,
+            max_positions: 10,
+            evolve_trades: 1,
+            shadow_trades: 2,
+            supersede_min_samples: 1,
+            playbook_auto_approve: true,
+            ..LoopConfig::default()
+        },
+    );
+    let restored = restarted.shadow.lock().await;
+    let restored = restored.as_ref().expect("the window survives a restart");
+    assert_eq!(restored.version, 1);
+    assert_eq!(restored.decisions, 1);
+    drop(restored);
+
+    queen.marks.write().await.insert("BTCUSDT".into(), Decimal::from(110));
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    let playbook = memory.current_playbook().unwrap();
+    assert!(playbook.active);
+    assert_eq!(playbook.version, 1);
+    assert!(playbook.body.contains("CANDIDATE"));
+}
+
+#[tokio::test]
+async fn a_degraded_calibration_still_reaches_the_proposal() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    memory
+        .record_trade("BTCUSDT", "trend", Decimal::from(1))
+        .unwrap();
+    // A degraded calibration is the supersedure trigger.
+    memory.append_calibration(0.9, 0.0, 0.9).unwrap();
+    let maker = EvolvingMaker {
+        cand: Mutex::new(VecDeque::from([
+            QueenDecision {
+                actions: vec![open(100)],
+                rationale: "open".into(),
+            },
+            QueenDecision {
+                actions: vec![close(110)],
+                rationale: "close".into(),
+            },
+        ])),
+        proposals: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let queen = QueenLoop::new(
+        memory.clone(),
+        Arc::new(NoopExec),
+        Box::new(maker),
+        LoopConfig {
+            agent_enabled: true,
+            max_positions: 10,
+            evolve_trades: 1,
+            shadow_trades: 2,
+            supersede_brier: 0.35,
+            supersede_min_samples: 1,
+            ..LoopConfig::default()
+        },
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    assert!(
+        !memory.playbook_versions().unwrap().is_empty(),
+        "degraded calibration still opens the supersedure path"
+    );
+}
+
+#[tokio::test]
+async fn evolution_does_not_repropose_after_restart() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    memory
+        .record_trade("BTCUSDT", "trend", Decimal::from(1))
+        .unwrap();
+    memory.append_calibration(0.9, 0.0, 0.9).unwrap();
+    let config = || LoopConfig {
+        agent_enabled: true,
+        max_positions: 10,
+        evolve_trades: 1,
+        shadow_trades: 2,
+        supersede_min_samples: 1,
+        ..LoopConfig::default()
+    };
+
+    let first = QueenLoop::new(
+        memory.clone(),
+        Arc::new(NoopExec),
+        Box::new(EvolvingMaker {
+            cand: Mutex::new(VecDeque::from([QueenDecision {
+                actions: vec![open(100)],
+                rationale: "open".into(),
+            }])),
+            proposals: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }),
+        config(),
+    );
+    first
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    first.cycle(&StubVenue, Decimal::from(10_000)).await;
+    assert_eq!(memory.playbook_versions().unwrap().len(), 1);
+
+    // Restart: same memory, same closed count. The cadence must not re-fire.
+    // The window itself resumes, so the candidate queue still owes one turn.
+    let restarted = QueenLoop::new(
+        memory.clone(),
+        Arc::new(NoopExec),
+        Box::new(EvolvingMaker {
+            cand: Mutex::new(VecDeque::from([QueenDecision::hold("cand")])),
+            proposals: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }),
+        config(),
+    );
+    restarted
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    restarted.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    assert_eq!(memory.playbook_versions().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn evolution_discards_candidate_that_never_trades() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    memory
+        .record_trade("BTCUSDT", "trend", Decimal::from(1))
+        .unwrap();
+    memory.append_calibration(0.9, 0.0, 0.9).unwrap();
+    let maker = EvolvingMaker {
+        cand: Mutex::new(VecDeque::from([
+            QueenDecision::hold("candidate hold"),
+            QueenDecision::hold("candidate hold"),
+        ])),
+        proposals: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let queen = QueenLoop::new(
+        memory.clone(),
+        Arc::new(NoopExec),
+        Box::new(maker),
+        LoopConfig {
+            agent_enabled: true,
+            max_positions: 10,
+            evolve_trades: 1,
+            shadow_trades: 2,
+            supersede_min_samples: 1,
+            ..LoopConfig::default()
+        },
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    assert_eq!(memory.current_playbook().unwrap().version, 0);
+    let versions = memory.playbook_versions().unwrap();
+    assert_eq!(versions.len(), 1);
+    assert!(!versions[0].active);
+}
+
+#[tokio::test]
+async fn hold_journalled() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold("no edge"))),
+        Arc::new(NoopExec),
+        true,
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let log = memory.recent_journal(10, None).unwrap();
+    assert!(log.iter().any(|e| e.kind == "hold" && e.text == "no edge"));
+}
+
+/// A cycle in which no model answered is not a model turn. It must wake the
+/// board and leave the decision record alone.
+#[tokio::test]
+async fn a_transport_failure_is_not_a_decision() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold(format!(
+            "{} timed out",
+            autobees::agent::brain::TRANSPORT_PREFIX
+        )))),
+        Arc::new(NoopExec),
+        true,
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        memory.decision_rows().unwrap().is_empty(),
+        "no model turn, no decision row"
+    );
+    let log = memory.recent_journal(10, None).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.kind == "hold" && e.text.contains("timed out"))
+    );
+}
+
+/// A window is an A/B of decisions either book acted on. Two identical holds
+/// carry no divergence, and 25 of them would fill the window without a single
+/// comparison.
+#[tokio::test]
+async fn a_flat_cycle_does_not_advance_the_shadow() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    for _ in 0..10 {
+        memory
+            .record_trade("BTCUSDT", "trend", Decimal::from(1))
+            .unwrap();
+    }
+    let proposals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let queen = build(
+        memory.clone(),
+        Box::new(EvolvingMaker {
+            cand: Mutex::new(VecDeque::from([QueenDecision::hold("cand")])),
+            proposals: proposals.clone(),
+        }),
+        Arc::new(NoopExec),
+        true,
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        proposals.load(Ordering::Relaxed),
+        1,
+        "ten closed trades open the cadence"
+    );
+    let window = queen.shadow.lock().await;
+    let window = window.as_ref().expect("the cadence opened a window");
+    assert_eq!(window.decisions, 0, "a hold must not advance the window");
+}
+
+/// A hold is not an order. Using it to record a macro read is not a code
+/// refusal, and must not appear on the dashboard's veto card.
+#[tokio::test]
+async fn a_hold_on_a_non_symbol_is_not_a_code_veto() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let hold = QueenIntent {
+        action: Action::Hold,
+        coin: Some("macro".into()),
+        side: None,
+        size_usd: None,
+        leverage: None,
+        stop_px: None,
+        take_profit_px: None,
+        edge_class: EdgeClass::Other,
+        thesis: "macro read".into(),
+        invalidation: String::new(),
+        confidence: 0.4,
+        evidence: Vec::new(),
+    };
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![hold],
+            rationale: "hold the macro read".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+
+    queen
+        .cycle(&NoMacroVenue(StubVenue), Decimal::from(1_000))
+        .await;
+
+    assert!(exec.orders.lock().unwrap().is_empty());
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        !log.iter().any(|e| e.kind == "code_veto"),
+        "a non-trade hold is not a code refusal"
+    );
+}
+
+#[tokio::test]
+async fn decision_persisted_before_execute() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let decision = QueenDecision {
+        actions: vec![open(50)],
+        rationale: "go".into(),
+    };
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(decision)),
+        exec.clone(),
+        true,
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let counts = exec.decisions_at_call.lock().unwrap();
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts[0], 1, "decision row must exist before execute");
+}
+
+#[tokio::test]
+async fn sequential_margin() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let decision = QueenDecision {
+        actions: vec![open(50), open(50)],
+        rationale: "two".into(),
+    };
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(decision)),
+        exec.clone(),
+        true,
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(80)).await;
+
+    assert_eq!(exec.orders.lock().unwrap().len(), 1);
+    let log = memory.recent_journal(10, None).unwrap();
+    assert!(log.iter().any(|e| e.text == "insufficient_margin"));
+}
+
+#[tokio::test]
+async fn two_closes_place_one_order_and_leave_no_phantom() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![unpriced_close(), unpriced_close()],
+            rationale: "close twice".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        position("BTCUSDT", Decimal::ONE, Decimal::from(100), None),
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "the second close must be refused, not sent as a fresh order"
+    );
+    assert!(
+        queen.ledger.read().await.positions.is_empty(),
+        "a duplicate close must never leave a phantom opposite position"
+    );
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.text.contains("position already closed")),
+        "the duplicate close is journalled as a stale exit"
+    );
+    assert!(
+        !log.iter().any(|e| e.kind == "code_veto"),
+        "a stale exit is not a code refusal: the code did not refuse a trade"
+    );
+}
+
+/// A close frees both a position slot and its initial margin, so the same
+/// decision may rotate into a new coin. The old loop kept the pre-cycle
+/// position count and never credited the released margin.
+#[tokio::test]
+async fn a_close_releases_margin_and_a_slot_for_the_next_open() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![close(50), open_coin("ETHUSDT", 50)],
+            rationale: "rotate".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    queen
+        .marks
+        .write()
+        .await
+        .insert("ETHUSDT".into(), Decimal::from(100));
+    {
+        let mut ledger = queen.ledger.write().await;
+        for i in 0..9 {
+            let coin = format!("C{i}USDT");
+            ledger.positions.insert(
+                coin.clone(),
+                position(&coin, Decimal::ONE, Decimal::from(100), None),
+            );
+        }
+        ledger.positions.insert(
+            "BTCUSDT".into(),
+            position("BTCUSDT", Decimal::ONE, Decimal::from(100), None),
+        );
+    }
+
+    queen.cycle(&StubVenue, Decimal::ZERO).await;
+
+    {
+        let orders = exec.orders.lock().unwrap();
+        assert_eq!(orders.len(), 2, "the close must free a slot for the open");
+        assert_eq!(orders[1].symbol, "ETHUSDT");
+    }
+    assert!(queen.ledger.read().await.positions.contains_key("ETHUSDT"));
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        !log.iter()
+            .any(|e| e.kind == "code_veto" && e.text == "position_cap"),
+        "a close must free a position slot in the same decision"
+    );
+    assert!(
+        !log.iter()
+            .any(|e| e.kind == "code_veto" && e.text == "insufficient_margin"),
+        "a close must release its initial margin in the same decision"
+    );
+}
+
+/// A trim is a quote amount at the CURRENT mark. The mark is captured before
+/// the model turn; using that stale mark after a long turn sizes the trim at
+/// the wrong quantity.
+#[tokio::test]
+async fn a_trim_sizes_at_the_mark_after_the_decision_returns() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(200),
+    });
+    let mut queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold("placeholder"))),
+        exec.clone(),
+        true,
+    );
+    queen.maker = Box::new(MarkMovingMaker {
+        marks: queen.marks.clone(),
+        mark: Decimal::from(200),
+        decision: QueenDecision {
+            actions: vec![trim(100)],
+            rationale: "trim at the new mark".into(),
+        },
+    });
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        position("BTCUSDT", Decimal::from(10), Decimal::from(100), None),
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(
+        orders[0].qty,
+        Decimal::new(5, 1),
+        "100 USD at the post-decision mark of 200 is 0.5 base units"
+    );
+}
+
+#[tokio::test]
+async fn a_trim_records_partial_pnl_and_keeps_the_thesis() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    memory
+        .upsert_thesis(&Thesis {
+            id: 0,
+            coin: "BTCUSDT".into(),
+            side: "long".into(),
+            thesis: "funding flip".into(),
+            invalidation: "funding normalises".into(),
+            edge_class: "funding".into(),
+            created: 0,
+            closed: false,
+            confidence: 0.5,
+        })
+        .unwrap();
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(120),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![trim(600)],
+            rationale: "bank half".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(120));
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        position("BTCUSDT", Decimal::from(10), Decimal::from(100), None),
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        memory.closed_count().unwrap(),
+        0,
+        "a trim is not a full close and must not advance the evolution cadence"
+    );
+    let trades = memory.closed_trades(10).unwrap();
+    assert_eq!(trades.len(), 1, "the trim's realised PnL is attributed");
+    assert_eq!(trades[0].coin, "BTCUSDT");
+    assert_eq!(trades[0].edge_class, EdgeClass::Funding);
+    assert_eq!(
+        trades[0].pnl,
+        Decimal::from(100),
+        "5 base units x 20 price gain"
+    );
+    assert_eq!(
+        memory.calibration_summary().unwrap().0,
+        0,
+        "a partial exit does not score the entry twice"
+    );
+    assert!(
+        !memory.open_theses().unwrap().is_empty(),
+        "a partial exit leaves the thesis open"
+    );
+    assert_eq!(
+        queen.ledger.read().await.positions["BTCUSDT"].qty,
+        Decimal::from(5),
+        "half the position remains"
+    );
+}
+
+/// The turn can run for minutes, and the guard keeps the marks moving while it
+/// does. Sizing on the margin from before the turn spends money a drawdown
+/// already took: the paper venue does not check funds, so the overdraft would
+/// be real rather than refused.
+#[tokio::test]
+async fn a_drawdown_during_the_turn_shrinks_the_margin() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let mut queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold("placeholder"))),
+        exec.clone(),
+        true,
+    );
+    queen.maker = Box::new(MarkMovingMaker {
+        marks: queen.marks.clone(),
+        mark: Decimal::from(40),
+        decision: QueenDecision {
+            actions: vec![open_coin("ETHUSDT", 400)],
+            rationale: "size against last cycle's margin".into(),
+        },
+    });
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    {
+        let mut ledger = queen.ledger.write().await;
+        ledger.cash = Decimal::from(1_000);
+        ledger.positions.insert(
+            "BTCUSDT".into(),
+            position("BTCUSDT", Decimal::from(5), Decimal::from(100), None),
+        );
+        ledger.margin_used = Decimal::from(500);
+    }
+
+    // The caller's figure at the start of the turn: 1000 equity - 500 margin.
+    queen.cycle(&StubVenue, Decimal::from(500)).await;
+
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "400 USD must not open on the 200 USD the drawdown left free"
+    );
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        log.iter().any(|e| e.text == "insufficient_margin"),
+        "the stale margin must be refused as unfunded"
+    );
+}
+
+/// The guard can close a coin while the model is thinking. The model's exit for
+/// that coin is then stale: it never became an order, so it must not be
+/// reported as a code refusal on the board's veto card.
+#[tokio::test]
+async fn an_exit_for_a_coin_the_guard_already_closed_is_not_a_veto() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let mut queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold("placeholder"))),
+        exec.clone(),
+        true,
+    );
+    queen.maker = Box::new(PositionGoneMaker {
+        ledger: queen.ledger.clone(),
+        decision: QueenDecision {
+            actions: vec![close(100)],
+            rationale: "close the breached position".into(),
+        },
+    });
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    {
+        let mut ledger = queen.ledger.write().await;
+        ledger.cash = Decimal::from(1_000);
+        ledger.positions.insert(
+            "BTCUSDT".into(),
+            position("BTCUSDT", Decimal::ONE, Decimal::from(100), None),
+        );
+        ledger.margin_used = Decimal::from(100);
+    }
+
+    queen.cycle(&StubVenue, Decimal::from(900)).await;
+
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "there is nothing left to close"
+    );
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.text.contains("position already closed")),
+        "the stale exit is journalled"
+    );
+    assert!(
+        !log.iter().any(|e| e.kind == "code_veto"),
+        "a race the guard won is not a code refusal"
+    );
+}
+
+#[tokio::test]
+async fn next_review_eta_tracks_the_scheduled_review() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let queen = build(
+        memory,
+        Box::new(FakeMaker(QueenDecision::hold("idle"))),
+        Arc::new(NoopExec),
+        true,
+    );
+    queen
+        .last_scheduled_review_at
+        .store(1_000_000, std::sync::atomic::Ordering::Relaxed);
+
+    queen.refresh_snapshot().await;
+
+    assert_eq!(
+        queen.snapshot.read().await.next_review_at,
+        Some(1_000_000 + 3_600),
+        "the ETA is the scheduled review, not the last event-driven cycle"
+    );
+}
+
+#[tokio::test]
+async fn a_schema_rejection_still_refreshes_the_board() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let mut bad = open(50);
+    bad.confidence = 2.0;
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![bad],
+            rationale: "bad confidence".into(),
+        })),
+        Arc::new(NoopExec),
+        true,
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let snap = queen.snapshot.read().await;
+    let thought = snap.last_thought.as_deref().unwrap_or_default();
+    assert!(
+        thought.contains("confidence"),
+        "a schema refusal must reach the board like every other hold; got {thought:?}"
+    );
+}
+
+#[tokio::test]
+async fn disabled_is_inert() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold("should not run"))),
+        exec.clone(),
+        false,
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(exec.orders.lock().unwrap().is_empty());
+    assert!(memory.recent_journal(10, None).unwrap().is_empty());
+}
+
+#[test]
+fn new_loop_has_no_guard() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let queen = build(
+        memory,
+        Box::new(FakeMaker(QueenDecision::hold("x"))),
+        Arc::new(NoopExec),
+        true,
+    );
+    assert!(queen.guard.is_none());
+}
+
+#[tokio::test]
+async fn hold_updates_protection_without_ordering() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let maker = FakeMaker(QueenDecision {
+        actions: vec![QueenIntent {
+            action: Action::Hold,
+            coin: Some("BTCUSDT".into()),
+            side: Some(Side::Long),
+            size_usd: None,
+            leverage: None,
+            stop_px: Some(Decimal::from(82_500)),
+            take_profit_px: Some(Decimal::from(84_000)),
+            edge_class: EdgeClass::Trend,
+            thesis: "trail".into(),
+            invalidation: "below shelf".into(),
+            confidence: 0.6,
+            evidence: Vec::new(),
+        }],
+        rationale: "trail stop".into(),
+    });
+    let queen = build(memory, Box::new(maker), exec.clone(), true);
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        autobees::ledger::Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::ONE,
+            entry: Decimal::from(82_700),
+            leverage: 5.0,
+            stop_px: None,
+            take_profit_px: None,
+        },
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(82_700));
+
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    let ledger = queen.ledger.read().await;
+    let pos = &ledger.positions["BTCUSDT"];
+    assert_eq!(pos.stop_px, Some(Decimal::from(82_500)));
+    assert_eq!(pos.take_profit_px, Some(Decimal::from(84_000)));
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "a hold action must never place an order"
+    );
+}
+
+#[tokio::test]
+async fn open_stores_protection_on_the_position() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let maker = FakeMaker(QueenDecision {
+        actions: vec![QueenIntent {
+            action: Action::Open,
+            coin: Some("BTCUSDT".into()),
+            side: Some(Side::Long),
+            size_usd: Some(Decimal::from(100)),
+            leverage: Some(1.0),
+            stop_px: Some(Decimal::from(90)),
+            take_profit_px: Some(Decimal::from(110)),
+            edge_class: EdgeClass::Trend,
+            thesis: "breakout".into(),
+            invalidation: "back below".into(),
+            confidence: 0.6,
+            evidence: Vec::new(),
+        }],
+        rationale: "open".into(),
+    });
+    let queen = build(memory, Box::new(maker), exec.clone(), true);
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    let ledger = queen.ledger.read().await;
+    let pos = &ledger.positions["BTCUSDT"];
+    assert_eq!(pos.stop_px, Some(Decimal::from(90)));
+    assert_eq!(pos.take_profit_px, Some(Decimal::from(110)));
+}
+
+#[tokio::test]
+async fn guard_tick_closes_breached_before_cycle() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(99),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold("no edge"))),
+        exec.clone(),
+        true,
+    )
+    .with_guard(autobees::agent::guard::Guard::new(exec.clone()));
+
+    {
+        let mut ledger = queen.ledger.write().await;
+        ledger.positions.insert(
+            "BTCUSDT".into(),
+            autobees::ledger::Position {
+                symbol: "BTCUSDT".into(),
+                side: Side::Long,
+                qty: Decimal::ONE,
+                entry: Decimal::from(100),
+                leverage: 5.0,
+                stop_px: Some(Decimal::from(100)),
+                take_profit_px: None,
+            },
+        );
+    }
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(99));
+
+    queen.note_marks_now();
+
+    queen.guard_tick().await;
+
+    assert!(
+        queen.ledger.read().await.positions.is_empty(),
+        "guard closed the breached position"
+    );
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(orders.len(), 1);
+    assert!(orders[0].reduce_only);
+    assert_eq!(orders[0].symbol, "BTCUSDT");
+    drop(orders);
+
+    // A guard exit is a realised trade and belongs on the dashboard.
+    assert_eq!(memory.closed_count().unwrap(), 1);
+    let trades = memory.closed_trades(10).unwrap();
+    assert_eq!(trades.len(), 1);
+    assert_eq!(trades[0].coin, "BTCUSDT");
+    assert_eq!(
+        trades[0].edge_class,
+        autobees::agent::types::EdgeClass::Other
+    );
+    assert_eq!(trades[0].pnl, Decimal::from(-1));
+}
+
+struct NeutralWorkers;
+
+#[async_trait]
+impl autobees::agent::workers::WorkerService for NeutralWorkers {
+    async fn spawn(
+        &self,
+        spec: autobees::agent::workers::WorkerSpec,
+        _ctx: &ToolCtx<'_>,
+    ) -> autobees::agent::workers::WorkerMemo {
+        autobees::agent::workers::WorkerMemo {
+            name: spec.name,
+            findings: "neutral".into(),
+            numbers: std::collections::HashMap::from([("trend".to_string(), 0.0)]),
+            confidence: 0.8,
+            // The coin must be set: a memo with no coin matches no report, so
+            // the coin reads as UNSENSED and the gate never reaches the
+            // quorum. `channels::collect` does not fill it in.
+            coin: spec.coin,
+            ..Default::default()
+        }
+    }
+}
+
+/// price-structure supports a long (a rising trend), positioning supports a
+/// long (open interest rising), and the flow channel is bearish —
+/// `news_sentiment` is signed directly, so -1 is bearish and supports a
+/// SHORT, which is what opposes this long. Two channels agree, one opposes.
+struct TwoAgreeOneOpposes;
+
+#[async_trait]
+impl autobees::agent::workers::WorkerService for TwoAgreeOneOpposes {
+    async fn spawn(
+        &self,
+        spec: autobees::agent::workers::WorkerSpec,
+        _ctx: &ToolCtx<'_>,
+    ) -> autobees::agent::workers::WorkerMemo {
+        let numbers = match spec.name.as_str() {
+            "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
+            // Open interest rising supports a long.
+            "positioning" => {
+                std::collections::HashMap::from([("oi_delta_sign".to_string(), 1.0)])
+            }
+            _ => std::collections::HashMap::from([("news_sentiment".to_string(), -1.0)]),
+        };
+        autobees::agent::workers::WorkerMemo {
+            name: spec.name,
+            findings: "stub".into(),
+            numbers,
+            confidence: 0.8,
+            coin: spec.coin,
+            ..Default::default()
+        }
+    }
+}
+
+/// Two channels agreeing and one opposing must NOT be refused. This is the
+/// defect being fixed: under the signed sum the opposing channel destroyed
+/// one agreeing channel and the trade was refused as too weak.
+#[tokio::test]
+async fn two_agreeing_channels_and_one_opposing_still_open() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(TwoAgreeOneOpposes));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "the trade must be placed"
+    );
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        !log.iter().any(|e| e.text.contains("evidence veto")),
+        "the quorum must not veto a coin with two agreeing channels"
+    );
+}
+
+#[tokio::test]
+async fn quorum_clamp_keeps_a_valid_order_at_the_venue_minimum() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(TwoAgreeOneOpposes));
+
+    queen
+        .cycle(&MinNotionalVenue(Decimal::from(50)), Decimal::from(1_000))
+        .await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(
+        orders.len(),
+        1,
+        "the order must not be vetoed after the quorum clamp"
+    );
+    assert_eq!(
+        orders[0].notional,
+        Decimal::from(50),
+        "a valid order must not be clamped below the venue minimum"
+    );
+    drop(orders);
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        !log.iter().any(|e| e.text.contains("below_min_notional")),
+        "the code must not veto its own clamp as below the venue minimum"
+    );
+}
+
+#[tokio::test]
+async fn neutral_evidence_vetoes_open() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(NeutralWorkers));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(exec.orders.lock().unwrap().is_empty());
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(log.iter().any(|e| e.text.contains("evidence veto")));
+}
+
+#[tokio::test]
+async fn close_executes_under_neutral_evidence() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![close(50)],
+            rationale: "exit".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(NeutralWorkers));
+
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        autobees::ledger::Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::ONE,
+            entry: Decimal::from(100),
+            leverage: 1.0,
+            stop_px: None,
+            take_profit_px: None,
+        },
+    );
+    // A close is sized at the mark, so the coin needs one.
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(orders.len(), 1, "close is never clamped");
+    assert!(orders[0].reduce_only);
+}
+
+struct MissingWorkers;
+
+/// A guard that must flatten a breached position exactly once. The real
+/// failure was one position closed three times: each close left a dust
+/// remainder that still carried the breached stop.
+#[tokio::test]
+async fn guard_closes_a_breached_position_exactly_once() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let archive = Arc::new(Archive::new(dir.path(), "paper", 1));
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(97),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold("no action"))),
+        exec.clone(),
+        true,
+    )
+    .with_guard(autobees::agent::guard::Guard::new(exec.clone()))
+    .with_archive(archive);
+
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        autobees::ledger::Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::new(125, 2),
+            entry: Decimal::from(100),
+            leverage: 1.0,
+            stop_px: Some(Decimal::from(99)),
+            take_profit_px: None,
+        },
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(97));
+    queen.note_marks_now();
+
+    let closed = queen.guard_tick().await;
+    assert_eq!(closed, 1);
+    assert!(
+        queen.ledger.read().await.positions.is_empty(),
+        "the guard must flatten the position, not leave dust"
+    );
+
+    // A second tick has nothing left to close.
+    assert_eq!(queen.guard_tick().await, 0);
+    assert_eq!(memory.closed_count().unwrap(), 1, "one close, one trade");
+
+    // The guard's fill belongs in the same archive as the model's fills, or
+    // the archive cannot reconstruct the book.
+    let fills = std::fs::read_to_string(
+        dir.path()
+            .join("fills")
+            .join(format!("{}.jsonl", utc_day())),
+    )
+    .expect("guard fill is archived");
+    assert!(fills.contains("\"exit\":\"guard\""));
+    assert!(fills.contains("BTCUSDT"));
+}
+
+/// The exit guard used to live only in the single main loop, so a stop
+/// breached while the model was thinking waited for the whole turn. It now
+/// runs on its own task and must close before the model returns.
+#[tokio::test]
+async fn the_guard_closes_a_stop_while_the_model_is_thinking() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(90),
+    });
+    let breached = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let market = Arc::new(CycleMarket {
+        breached: breached.clone(),
+        bar: AtomicI64::new(0),
+    });
+    let queen = Arc::new(
+        QueenLoop::new(
+            memory.clone(),
+            exec.clone(),
+            Box::new(BlockingMaker {
+                breached: breached.clone(),
+                started: started.clone(),
+                release: release.clone(),
+            }),
+            LoopConfig {
+                agent_enabled: true,
+                tick_secs: 1,
+                ..LoopConfig::default()
+            },
+        )
+        .with_guard(Guard::new(exec.clone()))
+        .with_market(market)
+        .with_venue(Arc::new(StubVenue)),
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(101));
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        position(
+            "BTCUSDT",
+            Decimal::ONE,
+            Decimal::from(100),
+            Some(Decimal::from(100)),
+        ),
+    );
+
+    let shutdown = CancellationToken::new();
+    let handle = tokio::spawn(queen.clone().run(shutdown.clone()));
+
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .expect("a candle close must start the cycle");
+
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if queen.ledger.read().await.positions.is_empty() {
+                break true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        closed,
+        "the guard must close a stop breached during a model turn"
+    );
+
+    release.notify_one();
+    shutdown.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(3), handle).await;
+}
+
+#[async_trait]
+impl autobees::agent::workers::WorkerService for MissingWorkers {
+    async fn spawn(
+        &self,
+        spec: autobees::agent::workers::WorkerSpec,
+        _ctx: &ToolCtx<'_>,
+    ) -> autobees::agent::workers::WorkerMemo {
+        autobees::agent::workers::WorkerMemo {
+            name: spec.name,
+            missing: true,
+            coin: spec.coin,
+            ..Default::default()
+        }
+    }
+}
+
+/// A coin whose workers all failed carries no evidence, so the quorum
+/// refuses it. The owner's ruling of 2026-10-20: new risk requires
+/// evidence.
+///
+/// Before the ruling this trade went out at the Queen's FULL size, because
+/// the gate's `if report.covered` block is skipped for an uncovered coin —
+/// a bigger position than a coin with one weak signal, which is refused.
+#[tokio::test]
+async fn missing_worker_refuses_open_for_lack_of_evidence() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(MissingWorkers));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    // No evidence is not bearish evidence, but it is also not evidence FOR a
+    // trade, and it is not evidence the Queen may open full size on.
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "a coin whose workers all failed must not be opened"
+    );
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        log.iter().any(|e| e.text.contains("evidence veto")),
+        "the refusal must be journalled"
+    );
+}
+
+/// The live BATUSDT case: the channels disagree — one bullish, one bearish,
+/// one neutral. The Queen was right about negative funding (shorts pay
+/// longs) and the engine refused the trade in both directions.
+struct ConflictedWorkers;
+
+/// The channels genuinely disagree, and the disagreement nets toward the
+/// side. The disagreement is carried by open interest (falling) against
+/// price structure, news, and negative funding — so it survives the funding
+/// inversion and the report is STILL conflicting under the new scoring.
+/// This is the case the old hard veto refused in BOTH directions: under the
+/// old scoring the report was also conflicting, so the old code vetoed it
+/// as a conflict while the new code lets the net score decide.
+struct NetBullishButConflictedWorkers;
+
+#[async_trait]
+impl autobees::agent::workers::WorkerService for ConflictedWorkers {
+    async fn spawn(
+        &self,
+        spec: autobees::agent::workers::WorkerSpec,
+        _ctx: &ToolCtx<'_>,
+    ) -> autobees::agent::workers::WorkerMemo {
+        let numbers = match spec.name.as_str() {
+            "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
+            // Open interest rising supports a long.
+            "positioning" => {
+                std::collections::HashMap::from([("oi_delta_sign".to_string(), 1.0)])
+            }
+            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 0.0)]),
+        };
+        autobees::agent::workers::WorkerMemo {
+            name: spec.name,
+            findings: "conflicted".into(),
+            numbers,
+            confidence: 0.8,
+            coin: spec.coin,
+            ..Default::default()
+        }
+    }
+}
+
+#[async_trait]
+impl autobees::agent::workers::WorkerService for NetBullishButConflictedWorkers {
+    async fn spawn(
+        &self,
+        spec: autobees::agent::workers::WorkerSpec,
+        _ctx: &ToolCtx<'_>,
+    ) -> autobees::agent::workers::WorkerMemo {
+        let numbers = match spec.name.as_str() {
+            "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
+            // Open interest falling: the positioning channel says no.
+            "positioning" => {
+                std::collections::HashMap::from([("oi_delta_sign".to_string(), -1.0)])
+            }
+            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0)]),
+        };
+        autobees::agent::workers::WorkerMemo {
+            name: spec.name,
+            findings: "conflicted but net bullish".into(),
+            numbers,
+            confidence: 0.8,
+            coin: spec.coin,
+            ..Default::default()
+        }
+    }
+}
+
+/// The live failure: the Queen opened a long with a rising price while the
+/// other channels disagreed, and the engine refused the trade in BOTH
+/// directions. The disagreement is reported, not subtracted from the
+/// agreement, so the trade stands at the Queen's size.
+#[tokio::test]
+async fn a_conflicted_quorum_still_trades() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(100)],
+            rationale: "open".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(ConflictedWorkers));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(orders.len(), 1, "a conflicted quorum must still trade");
+    assert!(!orders[0].reduce_only, "this is an open, not a reduction");
+    // trend +1 and open interest +1 -> two agreeing channels. The Queen's
+    // 100 is final; there is no multiplier.
+    assert_eq!(orders[0].notional, Decimal::from(100));
+}
+
+/// The conflict veto itself. The channels disagree AND the report is
+/// conflicting, but the net score supports the side, so the trade stands.
+/// Under the old side-independent veto this was refused in both directions.
+#[tokio::test]
+async fn a_genuinely_conflicted_quorum_that_nets_toward_the_side_trades() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(100)],
+            rationale: "open".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(NetBullishButConflictedWorkers));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(
+        orders.len(),
+        1,
+        "a conflicted quorum whose net score supports the side must trade"
+    );
+    assert!(!orders[0].reduce_only, "this is an open, not a reduction");
+    // trend +1 and flow +1 -> two agreeing channels; open interest -1 is
+    // reported as an opposition, not subtracted. The Queen's 100 is final.
+    assert_eq!(orders[0].notional, Decimal::from(100));
+}
+
+/// The same conflicted evidence against the side must be refused.
+#[tokio::test]
+async fn a_conflicted_quorum_that_nets_against_the_side_is_refused() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![QueenIntent {
+                side: Some(Side::Short),
+                ..open(100)
+            }],
+            rationale: "short".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(NetBullishButConflictedWorkers));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert!(
+        orders.is_empty(),
+        "evidence that nets against the side must not open that side"
+    );
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        log.iter().any(|e| e.text.contains("evidence veto")),
+        "the refusal must be journalled"
+    );
+}
+
+/// A close must not be blocked by a missing price. Refusing to exit because
+/// the feed is behind is the worst failure this system has.
+#[tokio::test]
+async fn close_works_without_a_mark() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![unpriced_close()],
+            rationale: "exit".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        autobees::ledger::Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::ONE,
+            entry: Decimal::from(100),
+            leverage: 1.0,
+            stop_px: None,
+            take_profit_px: None,
+        },
+    );
+    // No mark for BTCUSDT at all.
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(orders.len(), 1, "a close must still go out");
+    assert!(orders[0].reduce_only);
+    assert_eq!(orders[0].side, Side::Short, "a close exits the long");
+}
+
+/// A judge that answers the reversion question with a fixed probability.
+///
+/// `FakeJudge::noul` returns `noul_p` for EVERY noul question, which is what
+/// this needs: the loop's only noul call is the reversion question. Its
+/// `choice` call errors, so `perceive` returns NO JUDGEMENT — and a missing
+/// judgement does not skip the cycle, so the deep loop still runs and the
+/// reading under test is reached. Neither affects the gate under test.
+fn reversion_judge(p: f64) -> autobees::agent::perception::FakeJudge {
+    autobees::agent::perception::FakeJudge {
+        noul_p: p,
+        ..Default::default()
+    }
+}
+
+/// A judge that fails every call.
+fn failing_judge() -> autobees::agent::perception::FakeJudge {
+    autobees::agent::perception::FakeJudge {
+        err: true,
+        ..Default::default()
+    }
+}
+
+/// The price-structure channel reports a downtrend AND a bullish setup for
+/// an oversold coin: trend -1, setup +1. This is the live BCH case.
+struct OversoldWithDowntrendWorkers;
+
+#[async_trait]
+impl autobees::agent::workers::WorkerService for OversoldWithDowntrendWorkers {
+    async fn spawn(
+        &self,
+        spec: autobees::agent::workers::WorkerSpec,
+        _ctx: &ToolCtx<'_>,
+    ) -> autobees::agent::workers::WorkerMemo {
+        let numbers = match spec.name.as_str() {
+            "price-structure" => std::collections::HashMap::from([
+                ("trend".to_string(), -1.0),
+                ("setup".to_string(), 1.0),
+            ]),
+            "positioning" => std::collections::HashMap::from([
+                // Negative funding: shorts pay longs, bullish for a long.
+                ("funding_sign".to_string(), -1.0),
+                ("oi_delta_sign".to_string(), 0.0),
+            ]),
+            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0)]),
+        };
+        autobees::agent::workers::WorkerMemo {
+            name: spec.name,
+            findings: "oversold with a downtrend".into(),
+            numbers,
+            confidence: 0.8,
+            coin: spec.coin,
+            ..Default::default()
+        }
+    }
+}
+
+/// The gate does not consult the judge, so a judge error cannot change the
+/// outcome. The price structure supports the long on its setup reading, so
+/// the trade stands whatever the judge says.
+#[tokio::test]
+async fn a_failing_judge_does_not_change_the_verdict() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(100)],
+            rationale: "oversold".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(OversoldWithDowntrendWorkers))
+    .with_judge(Arc::new(failing_judge()));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(orders.len(), 1, "a failed judge must not cost the trade");
+    assert_eq!(orders[0].notional, Decimal::from(100));
+}
+
+/// The live BCH case: an oversold coin making lower lows. The channel says
+/// the price is falling (trend -1) and that it is washed out (setup +1).
+/// A reversion long must be scored on the setup, and must trade.
+#[tokio::test]
+async fn a_reversion_long_is_scored_on_the_setup_reading() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(100)],
+            rationale: "oversold, shorts crowded".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(OversoldWithDowntrendWorkers))
+    .with_judge(Arc::new(reversion_judge(0.99)));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(
+        orders.len(),
+        1,
+        "a reversion long on a washed-out coin must trade"
+    );
+    assert!(!orders[0].reduce_only, "this is an open, not a reduction");
+    // setup +1, funding -1 (inverted) +1, news +1 -> three channels agree.
+    assert_eq!(orders[0].notional, Decimal::from(100));
+}
+
+/// A coin that is falling AND washed out supports a long on its setup
+/// reading. Under the old rule the price structure was read on the trend
+/// key alone, so this trade was refused; under the new rule it is allowed.
+#[tokio::test]
+async fn an_oversold_coin_in_a_downtrend_supports_the_long() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(100)],
+            rationale: "oversold, shorts crowded".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(OversoldWithDowntrendWorkers));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(
+        orders.len(),
+        1,
+        "an oversold coin in a downtrend must support the long"
+    );
+    // price-structure (setup +1), positioning (funding -1 -> +1) and flow
+    // (+1) all support the long: three channels, so the Queen's full size.
+    assert_eq!(orders[0].notional, Decimal::from(100));
+}
+
+/// A refusal must say how many channels agreed, so it can be audited later.
+#[tokio::test]
+async fn a_refusal_names_the_channel_agreement() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(NeutralWorkers));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let log = memory.recent_journal(20, None).unwrap();
+    let refusal = log
+        .iter()
+        .find(|e| e.text.contains("evidence veto"))
+        .expect("the refusal must be journalled");
+    assert!(
+        refusal.text.contains("two channels"),
+        "the refusal must name what it wanted: {}",
+        refusal.text
+    );
+}
+
+/// The judge does not rewrite the Queen's edge class.
+///
+/// The seven-way taxonomy was measured and rejected: the judge agreed
+/// with the Queen 8/9 times, but the Queen declared `trend` for all three
+/// refused trades even though their theses said "oversold ... capitulation
+/// ... short-squeeze". The edge class is the Queen's to declare, and it
+/// feeds the edge-attribution metric that retires never-paying classes.
+#[tokio::test]
+async fn the_judge_does_not_rewrite_the_queens_edge_class() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let maker = FakeMaker(QueenDecision {
+        actions: vec![QueenIntent {
+            edge_class: EdgeClass::MeanReversion,
+            ..open(50)
+        }],
+        rationale: "oversold, short squeeze".into(),
+    });
+    // A judge that would name a DIFFERENT edge, if it were asked. The
+    // probability map says the opportunity is high, so the perception gate
+    // does not skip the cycle; only the LABEL ("trend") could change the
+    // edge class, and that is exactly what must not happen.
+    let judge = FakeJudge {
+        choice: Some(ChoiceOutcome {
+            label: "trend".into(),
+            confidence: 0.9,
+            probabilities: HashMap::from([
+                ("opportunity".to_string(), 0.9),
+                ("no_edge".to_string(), 0.1),
+            ]),
+        }),
+        ..Default::default()
+    };
+    let queen = build(memory.clone(), Box::new(maker), exec, true).with_judge(Arc::new(judge));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let theses = memory.open_theses().unwrap();
+    assert_eq!(theses.len(), 1);
+    assert_eq!(
+        theses[0].edge_class, "mean-reversion",
+        "the Queen's declared edge must survive the cycle"
+    );
+}
+
+/// The position cap counts `open`, so the code used to size an `add` on an
+/// unheld coin like an entry and insert an eleventh position. The add has
+/// nothing to add to; it must be refused and recorded as a code veto.
+#[tokio::test]
+async fn an_add_on_an_unheld_coin_cannot_exceed_the_position_cap() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![add_coin("ETHUSDT", 50)],
+            rationale: "add".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("ETHUSDT".into(), Decimal::from(100));
+    {
+        let mut ledger = queen.ledger.write().await;
+        for i in 0..10 {
+            let coin = format!("C{i}USDT");
+            ledger.positions.insert(
+                coin.clone(),
+                position(&coin, Decimal::ONE, Decimal::from(100), None),
+            );
+        }
+    }
+
+    // The caller reports funded margin. `cycle` measures what the guard did
+    // during the turn as a delta from this reading, so a lone add needs a
+    // funded starting figure or it would be refused for insufficient margin
+    // before the rule under test is reached.
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "an add with nothing to add to must not reach the executor"
+    );
+    let ledger = queen.ledger.read().await;
+    assert!(!ledger.positions.contains_key("ETHUSDT"));
+    assert_eq!(
+        ledger.positions.len(),
+        10,
+        "the position cap is still ten after the refused add"
+    );
+    drop(ledger);
+
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.kind == "code_veto" && e.text == "add_without_position"),
+        "the refusal is a code veto, not a stale exit"
+    );
+    assert!(
+        !log.iter()
+            .any(|e| e.text.contains("position already closed")),
+        "an add with no position is not an exit"
+    );
+}
+
+/// A hold that repeats the levels already on the book is not a protection
+/// event. Journaling it every cycle buries the real changes.
+#[tokio::test]
+async fn an_unchanged_protection_hold_writes_one_row() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let hold = QueenDecision {
+        actions: vec![QueenIntent {
+            action: Action::Hold,
+            coin: Some("BTCUSDT".into()),
+            side: Some(Side::Long),
+            size_usd: None,
+            leverage: None,
+            stop_px: Some(Decimal::from(82_500)),
+            take_profit_px: Some(Decimal::from(84_000)),
+            edge_class: EdgeClass::Trend,
+            thesis: "trail".into(),
+            invalidation: "below shelf".into(),
+            confidence: 0.6,
+            evidence: Vec::new(),
+        }],
+        rationale: "trail stop".into(),
+    };
+    let queen = build(
+        memory.clone(),
+        Box::new(QueueMaker(Mutex::new(VecDeque::from([hold.clone(), hold])))),
+        exec,
+        true,
+    );
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::ONE,
+            entry: Decimal::from(82_700),
+            leverage: 5.0,
+            stop_px: None,
+            take_profit_px: None,
+        },
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(82_700));
+
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+    queen.note_marks_now();
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    let rows = memory.recent_journal_kinds(&["protect"], 10).unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "the second identical hold must not write again: {:?}",
+        rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>()
+    );
+}
+
+/// The 2026-11-04 19:46 HYPE cycle, replayed. The model had no market call
+/// that cycle, copied a price from a six-hour-old journal line and the first
+/// trade's stop, and moved a short's stop from 86.5 to 88.0 — widening the
+/// per-unit risk from 2.8 to 4.3. The gate must refuse it and say why.
+#[tokio::test]
+async fn the_2026_11_04_hype_protection_change_is_refused() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::new(837, 1),
+    });
+    let decision = QueenDecision {
+        actions: vec![QueenIntent {
+            action: Action::Hold,
+            coin: Some("HYPEUSDT".into()),
+            side: Some(Side::Short),
+            size_usd: None,
+            leverage: None,
+            stop_px: Some(Decimal::from(88)),
+            take_profit_px: Some(Decimal::from(84)),
+            edge_class: EdgeClass::Microstructure,
+            thesis: "price ~87.5 below stop 88.0".into(),
+            invalidation: String::new(),
+            confidence: 0.55,
+            evidence: Vec::new(),
+        }],
+        rationale: "HYPE short intact".into(),
+    };
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(decision)),
+        exec.clone(),
+        true,
+    );
+    queen.ledger.write().await.positions.insert(
+        "HYPEUSDT".into(),
+        Position {
+            symbol: "HYPEUSDT".into(),
+            side: Side::Short,
+            qty: Decimal::new(-59, 2),
+            entry: Decimal::new(84665, 3),
+            leverage: 5.0,
+            stop_px: Some(Decimal::new(865, 1)),
+            take_profit_px: Some(Decimal::from(83)),
+        },
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("HYPEUSDT".into(), Decimal::new(837, 1));
+    queen.note_marks_now();
+
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    let ledger = queen.ledger.read().await;
+    let pos = &ledger.positions["HYPEUSDT"];
+    assert_eq!(
+        pos.stop_px,
+        Some(Decimal::new(865, 1)),
+        "the stop must not widen"
+    );
+    assert_eq!(
+        pos.take_profit_px,
+        Some(Decimal::from(83)),
+        "the take profit must not move"
+    );
+
+    let protect = memory.recent_journal_kinds(&["protect"], 10).unwrap();
+    assert!(
+        protect.is_empty(),
+        "a refused change must not be journaled as a protection update"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 10).unwrap();
+    assert!(
+        vetoes
+            .iter()
+            .any(|row| row.text == "protection_widens_risk"),
+        "the veto reason must be visible: {:?}",
+        vetoes
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// A live executor whose venue refuses every protective order. The engine
+/// must journal the refusal: a stop that only moved in the local ledger is
+/// not a stop, and the operator has to see that the venue disagrees.
+struct RefusingProtection;
+
+#[async_trait]
+impl Executor for RefusingProtection {
+    async fn place(&self, _req: OrderReq) -> Result<Fill, ExchangeError> {
+        Err(ExchangeError::Other(
+            "an order was not expected in this test".into(),
+        ))
+    }
+
+    fn has_venue(&self) -> bool {
+        true
+    }
+
+    async fn sync_protection(
+        &self,
+        symbol: &str,
+        _side: Side,
+        _qty: Decimal,
+        _stop_px: Option<Decimal>,
+        _take_profit_px: Option<Decimal>,
+    ) -> Result<(), ExchangeError> {
+        Err(ExchangeError::Other(format!(
+            "venue refused protection for {symbol}"
+        )))
+    }
+}
+
+#[tokio::test]
+async fn a_refused_venue_protection_is_journaled_not_hidden() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let hold = QueenDecision {
+        actions: vec![QueenIntent {
+            action: Action::Hold,
+            coin: Some("BTCUSDT".into()),
+            side: Some(Side::Long),
+            size_usd: None,
+            leverage: None,
+            stop_px: Some(Decimal::from(82_500)),
+            take_profit_px: Some(Decimal::from(84_000)),
+            edge_class: EdgeClass::Trend,
+            thesis: "trail".into(),
+            invalidation: "below shelf".into(),
+            confidence: 0.6,
+            evidence: Vec::new(),
+        }],
+        rationale: "trail stop".into(),
+    };
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(hold)),
+        Arc::new(RefusingProtection),
+        true,
+    );
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::ONE,
+            entry: Decimal::from(82_700),
+            leverage: 5.0,
+            stop_px: None,
+            take_profit_px: None,
+        },
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(82_700));
+    queen.note_marks_now();
+
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    let refused = memory.recent_journal_kinds(&["protection"], 10).unwrap();
+    assert!(
+        refused
+            .iter()
+            .any(|row| row.text.contains("protection not synced for BTCUSDT")),
+        "the venue refusal must be journaled: {:?}",
+        refused
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<Vec<_>>()
+    );
+    let protect = memory.recent_journal_kinds(&["protect"], 10).unwrap();
+    assert_eq!(protect.len(), 1, "the local intent still moved");
+    assert_eq!(
+        queen.ledger.read().await.positions["BTCUSDT"].stop_px,
+        Some(Decimal::from(82_500))
+    );
+}
+
+#[tokio::test]
+async fn book_exit_books_a_guard_close_once() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    memory
+        .upsert_thesis(&Thesis {
+            id: 0,
+            coin: "BTCUSDT".into(),
+            side: "long".into(),
+            thesis: "t".into(),
+            invalidation: "i".into(),
+            edge_class: "trend".into(),
+            created: 0,
+            closed: false,
+            confidence: 0.6,
+        })
+        .unwrap();
+    let exec = Arc::new(NoopExec);
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold("x"))),
+        exec,
+        true,
+    );
+    *queen.ledger.write().await = Ledger {
+        cash: Decimal::from(1_000),
+        margin_used: Decimal::ZERO,
+        positions: HashMap::from([(
+            "BTCUSDT".to_string(),
+            position("BTCUSDT", Decimal::ONE, Decimal::from(100), Some(Decimal::from(90))),
+        )]),
+    };
+    let fill = Fill {
+        symbol: "BTCUSDT".into(),
+        side: Side::Short,
+        qty: Decimal::ONE,
+        price: Decimal::from(95),
+        fee: Decimal::new(5, 2),
+        leverage: 1.0,
+    };
+
+    let pnl = queen.book_exit(&fill, "test").await;
+
+    assert_eq!(pnl, Decimal::from(-5) - Decimal::new(5, 2));
+    assert!(queen.ledger.read().await.positions.is_empty());
+    assert_eq!(memory.closed_count().unwrap(), 1);
+    assert_eq!(memory.calibration_rows(4).unwrap().len(), 1);
+    assert_eq!(queen.marks.read().await.get("BTCUSDT"), Some(&Decimal::from(95)));
+}
+
+#[tokio::test]
+async fn book_exit_persists_the_paper_snapshot() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold("x"))),
+        Arc::new(NoopExec),
+        true,
+    );
+    *queen.ledger.write().await = Ledger {
+        cash: Decimal::from(1_000),
+        margin_used: Decimal::ZERO,
+        positions: HashMap::from([(
+            "BTCUSDT".to_string(),
+            position("BTCUSDT", Decimal::ONE, Decimal::from(100), None),
+        )]),
+    };
+    let fill = Fill {
+        symbol: "BTCUSDT".into(),
+        side: Side::Short,
+        qty: Decimal::ONE,
+        price: Decimal::from(95),
+        fee: Decimal::new(5, 2),
+        leverage: 1.0,
+    };
+
+    queen.book_exit(&fill, "test").await;
+
+    let saved = memory.load_ledger("paper").unwrap().expect("paper snapshot");
+    assert!(saved.ledger.positions.is_empty());
+    assert_eq!(saved.ledger.cash, Decimal::from(1_000) - Decimal::from(5) - Decimal::new(5, 2));
+}
+
+/// A venue that rejects every reduce-only order — the shape of `-2022
+/// ReduceOnly Order is rejected` after the position was already closed — and
+/// still reports the trade that filled it.
+struct FailingCloseExec {
+    fill: Option<VenueFill>,
+    orders: Mutex<Vec<OrderReq>>,
+    error: String,
+}
+
+#[async_trait]
+impl Executor for FailingCloseExec {
+    async fn place(&self, req: OrderReq) -> Result<Fill, ExchangeError> {
+        self.orders.lock().unwrap().push(req);
+        Err(ExchangeError::Other(self.error.clone()))
+    }
+
+    async fn last_fill(&self, _symbol: &str) -> Result<Option<VenueFill>, ExchangeError> {
+        Ok(self.fill.clone())
+    }
+}
+
+async fn close_fixture(fill: Option<VenueFill>) -> (Arc<Memory>, QueenLoop, Arc<FailingCloseExec>) {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    memory
+        .upsert_thesis(&Thesis {
+            id: 0,
+            coin: "BTCUSDT".into(),
+            side: "long".into(),
+            thesis: "t".into(),
+            invalidation: "i".into(),
+            edge_class: "trend".into(),
+            created: 0,
+            closed: false,
+            confidence: 0.6,
+        })
+        .unwrap();
+    let exec = Arc::new(FailingCloseExec {
+        fill,
+        orders: Mutex::new(Vec::new()),
+        error: REDUCE_ONLY_REJECTED.into(),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![close(1)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    *queen.ledger.write().await = Ledger {
+        cash: Decimal::from(1_000),
+        margin_used: Decimal::ZERO,
+        positions: HashMap::from([(
+            "BTCUSDT".to_string(),
+            position(
+                "BTCUSDT",
+                Decimal::ONE,
+                Decimal::from(100),
+                Some(Decimal::from(90)),
+            ),
+        )]),
+    };
+    (memory, queen, exec)
+}
+
+const REDUCE_ONLY_REJECTED: &str =
+    "binance /fapi/v1/order 400 Bad Request: {\"code\":-2022,\"msg\":\"ReduceOnly Order is rejected.\"}";
+
+fn venue_fill(qty: Decimal, price: Decimal, ts_ms: i64) -> VenueFill {
+    VenueFill {
+        symbol: "BTCUSDT".into(),
+        side: Side::Short,
+        qty,
+        price,
+        fee: Decimal::new(5, 2),
+        ts_ms,
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_reduce_only_close_is_booked_from_the_venue_fill() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let (memory, queen, exec) =
+        close_fixture(Some(venue_fill(Decimal::ONE, Decimal::from(95), now))).await;
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        queen.ledger.read().await.positions.is_empty(),
+        "the close must land"
+    );
+    assert_eq!(memory.closed_count().unwrap(), 1, "the trade must be recorded");
+    assert_eq!(
+        memory.calibration_rows(4).unwrap().len(),
+        1,
+        "and scored"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        !vetoes.iter().any(|e| e.text.contains("ReduceOnly")),
+        "a filled close is not an exec error: {vetoes:?}"
+    );
+    assert_eq!(
+        memory
+            .recent_journal_kinds(&["close_recovered"], 5)
+            .unwrap()
+            .len(),
+        1,
+        "the recovery is journalled"
+    );
+    assert_eq!(exec.orders.lock().unwrap().len(), 1, "one close attempt");
+}
+
+#[tokio::test]
+async fn a_stale_last_fill_does_not_book_the_close() {
+    let stale = chrono::Utc::now().timestamp_millis() - 600_000;
+    let (memory, queen, _) =
+        close_fixture(Some(venue_fill(Decimal::ONE, Decimal::from(95), stale))).await;
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        queen.ledger.read().await.positions.contains_key("BTCUSDT"),
+        "an old fill is not this close"
+    );
+    assert_eq!(memory.closed_count().unwrap(), 0);
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes.iter().any(|e| e.text.contains("ReduceOnly")),
+        "the rejection stands when the fill is stale: {vetoes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_partial_recovery_does_not_close_the_thesis() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let (memory, queen, _) =
+        close_fixture(Some(venue_fill(Decimal::new(4, 1), Decimal::from(95), now))).await;
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let positions = queen.ledger.read().await.positions.clone();
+    let left = positions.get("BTCUSDT").expect("a remainder").qty;
+    assert_eq!(left, Decimal::new(6, 1), "0.4 of 1.0 leaves 0.6");
+    assert_eq!(memory.closed_count().unwrap(), 0, "a trim is not a close");
+    assert_eq!(
+        memory.calibration_rows(4).unwrap().len(),
+        0,
+        "a trim does not score the entry"
+    );
+    let trades = memory.closed_trades(10).unwrap();
+    assert_eq!(trades.len(), 1, "but it is attributed");
+    assert!(trades[0].partial, "as a partial, not a close");
+}
+
+/// A venue the engine only ever reads: it reports whatever book the test
+/// wants and records every order it is asked to place.
+struct FlatAccountExec {
+    fill: Option<VenueFill>,
+    account: VenueAccount,
+    places: Mutex<Vec<OrderReq>>,
+    syncs: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Executor for FlatAccountExec {
+    async fn place(&self, req: OrderReq) -> Result<Fill, ExchangeError> {
+        self.places.lock().unwrap().push(req);
+        Err(ExchangeError::Other("no orders".into()))
+    }
+
+    fn has_venue(&self) -> bool {
+        true
+    }
+
+    async fn account(&self) -> Result<Option<VenueAccount>, ExchangeError> {
+        Ok(Some(self.account.clone()))
+    }
+
+    async fn last_fill(&self, _symbol: &str) -> Result<Option<VenueFill>, ExchangeError> {
+        Ok(self.fill.clone())
+    }
+
+    async fn sync_protection(
+        &self,
+        symbol: &str,
+        _side: Side,
+        _qty: Decimal,
+        _stop_px: Option<Decimal>,
+        _take_profit_px: Option<Decimal>,
+    ) -> Result<(), ExchangeError> {
+        self.syncs.lock().unwrap().push(symbol.to_string());
+        Ok(())
+    }
+}
+
+fn venue_account(wallet: i64) -> VenueAccount {
+    VenueAccount {
+        wallet: Decimal::from(wallet),
+        equity: Decimal::from(wallet),
+        positions: Vec::new(),
+        orphan_orders: Vec::new(),
+    }
+}
+
+fn live_queen(memory: Arc<Memory>, exec: Arc<dyn Executor>) -> QueenLoop {
+    QueenLoop::new(
+        memory,
+        exec,
+        Box::new(FakeMaker(QueenDecision::hold("x"))),
+        LoopConfig {
+            agent_enabled: true,
+            max_positions: 10,
+            mode: "live".into(),
+            ..LoopConfig::default()
+        },
+    )
+}
+
+fn local_book(cash: i64, positions: Vec<Position>) -> Ledger {
+    Ledger {
+        cash: Decimal::from(cash),
+        margin_used: Decimal::ZERO,
+        positions: positions
+            .into_iter()
+            .map(|p| (p.symbol.clone(), p))
+            .collect(),
+    }
+}
+
+#[tokio::test]
+async fn reconcile_books_a_position_the_venue_closed() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(FlatAccountExec {
+        fill: Some(VenueFill {
+            symbol: "BTCUSDT".into(),
+            side: Side::Short,
+            qty: Decimal::ONE,
+            price: Decimal::from(75),
+            fee: Decimal::ZERO,
+            ts_ms: chrono::Utc::now().timestamp_millis(),
+        }),
+        account: venue_account(975),
+        places: Mutex::new(Vec::new()),
+        syncs: Mutex::new(Vec::new()),
+    });
+    let queen = live_queen(memory.clone(), exec);
+    *queen.ledger.write().await =
+        local_book(1_000, vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)]);
+
+    assert!(queen.reconcile().await);
+
+    assert_eq!(memory.closed_count().unwrap(), 1, "the vanished close is booked");
+    assert_eq!(queen.ledger.read().await.cash, Decimal::from(975));
+    assert!(queen.ledger.read().await.positions.is_empty());
+    let rows = memory.recent_journal(10, None).unwrap();
+    assert!(
+        !rows.iter().any(|e| e.text.contains("unbooked_pnl")),
+        "a booked close is not unbooked: {rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn reconcile_without_a_fill_reports_unbooked_pnl() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(FlatAccountExec {
+        fill: None,
+        account: venue_account(975),
+        places: Mutex::new(Vec::new()),
+        syncs: Mutex::new(Vec::new()),
+    });
+    let queen = live_queen(memory.clone(), exec);
+    *queen.ledger.write().await =
+        local_book(1_000, vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)]);
+
+    assert!(queen.reconcile().await);
+
+    assert_eq!(memory.closed_count().unwrap(), 0, "nothing was booked");
+    assert_eq!(queen.ledger.read().await.cash, Decimal::from(975));
+    let rows = memory.recent_journal(10, None).unwrap();
+    assert!(
+        rows.iter().any(|e| e.text.contains("unbooked_pnl")),
+        "the loss must not disappear: {rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_guard_close_is_not_booked_again_by_reconcile() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(FlatAccountExec {
+        fill: Some(VenueFill {
+            symbol: "BTCUSDT".into(),
+            side: Side::Short,
+            qty: Decimal::ONE,
+            price: Decimal::from(75),
+            fee: Decimal::ZERO,
+            ts_ms: chrono::Utc::now().timestamp_millis(),
+        }),
+        account: venue_account(975),
+        places: Mutex::new(Vec::new()),
+        syncs: Mutex::new(Vec::new()),
+    });
+    let queen = live_queen(memory.clone(), exec);
+    // The guard already booked the close: the local book is flat and its cash
+    // already carries the loss.
+    *queen.ledger.write().await = local_book(975, Vec::new());
+
+    assert!(queen.reconcile().await);
+
+    assert_eq!(memory.closed_count().unwrap(), 0, "already booked");
+    assert!(memory.closed_trades(10).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn two_vanished_positions_are_not_attributed_to_one() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(FlatAccountExec {
+        fill: None,
+        account: venue_account(940),
+        places: Mutex::new(Vec::new()),
+        syncs: Mutex::new(Vec::new()),
+    });
+    let queen = live_queen(memory.clone(), exec);
+    *queen.ledger.write().await = local_book(
+        1_000,
+        vec![
+            position("BTCUSDT", Decimal::ONE, Decimal::from(100), None),
+            Position {
+                side: Side::Short,
+                qty: Decimal::ONE,
+                ..position("ETHUSDT", Decimal::ONE, Decimal::from(100), None)
+            },
+        ],
+    );
+
+    assert!(queen.reconcile().await);
+
+    assert_eq!(memory.closed_count().unwrap(), 0);
+    assert_eq!(queen.ledger.read().await.cash, Decimal::from(940));
+    let rows = memory.recent_journal(10, None).unwrap();
+    let unbooked = rows
+        .iter()
+        .find(|e| e.text.contains("unbooked_pnl"))
+        .expect("one unbooked row");
+    assert!(unbooked.text.contains("BTCUSDT"), "{}", unbooked.text);
+    assert!(unbooked.text.contains("ETHUSDT"), "{}", unbooked.text);
+    assert!(unbooked.text.contains("-60"), "the total: {}", unbooked.text);
+}
+
+#[tokio::test]
+async fn booking_a_vanished_position_places_no_market_order() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(FlatAccountExec {
+        fill: Some(VenueFill {
+            symbol: "BTCUSDT".into(),
+            side: Side::Short,
+            qty: Decimal::ONE,
+            price: Decimal::from(75),
+            fee: Decimal::ZERO,
+            ts_ms: chrono::Utc::now().timestamp_millis(),
+        }),
+        account: venue_account(975),
+        places: Mutex::new(Vec::new()),
+        syncs: Mutex::new(Vec::new()),
+    });
+    let queen = live_queen(memory.clone(), exec.clone());
+    *queen.ledger.write().await =
+        local_book(1_000, vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)]);
+
+    assert!(queen.reconcile().await);
+
+    assert!(
+        exec.places.lock().unwrap().is_empty(),
+        "a reconcile never places an order"
+    );
+    assert!(
+        exec.syncs.lock().unwrap().iter().any(|s| s == "BTCUSDT"),
+        "the flat coin's resting legs are cancelled"
+    );
+}
+
+fn eth_short_without_a_stop() -> VenuePosition {
+    VenuePosition {
+        symbol: "ETHUSDT".into(),
+        side: Side::Short,
+        qty: Decimal::new(1692, 3),
+        entry: Decimal::from(2_125),
+        leverage: 3.0,
+        stop_px: None,
+        take_profit_px: None,
+    }
+}
+
+#[tokio::test]
+async fn an_adopted_position_without_a_stop_is_reported() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(FlatAccountExec {
+        fill: None,
+        account: VenueAccount {
+            wallet: Decimal::from(1_000),
+            equity: Decimal::from(1_000),
+            positions: vec![eth_short_without_a_stop()],
+            orphan_orders: Vec::new(),
+        },
+        places: Mutex::new(Vec::new()),
+        syncs: Mutex::new(Vec::new()),
+    });
+    let queen = live_queen(memory.clone(), exec);
+
+    assert!(queen.reconcile().await);
+
+    let rows = memory.recent_journal(10, None).unwrap();
+    assert!(
+        rows.iter().any(|e| e.text.contains("protection_gap")),
+        "an unprotected position must be visible: {rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_same_gap_produces_stable_alert_text() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(FlatAccountExec {
+        fill: None,
+        account: VenueAccount {
+            wallet: Decimal::from(1_000),
+            equity: Decimal::from(1_000),
+            positions: vec![
+                eth_short_without_a_stop(),
+                VenuePosition {
+                    symbol: "BTCUSDT".into(),
+                    ..eth_short_without_a_stop()
+                },
+            ],
+            orphan_orders: Vec::new(),
+        },
+        places: Mutex::new(Vec::new()),
+        syncs: Mutex::new(Vec::new()),
+    });
+    let queen = live_queen(memory.clone(), exec);
+
+    assert!(queen.reconcile().await);
+    assert!(queen.reconcile().await);
+
+    let texts: Vec<String> = memory
+        .recent_journal(10, None)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.text.contains("protection_gap"))
+        .map(|e| e.text)
+        .collect();
+    assert_eq!(texts.len(), 2, "the gap is reported on both reconciles");
+    assert_eq!(texts[0], texts[1], "identical text, so dedupe can work");
+    assert!(
+        texts[0].find("BTCUSDT").unwrap() < texts[0].find("ETHUSDT").unwrap(),
+        "sorted by symbol: {}",
+        texts[0]
+    );
+}
+
+/// Two channels support a short and the price-structure worker reports where
+/// in the 1h range the entry sits.
+struct RangeChaseShorts {
+    range_pos_1h: f64,
+}
+
+#[async_trait]
+impl autobees::agent::workers::WorkerService for RangeChaseShorts {
+    async fn spawn(
+        &self,
+        spec: autobees::agent::workers::WorkerSpec,
+        _ctx: &ToolCtx<'_>,
+    ) -> autobees::agent::workers::WorkerMemo {
+        let numbers = match spec.name.as_str() {
+            "price-structure" => HashMap::from([
+                ("trend".to_string(), -1.0),
+                ("range_pos_1h".to_string(), self.range_pos_1h),
+            ]),
+            "positioning" => HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
+            _ => HashMap::from([("news_sentiment".to_string(), 0.0)]),
+        };
+        autobees::agent::workers::WorkerMemo {
+            name: spec.name,
+            findings: "stub".into(),
+            numbers,
+            confidence: 0.8,
+            coin: spec.coin,
+            ..Default::default()
+        }
+    }
+}
+
+async fn range_chase_cycle(
+    range_pos_1h: f64,
+) -> (Arc<Memory>, Arc<RecordingExec>, QueenLoop) {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open_short(50)],
+            rationale: "short".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(RangeChaseShorts { range_pos_1h }));
+    (memory, exec, queen)
+}
+
+#[tokio::test]
+async fn a_short_at_the_range_low_is_vetoed() {
+    let (memory, exec, queen) = range_chase_cycle(0.09).await;
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "the chase must not be placed"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes.iter().any(|e| e.text.contains("range extreme")),
+        "the veto must name the range: {vetoes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_short_mid_range_is_not_vetoed() {
+    let (memory, exec, queen) = range_chase_cycle(0.35).await;
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "a mid-range short is entitled to be placed"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        !vetoes.iter().any(|e| e.text.contains("range extreme")),
+        "{vetoes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_range_reading_does_not_veto_a_short() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open_short(50)],
+            rationale: "short".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(MissingRangeWorkers));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "missing evidence is not a chase"
+    );
+}
+
+/// Two channels support a short; the price-structure worker reports no range.
+struct MissingRangeWorkers;
+
+#[async_trait]
+impl autobees::agent::workers::WorkerService for MissingRangeWorkers {
+    async fn spawn(
+        &self,
+        spec: autobees::agent::workers::WorkerSpec,
+        _ctx: &ToolCtx<'_>,
+    ) -> autobees::agent::workers::WorkerMemo {
+        let numbers = match spec.name.as_str() {
+            "price-structure" => HashMap::from([("trend".to_string(), -1.0)]),
+            "positioning" => HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
+            _ => HashMap::from([("news_sentiment".to_string(), 0.0)]),
+        };
+        autobees::agent::workers::WorkerMemo {
+            name: spec.name,
+            findings: "stub".into(),
+            numbers,
+            confidence: 0.8,
+            coin: spec.coin,
+            ..Default::default()
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_zero_hit_record_halves_the_risk_cap() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    for _ in 0..3 {
+        memory.append_calibration(0.6, 0.0, 0.36).unwrap();
+        memory
+            .record_trade("BTCUSDT", "trend", Decimal::from(-10))
+            .unwrap();
+    }
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(75)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+
+    // The risk check is skipped at zero equity, so the book has to hold cash
+    // for the cap to mean anything.
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+    // 75 notional at 100 with the fixture's stop at 90 is 7.5 of risk, 0.75%
+    // of 1_000 equity: it fits the full 1% cap and not the halved 0.5% cap.
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "the halved cap must refuse it"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes.iter().any(|e| e.text == "risk_too_high"),
+        "{vetoes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_winning_record_keeps_the_full_risk_cap() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    for _ in 0..3 {
+        memory.append_calibration(0.6, 1.0, 0.16).unwrap();
+        memory
+            .record_trade("BTCUSDT", "trend", Decimal::from(10))
+            .unwrap();
+    }
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(75)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "a record that has not degraded earns the full cap"
+    );
+}
+
+/// A live book with a zero-hit record, beside a paper record that hit. The
+/// live handle carries the paper weight, so the Queen is not sentenced to the
+/// halved cap for a record that is only three trades old.
+#[tokio::test]
+async fn paper_wins_keep_the_live_risk_cap_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.sqlite");
+    let memory = Arc::new(
+        Memory::open_with_mode(&path, "live")
+            .unwrap()
+            .with_paper_weight(0.3),
+    );
+    let paper = Memory::open_with_mode(&path, "paper").unwrap();
+    for _ in 0..3 {
+        memory.append_calibration(0.6, 0.0, 0.36).unwrap();
+        memory
+            .record_trade("BTCUSDT", "trend", Decimal::from(-10))
+            .unwrap();
+    }
+    for _ in 0..27 {
+        paper.append_calibration(0.5, 1.0, 0.25).unwrap();
+    }
+
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(75)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "paper's hits keep the full cap on a three-trade live record"
+    );
+}
+
+/// The live record alone would not trigger a playbook rewrite: five trades at
+/// Brier 0.30 against a 0.35 threshold, below the ten-trade cadence. Pooled
+/// with paper's 27 rows at 0.45 the Brier crosses the threshold, and the
+/// proposal is made — this is D7's second consumer.
+#[tokio::test]
+async fn paper_degradation_can_force_a_live_playbook_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.sqlite");
+    let memory = Arc::new(
+        Memory::open_with_mode(&path, "live")
+            .unwrap()
+            .with_paper_weight(0.3),
+    );
+    let paper = Memory::open_with_mode(&path, "paper").unwrap();
+    for _ in 0..5 {
+        memory.append_calibration(0.6, 0.0, 0.30).unwrap();
+        memory
+            .record_trade("BTCUSDT", "trend", Decimal::from(-10))
+            .unwrap();
+    }
+    for _ in 0..27 {
+        paper.append_calibration(0.5, 0.0, 0.45).unwrap();
+    }
+    let proposals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let maker = EvolvingMaker {
+        // The shadow replay asks for one candidate decision per window slot.
+        cand: Mutex::new(VecDeque::from([QueenDecision::hold("candidate")])),
+        proposals: proposals.clone(),
+    };
+    let queen = QueenLoop::new(
+        memory.clone(),
+        Arc::new(NoopExec),
+        Box::new(maker),
+        LoopConfig {
+            agent_enabled: true,
+            max_positions: 10,
+            shadow_trades: 1,
+            ..LoopConfig::default()
+        },
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    assert_eq!(
+        proposals.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "the pooled brier must open the proposal path"
+    );
+}
+
+
+#[tokio::test]
+async fn a_live_only_record_does_not_force_a_playbook_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.sqlite");
+    let memory = Arc::new(Memory::open_with_mode(&path, "live").unwrap());
+    for _ in 0..5 {
+        memory.append_calibration(0.6, 0.0, 0.30).unwrap();
+        memory
+            .record_trade("BTCUSDT", "trend", Decimal::from(-10))
+            .unwrap();
+    }
+    let proposals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let maker = EvolvingMaker {
+        cand: Mutex::new(VecDeque::new()),
+        proposals: proposals.clone(),
+    };
+    let queen = QueenLoop::new(
+        memory.clone(),
+        Arc::new(NoopExec),
+        Box::new(maker),
+        LoopConfig {
+            agent_enabled: true,
+            max_positions: 10,
+            ..LoopConfig::default()
+        },
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    assert_eq!(
+        proposals.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "the same live record without the paper prior is not degraded"
+    );
+}
+
+/// A close that failed for some other reason must not be booked from an older
+/// fill that happens to sit inside the recovery window.
+#[tokio::test]
+async fn a_generic_close_failure_does_not_book_an_old_fill() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    memory
+        .upsert_thesis(&Thesis {
+            id: 0,
+            coin: "BTCUSDT".into(),
+            side: "long".into(),
+            thesis: "t".into(),
+            invalidation: "i".into(),
+            edge_class: "trend".into(),
+            created: 0,
+            closed: false,
+            confidence: 0.6,
+        })
+        .unwrap();
+    let exec = Arc::new(FailingCloseExec {
+        fill: Some(venue_fill(Decimal::new(4, 1), Decimal::from(95), now)),
+        orders: Mutex::new(Vec::new()),
+        error: "binance /fapi/v1/order 503 Service Unavailable".into(),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![close(1)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    *queen.ledger.write().await = local_book(
+        1_000,
+        vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)],
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        queen.ledger.read().await.positions.get("BTCUSDT").map(|p| p.qty),
+        Some(Decimal::ONE),
+        "a 503 is not evidence that the close filled"
+    );
+    assert_eq!(memory.closed_count().unwrap(), 0);
+}

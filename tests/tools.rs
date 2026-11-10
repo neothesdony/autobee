@@ -1,0 +1,806 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+
+use async_trait::async_trait;
+use autobees::agent::memory::Memory;
+use autobees::agent::perception::{ChoiceOutcome, FakeJudge};
+use autobees::agent::tools::{ToolCtx, ToolErrorCode, ToolName, call_named, worker_default_tools};
+use autobees::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
+use autobees::archive::{Archive, utc_day};
+use autobees::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketApi, Ticker};
+use autobees::ledger::Ledger;
+use autobees::market::rss_news::{Headline, NewsApi, NewsReading, now_secs};
+use rust_decimal::Decimal;
+use serde_json::json;
+use tempfile::tempdir;
+
+#[derive(Default)]
+struct StubWorkers {
+    seen: Mutex<Vec<WorkerSpec>>,
+}
+
+#[async_trait]
+impl WorkerService for StubWorkers {
+    async fn spawn(&self, spec: WorkerSpec, _ctx: &ToolCtx<'_>) -> WorkerMemo {
+        self.seen.lock().unwrap().push(spec.clone());
+        WorkerMemo {
+            name: spec.name,
+            findings: "ok".into(),
+            ..Default::default()
+        }
+    }
+}
+
+struct StubNews;
+
+#[async_trait]
+impl NewsApi for StubNews {
+    async fn headlines(&self) -> Vec<Headline> {
+        vec![Headline {
+            title: "BTC breaks out on ETF inflow".into(),
+            ts: now_secs(),
+        }]
+    }
+    async fn reading(&self, coins: &[String]) -> HashMap<String, NewsReading> {
+        coins
+            .iter()
+            .map(|coin| {
+                (
+                    coin.clone(),
+                    NewsReading {
+                        mentions: vec![1, 0, 0],
+                        sentiment: Some(0.5),
+                        coin: Some(coin.clone()),
+                        source: Some("keyword".into()),
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+/// A provider that computes the reading the way the real one does, so the
+/// per-coin behaviour is exercised rather than stubbed away.
+struct RealNews;
+
+#[async_trait]
+impl NewsApi for RealNews {
+    async fn headlines(&self) -> Vec<Headline> {
+        vec![
+            Headline {
+                title: "BTC breaks out on ETF inflow".into(),
+                ts: now_secs(),
+            },
+            Headline {
+                title: "Ethereum ETF approved by SEC".into(),
+                ts: now_secs(),
+            },
+        ]
+    }
+    async fn reading(&self, coins: &[String]) -> HashMap<String, NewsReading> {
+        autobees::market::rss_news::deterministic_readings(
+            &self.headlines().await,
+            coins,
+            now_secs(),
+            24,
+        )
+    }
+}
+
+struct StubMarket;
+
+#[async_trait]
+impl MarketApi for StubMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        _interval: &str,
+        limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        Ok((0..limit)
+            .map(|i| Candle {
+                open_time: i64::try_from(i).unwrap_or(i64::MAX),
+                open: Decimal::ONE,
+                high: Decimal::ONE,
+                low: Decimal::ONE,
+                close: Decimal::ONE,
+                volume: Decimal::ONE,
+            })
+            .collect())
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+            .into_iter()
+            .map(|symbol| Instrument {
+                symbol: symbol.into(),
+                min_notional: Decimal::from(5),
+                lot_size: Decimal::new(1, 3),
+                tick_size: Decimal::new(1, 1),
+            })
+            .collect())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::new(1, 4),
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::from(1000))
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(100),
+            mark: None,
+        })
+    }
+}
+
+fn ctx<'a, M: MarketApi + 'a>(
+    memory: &'a Memory,
+    market: &'a M,
+    ledger: &'a Ledger,
+    marks: &'a HashMap<String, Decimal>,
+) -> ToolCtx<'a> {
+    ToolCtx {
+        trend_cal: None,
+        memory,
+        market: Some(market),
+        executor: None,
+        ledger,
+        marks,
+        worker: false,
+        workers: None,
+        news: None,
+        archive: None,
+        spawned: None,
+        max_workers: 0,
+        universe_max: 0,
+        bus: None,
+        judge: None,
+        playbook_auto_approve: false,
+    }
+}
+
+#[tokio::test]
+async fn market_returns_candles() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ctx(&memory, &market, &ledger, &marks);
+
+    let out = call_named(
+        "market",
+        json!({"coin": "BTCUSDT", "tf": "15m", "n": 10}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.0.as_array().unwrap().len(), 10);
+}
+
+#[tokio::test]
+async fn universe_returns_every_instrument_by_default() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ctx(&memory, &market, &ledger, &marks);
+
+    let out = call_named("universe", json!({}), &ctx).await.unwrap();
+    assert_eq!(out.0.as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn universe_respects_universe_max() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.universe_max = 2;
+
+    let out = call_named("universe", json!({}), &ctx).await.unwrap();
+    let instruments = out.0.as_array().unwrap();
+    assert_eq!(instruments.len(), 2);
+    assert_eq!(instruments[1]["symbol"], "ETHUSDT");
+}
+
+/// A market whose `exchangeInfo` order is deliberately not volume order.
+struct VolumeMarket;
+
+#[async_trait]
+impl MarketApi for VolumeMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        _interval: &str,
+        limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        Ok((0..limit)
+            .map(|i| Candle {
+                open_time: i64::try_from(i).unwrap_or(i64::MAX),
+                open: Decimal::ONE,
+                high: Decimal::ONE,
+                low: Decimal::ONE,
+                close: Decimal::ONE,
+                volume: Decimal::ONE,
+            })
+            .collect())
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+            .into_iter()
+            .map(|symbol| Instrument {
+                symbol: symbol.into(),
+                min_notional: Decimal::from(5),
+                lot_size: Decimal::new(1, 3),
+                tick_size: Decimal::new(1, 1),
+            })
+            .collect())
+    }
+
+    async fn quote_volumes(&self) -> Result<HashMap<String, Decimal>, ExchangeError> {
+        Ok(HashMap::from([
+            ("BTCUSDT".to_string(), Decimal::from(100)),
+            ("ETHUSDT".to_string(), Decimal::from(200)),
+            ("SOLUSDT".to_string(), Decimal::from(300)),
+        ]))
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(100),
+            mark: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn universe_ranks_by_quote_volume() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = VolumeMarket;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.universe_max = 2;
+
+    let out = call_named("universe", json!({}), &ctx).await.unwrap();
+    let symbols: Vec<&str> = out
+        .0
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|instrument| instrument["symbol"].as_str().unwrap())
+        .collect();
+    assert_eq!(symbols, vec!["SOLUSDT", "ETHUSDT"]);
+}
+
+#[tokio::test]
+async fn order_is_not_a_model_tool_even_with_an_executor() {
+    use autobees::exchange::types::Executor;
+    use autobees::exec::SimExecutor;
+    use std::sync::Arc;
+
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let exec: Arc<dyn Executor> = Arc::new(SimExecutor::new(HashMap::new()));
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.executor = Some(exec.as_ref());
+
+    let err = call_named(
+        "order",
+        json!({"coin": "BTCUSDT", "side": "long", "notional": "100"}),
+        &ctx,
+    )
+    .await
+    .unwrap_err();
+    // The trust boundary is the point: an order has to come back as a
+    // decision action so the code can validate it first.
+    assert_eq!(err.code, ToolErrorCode::NotAvailable);
+    assert!(err.message.contains("not a model tool"));
+}
+
+#[tokio::test]
+async fn unknown_tool() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ctx(&memory, &market, &ledger, &marks);
+
+    let err = call_named("nope", json!({}), &ctx).await.unwrap_err();
+    assert_eq!(err.code, ToolErrorCode::UnknownTool);
+}
+
+#[tokio::test]
+async fn indicators_compute_from_candles() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ctx(&memory, &market, &ledger, &marks);
+
+    let out = call_named("indicators", json!({"coin": "BTCUSDT"}), &ctx)
+        .await
+        .unwrap();
+    assert!(out.0["sma20"].is_string());
+    assert!(out.0["rsi14"].is_string());
+}
+
+#[tokio::test]
+async fn calibration_returns_the_summary() {
+    let memory = Memory::in_memory().unwrap();
+    memory.append_calibration(0.7, 1.0, 0.09).unwrap();
+    memory.append_calibration(0.3, 0.0, 0.09).unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ctx(&memory, &market, &ledger, &marks);
+
+    let out = call_named("calibration", json!({}), &ctx).await.unwrap();
+    assert_eq!(out.0["samples"], 2);
+    assert!((out.0["mean_brier"].as_f64().unwrap() - 0.09).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn news_is_an_empty_feed_without_a_provider() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ctx(&memory, &market, &ledger, &marks);
+
+    let out = call_named("news", json!({"coin": "BTCUSDT"}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(out.0["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn playbook_write_stores_an_inactive_candidate() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ctx(&memory, &market, &ledger, &marks);
+
+    let out = call_named(
+        "playbook_write",
+        json!({"body": "## edge_thesis\nfunding flips\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n", "reason": "better", "evidence": ["t1"]}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.0["version"], 1);
+    assert_eq!(out.0["active"], false);
+    assert_eq!(memory.current_playbook().unwrap().version, 0);
+}
+
+#[tokio::test]
+async fn playbook_write_ignores_auto_approve_for_queen_proposals() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.playbook_auto_approve = true;
+
+    let out = call_named(
+        "playbook_write",
+        json!({"body": "## edge_thesis\nfunding flips\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n", "reason": "better"}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(out.0["version"], 1);
+    assert_eq!(out.0["active"], false);
+    assert_eq!(memory.current_playbook().unwrap().version, 0);
+}
+
+#[tokio::test]
+async fn news_uses_the_rss_provider_when_present() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = StubNews;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+
+    let out = call_named("news", json!({"coin": "BTCUSDT"}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(out.0["items"].as_array().unwrap().len(), 1);
+    assert_eq!(out.0["items"][0]["title"], "BTC breaks out on ETF inflow");
+    assert_eq!(out.0["reading"]["BTCUSDT"]["sentiment"], 0.5);
+}
+
+#[tokio::test]
+async fn market_call_is_archived() {
+    let dir = tempdir().unwrap();
+    let archive = Archive::new(dir.path(), "paper", 365);
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.archive = Some(&archive);
+
+    call_named(
+        "market",
+        json!({"coin": "BTCUSDT", "tf": "15m", "n": 3}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+
+    let path = dir
+        .path()
+        .join(format!("market-paper/candles-{}.jsonl", utc_day()));
+    assert!(path.exists());
+    let body = std::fs::read_to_string(path).unwrap();
+    assert!(body.contains("BTCUSDT"));
+}
+
+#[tokio::test]
+async fn worker_per_decision_cap_is_enforced() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let service = StubWorkers::default();
+    let counter = AtomicUsize::new(0);
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.workers = Some(&service);
+    ctx.spawned = Some(&counter);
+    ctx.max_workers = 1;
+
+    call_named("spawn_worker", json!({"name": "a", "question": "q"}), &ctx)
+        .await
+        .unwrap();
+    let err = call_named("spawn_worker", json!({"name": "b", "question": "q"}), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ToolErrorCode::WorkerCap);
+
+    // A rejected spawn must not consume the per-decision budget.
+    ctx.max_workers = 2;
+    call_named("spawn_worker", json!({"name": "c", "question": "q"}), &ctx)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn spawn_worker_without_tools_gets_read_only_defaults() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let service = StubWorkers::default();
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.workers = Some(&service);
+
+    call_named(
+        "spawn_worker",
+        json!({"name": "scout", "question": "where is funding heading?"}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+
+    let seen = service.seen.lock().unwrap();
+    assert_eq!(seen[0].tools, worker_default_tools());
+    assert!(seen[0].tools.iter().all(|tool| !tool.is_write()));
+}
+
+#[tokio::test]
+async fn spawn_worker_drops_write_tools() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let service = StubWorkers::default();
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.workers = Some(&service);
+
+    call_named(
+        "spawn_worker",
+        json!({
+            "name": "scout",
+            "question": "q",
+            "tools": ["market", "order", "journal_write", "market"]
+        }),
+        &ctx,
+    )
+    .await
+    .unwrap();
+
+    let seen = service.seen.lock().unwrap();
+    assert_eq!(seen[0].tools, vec![ToolName::Market]);
+}
+
+#[tokio::test]
+async fn news_tool_uses_jev_sentiment_when_judge_present() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = StubNews;
+    let judge = FakeJudge {
+        noul_p: 0.8,
+        ..Default::default()
+    };
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+    ctx.judge = Some(&judge);
+
+    let out = call_named("news", json!({}), &ctx).await.unwrap();
+    assert!((out.0["sentiment"].as_f64().unwrap() - 0.8).abs() < 1e-9);
+    assert_eq!(out.0["source"], "jev");
+}
+
+#[tokio::test]
+async fn news_tool_falls_back_when_judge_errors() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = StubNews;
+    let judge = FakeJudge {
+        err: true,
+        ..Default::default()
+    };
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+    ctx.judge = Some(&judge);
+
+    let out = call_named("news", json!({}), &ctx).await.unwrap();
+    assert_eq!(out.0["source"], "keyword");
+    let expected = autobees::market::rss_news::score_headlines("BTC breaks out on ETF inflow");
+    assert!((out.0["sentiment"].as_f64().unwrap() - expected).abs() < 1e-9);
+}
+
+/// The per-coin news reading must be about THAT coin, and must say so.
+/// The flow channel is one of three quorum votes, and it was voting with a
+/// global number copied to every coin.
+#[tokio::test]
+async fn the_per_coin_reading_names_its_coin_and_its_source() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = StubNews;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+
+    let out = call_named("news", json!({"coin": "BTCUSDT"}), &ctx)
+        .await
+        .unwrap();
+
+    assert_eq!(out.0["reading"]["BTCUSDT"]["coin"], "BTCUSDT");
+    assert_eq!(out.0["reading"]["BTCUSDT"]["source"], "keyword");
+    assert_eq!(out.0["coin"], "BTCUSDT");
+    assert_eq!(out.0["source"], "keyword");
+}
+
+/// With a judge, the per-coin reading is the judge's, and the source says
+/// so. The deterministic reading is the fallback, never the first choice.
+#[tokio::test]
+async fn the_per_coin_reading_uses_the_judge_when_one_is_present() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = StubNews;
+    let judge = FakeJudge {
+        choice: Some(ChoiceOutcome {
+            label: "BTC breaks out on ETF inflow".into(),
+            confidence: 0.9,
+            probabilities: HashMap::from([("BTC breaks out on ETF inflow".to_string(), 0.9)]),
+        }),
+        // P(bullish): a clear majority reads as a bullish direction.
+        noul_p: 0.9,
+        ..Default::default()
+    };
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+    ctx.judge = Some(&judge);
+
+    let out = call_named("news", json!({"coin": "BTCUSDT"}), &ctx)
+        .await
+        .unwrap();
+
+    assert_eq!(out.0["reading"]["BTCUSDT"]["source"], "jev");
+    assert_eq!(out.0["source"], "jev");
+    // The reading is a DIRECTION: +1 for bullish, -1 for bearish, 0 for
+    // neutral. The quorum signs it, so a relevance probability here would
+    // make every mentioned coin vote bullish.
+    let sentiment = out.0["reading"]["BTCUSDT"]["sentiment"].as_f64().unwrap();
+    assert!((sentiment - 1.0).abs() < 1e-9, "got {sentiment}");
+}
+
+/// A coin the feed says nothing about reads NEUTRAL even when a judge is
+/// present: there is nothing to judge, so the deterministic reading stands,
+/// and the deterministic reading is per-coin.
+#[tokio::test]
+async fn a_coin_with_no_headlines_reads_neutral_with_a_judge_present() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = RealNews;
+    let judge = FakeJudge {
+        noul_p: 0.9,
+        ..Default::default()
+    };
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+    ctx.judge = Some(&judge);
+
+    let out = call_named("news", json!({"coin": "XMRUSDT"}), &ctx)
+        .await
+        .unwrap();
+
+    let sentiment = out.0["reading"]["XMRUSDT"]["sentiment"].as_f64().unwrap();
+    assert_eq!(
+        sentiment, 0.0,
+        "a coin with no news reads neutral, whatever the judge says"
+    );
+}
+
+/// A judge failure falls back to the deterministic reading. It must NOT
+/// read as 0.0, because 0.0 is a real reading ("the channels disagreed")
+/// and a silent abstention would let a broken judge shrink the quorum.
+#[tokio::test]
+async fn a_judge_failure_falls_back_to_the_deterministic_reading() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = RealNews;
+    let judge = FakeJudge {
+        err: true,
+        ..Default::default()
+    };
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+    ctx.judge = Some(&judge);
+
+    let out = call_named("news", json!({"coin": "BTCUSDT"}), &ctx)
+        .await
+        .unwrap();
+
+    assert_eq!(out.0["reading"]["BTCUSDT"]["source"], "keyword");
+    let sentiment = out.0["reading"]["BTCUSDT"]["sentiment"].as_f64().unwrap();
+    assert_ne!(
+        sentiment, 0.0,
+        "the fallback must be the real reading, not a silent abstention"
+    );
+}
+
+/// A coin the feed says nothing about reads NEUTRAL, not a global number
+/// borrowed from another coin. This is the condition that was broken: one
+/// keyword sentiment was computed over the whole feed and copied to every
+/// coin, so a coin with no news at all inherited another's reading.
+#[tokio::test]
+async fn a_coin_with_no_headlines_reads_neutral() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = RealNews;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+
+    // RealNews carries BTC and ETH headlines. XMRUSDT is in neither.
+    let out = call_named("news", json!({"coin": "XMRUSDT"}), &ctx)
+        .await
+        .unwrap();
+
+    let sentiment = out.0["reading"]["XMRUSDT"]["sentiment"].as_f64().unwrap();
+    assert_eq!(
+        sentiment, 0.0,
+        "a coin with no news reads neutral, not another coin's reading"
+    );
+    assert_eq!(out.0["reading"]["XMRUSDT"]["coin"], "XMRUSDT");
+}
+
+/// The brain must not receive every macro headline on a coin call: its
+/// judgment provider only scored the titles that name the coin.
+///
+/// `RealNews` carries two headlines (BTC and Ethereum), so an unfiltered
+/// payload is 2 and the filtered payload is 1. `StubNews` carries only BTC
+/// and would pass either way — do not use it here.
+#[tokio::test]
+async fn news_returns_only_the_headlines_that_name_the_coin() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = RealNews;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+
+    let out = call_named("news", json!({"coin": "BTCUSDT"}), &ctx)
+        .await
+        .unwrap();
+    let items = out.0["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(items[0]["title"].as_str().unwrap().contains("BTC"));
+}
+
+#[tokio::test]
+async fn a_coin_with_no_coverage_returns_no_headlines() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = RealNews;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+
+    let out = call_named("news", json!({"coin": "XMRUSDT"}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(out.0["items"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        out.0["reading"]["XMRUSDT"]["sentiment"].as_f64().unwrap(),
+        0.0
+    );
+}
+
+#[tokio::test]
+async fn the_macro_call_keeps_every_headline() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = RealNews;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+
+    let out = call_named("news", json!({}), &ctx).await.unwrap();
+    assert_eq!(out.0["items"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn usefulness_means_data_not_success() {
+    use autobees::agent::tools::{ToolOutput, returned_data};
+
+    assert!(
+        !returned_data(&ToolOutput(
+            json!({"items": [], "note": "no news provider"})
+        )),
+        "an empty feed is a miss even when the call succeeded"
+    );
+    assert!(!returned_data(&ToolOutput(json!([]))));
+    assert!(!returned_data(&ToolOutput(json!(null))));
+    assert!(!returned_data(&ToolOutput(json!(""))));
+
+    assert!(returned_data(&ToolOutput(
+        json!({"items": [{"title": "x"}]})
+    )));
+    assert!(returned_data(&ToolOutput(
+        json!({"symbol": "BTCUSDT", "rsi": 55.0})
+    )));
+}

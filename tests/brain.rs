@@ -1,0 +1,685 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use autobees::agent::brain::{
+    Budget, ChatMessage, ChatResponse, ChatToolBrain, ChatTransport, Session, ToolCall, Usage,
+};
+use autobees::agent::memory::Memory;
+use autobees::agent::tools::{ToolCtx, ToolName};
+use autobees::agent::types::Action;
+use autobees::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketApi, Ticker};
+use autobees::ledger::Ledger;
+use rust_decimal::Decimal;
+use serde_json::json;
+
+struct StubMarket;
+
+#[async_trait]
+impl MarketApi for StubMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        _interval: &str,
+        limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        Ok((0..limit)
+            .map(|i| Candle {
+                open_time: i64::try_from(i).unwrap_or(i64::MAX),
+                open: Decimal::ONE,
+                high: Decimal::ONE,
+                low: Decimal::ONE,
+                close: Decimal::ONE,
+                volume: Decimal::ONE,
+            })
+            .collect())
+    }
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(100),
+            mark: None,
+        })
+    }
+}
+
+struct FakeTransport {
+    responses: Mutex<VecDeque<ChatResponse>>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ChatTransport for FakeTransport {
+    async fn complete(
+        &self,
+        _model: &str,
+        _messages: &[ChatMessage],
+        _tools: &[serde_json::Value],
+    ) -> Result<ChatResponse, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self
+            .responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("scripted response"))
+    }
+}
+
+fn market_call() -> ToolCall {
+    ToolCall {
+        id: "call-1".into(),
+        name: "market".into(),
+        arguments: json!({"coin": "BTCUSDT", "tf": "15m", "n": 10}),
+    }
+}
+
+fn final_json() -> String {
+    json!({
+        "actions": [{
+            "action": "open",
+            "coin": "BTCUSDT",
+            "side": "long",
+            "size_usd": "100",
+            "leverage": 5,
+            "stop_px": "90",
+            "take_profit_px": null,
+            "edge_class": "funding",
+            "thesis": "funding flip",
+            "invalidation": "funding normalises",
+            "confidence": 0.6,
+            "evidence": ["market"]
+        }],
+        "rationale": "funding edge"
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn tool_loop_runs_and_concludes() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ToolCtx {
+        trend_cal: None,
+        memory: &memory,
+        market: Some(&market),
+        executor: None,
+        ledger: &ledger,
+        marks: &marks,
+        worker: false,
+        workers: None,
+        news: None,
+        archive: None,
+        spawned: None,
+        max_workers: 0,
+        universe_max: 0,
+        bus: None,
+        judge: None,
+        playbook_auto_approve: false,
+    };
+    let transport = FakeTransport {
+        responses: Mutex::new(VecDeque::from(vec![
+            ChatResponse {
+                content: None,
+                tool_calls: vec![market_call()],
+                usage: Usage::default(),
+            },
+            ChatResponse {
+                content: Some(final_json()),
+                tool_calls: Vec::new(),
+                usage: Usage::default(),
+            },
+        ])),
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session {
+        model: "deepseek".into(),
+        system: "you are the queen".into(),
+        messages: Vec::new(),
+    };
+
+    let decision = brain.run(&mut session, Budget { steps: 5 }, &ctx).await;
+
+    assert_eq!(decision.actions.len(), 1);
+    assert_eq!(decision.actions[0].coin.as_deref(), Some("BTCUSDT"));
+    // the tool result was fed back
+    assert!(session.messages.iter().any(|m| m.role == "tool"));
+}
+
+#[tokio::test]
+async fn step_limit_yields_hold() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ToolCtx {
+        trend_cal: None,
+        memory: &memory,
+        market: Some(&market),
+        executor: None,
+        ledger: &ledger,
+        marks: &marks,
+        worker: false,
+        workers: None,
+        news: None,
+        archive: None,
+        spawned: None,
+        max_workers: 0,
+        universe_max: 0,
+        bus: None,
+        judge: None,
+        playbook_auto_approve: false,
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let transport = FakeTransport {
+        responses: Mutex::new(VecDeque::from(vec![
+            ChatResponse {
+                content: None,
+                tool_calls: vec![market_call()],
+                usage: Usage::default(),
+            },
+            ChatResponse {
+                content: None,
+                tool_calls: vec![market_call()],
+                usage: Usage::default(),
+            },
+            ChatResponse {
+                content: None,
+                tool_calls: vec![market_call()],
+                usage: Usage::default(),
+            },
+        ])),
+        calls: calls.clone(),
+    };
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session::default();
+
+    let decision = brain.run(&mut session, Budget { steps: 2 }, &ctx).await;
+
+    assert!(decision.actions.is_empty());
+    assert_eq!(decision.rationale, "step limit");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn malformed_json_yields_hold() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ToolCtx {
+        trend_cal: None,
+        memory: &memory,
+        market: Some(&market),
+        executor: None,
+        ledger: &ledger,
+        marks: &marks,
+        worker: false,
+        workers: None,
+        news: None,
+        archive: None,
+        spawned: None,
+        max_workers: 0,
+        universe_max: 0,
+        bus: None,
+        judge: None,
+        playbook_auto_approve: false,
+    };
+    let transport = FakeTransport {
+        responses: Mutex::new(VecDeque::from(vec![
+            ChatResponse {
+                content: Some("not json at all".into()),
+                tool_calls: Vec::new(),
+                usage: Usage::default(),
+            },
+            ChatResponse {
+                content: Some("still not json".into()),
+                tool_calls: Vec::new(),
+                usage: Usage::default(),
+            },
+        ])),
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let calls = transport.calls.clone();
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session::default();
+
+    let decision = brain.run(&mut session, Budget { steps: 3 }, &ctx).await;
+
+    assert!(decision.actions.is_empty());
+    assert_eq!(decision.rationale, "parse failure");
+    // One normal turn plus one repair turn.
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+fn brain_ctx<'a>(
+    memory: &'a Memory,
+    market: &'a StubMarket,
+    ledger: &'a Ledger,
+    marks: &'a HashMap<String, Decimal>,
+) -> ToolCtx<'a> {
+    ToolCtx {
+        trend_cal: None,
+        memory,
+        market: Some(market),
+        executor: None,
+        ledger,
+        marks,
+        worker: false,
+        workers: None,
+        news: None,
+        archive: None,
+        spawned: None,
+        max_workers: 0,
+        universe_max: 0,
+        bus: None,
+        judge: None,
+        playbook_auto_approve: false,
+    }
+}
+
+#[tokio::test]
+async fn repairs_missing_action_close() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
+    let responses = Mutex::new(VecDeque::from(vec![ChatResponse {
+        content: Some(
+            r#"{"actions":[{"action":"hold","coin":"BTCUSDT","stop_px":"90","evidence":["x"]],"rationale":"hold"}"#
+                .into(),
+        ),
+        tool_calls: Vec::new(),
+        usage: Usage::default(),
+    }]));
+    let transport = FakeTransport {
+        responses,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session::default();
+
+    let decision = brain.run(&mut session, Budget { steps: 3 }, &ctx).await;
+
+    assert_eq!(decision.rationale, "hold");
+    assert_eq!(decision.actions.len(), 1);
+    assert_eq!(decision.actions[0].action, Action::Hold);
+    assert_eq!(decision.actions[0].stop_px, Some(Decimal::from(90)));
+}
+
+#[tokio::test]
+async fn repairs_extra_actions_bracket() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
+    let responses = Mutex::new(VecDeque::from(vec![ChatResponse {
+        content: Some(
+            r#"{"actions":[{"action":"hold","coin":"BTCUSDT","take_profit_px":"110","evidence":["x"]]}],"rationale":"hold"}"#
+                .into(),
+        ),
+        tool_calls: Vec::new(),
+        usage: Usage::default(),
+    }]));
+    let transport = FakeTransport {
+        responses,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session::default();
+
+    let decision = brain.run(&mut session, Budget { steps: 3 }, &ctx).await;
+
+    assert_eq!(decision.rationale, "hold");
+    assert_eq!(decision.actions.len(), 1);
+    assert_eq!(decision.actions[0].take_profit_px, Some(Decimal::from(110)));
+}
+
+#[tokio::test]
+async fn repairs_missing_actions_array_close() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
+    let responses = Mutex::new(VecDeque::from(vec![ChatResponse {
+        content: Some(
+            r#"{"actions":[{"action":"hold","coin":"BTCUSDT","stop_px":"90","evidence":["x"]},"rationale":"hold"}"#
+                .into(),
+        ),
+        tool_calls: Vec::new(),
+        usage: Usage::default(),
+    }]));
+    let transport = FakeTransport {
+        responses,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session::default();
+
+    let decision = brain.run(&mut session, Budget { steps: 3 }, &ctx).await;
+
+    assert_eq!(decision.rationale, "hold");
+    assert_eq!(decision.actions.len(), 1);
+    assert_eq!(decision.actions[0].action, Action::Hold);
+    assert_eq!(decision.actions[0].stop_px, Some(Decimal::from(90)));
+}
+
+#[tokio::test]
+async fn repairs_stray_quote_before_rationale() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
+    let responses = Mutex::new(VecDeque::from(vec![ChatResponse {
+        content: Some(
+            r#"{"actions":[{"action":"hold","coin":"BTCUSDT","stop_px":"82400","take_profit_px":"83200","edge_class":"trend","thesis":"t","invalidation":"i","confidence":0.6,"evidence":["x"]}]","rationale":"hold"}"#
+                .into(),
+        ),
+        tool_calls: Vec::new(),
+        usage: Usage::default(),
+    }]));
+    let transport = FakeTransport {
+        responses,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session::default();
+
+    let decision = brain.run(&mut session, Budget { steps: 3 }, &ctx).await;
+
+    assert_eq!(decision.rationale, "hold");
+    assert_eq!(decision.actions.len(), 1);
+    assert_eq!(decision.actions[0].stop_px, Some(Decimal::from(82400)));
+}
+
+#[tokio::test]
+async fn keeps_rationale_after_early_root_close() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
+    let responses = Mutex::new(VecDeque::from(vec![ChatResponse {
+        content: Some(
+            r#"{"actions":[{"action":"hold","coin":"BTCUSDT","stop_px":"82650","take_profit_px":"83200","edge_class":"trend","thesis":"t","invalidation":"i","confidence":0.55,"evidence":["x"]},{"rationale":"tightened protection only"}"#
+                .into(),
+        ),
+        tool_calls: Vec::new(),
+        usage: Usage::default(),
+    }]));
+    let transport = FakeTransport {
+        responses,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session::default();
+
+    let decision = brain.run(&mut session, Budget { steps: 3 }, &ctx).await;
+
+    assert_eq!(decision.rationale, "tightened protection only");
+    assert_eq!(decision.actions.len(), 1);
+    assert_eq!(decision.actions[0].stop_px, Some(Decimal::from(82650)));
+}
+
+#[tokio::test]
+async fn retries_once_after_invalid_json() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
+    let responses = Mutex::new(VecDeque::from(vec![
+        ChatResponse {
+            content: Some("I will inspect the market.".into()),
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+        },
+        ChatResponse {
+            content: Some(final_json()),
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+        },
+    ]));
+    let transport = FakeTransport {
+        responses,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let calls = transport.calls.clone();
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session::default();
+
+    let decision = brain.run(&mut session, Budget { steps: 3 }, &ctx).await;
+
+    assert_eq!(decision.actions.len(), 1);
+    assert_eq!(decision.actions[0].coin.as_deref(), Some("BTCUSDT"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+type SeenRequests = Arc<Mutex<Vec<(Vec<ChatMessage>, Vec<serde_json::Value>)>>>;
+
+struct CapturingTransport {
+    seen: SeenRequests,
+}
+
+#[async_trait]
+impl ChatTransport for CapturingTransport {
+    async fn complete(
+        &self,
+        _model: &str,
+        messages: &[ChatMessage],
+        tools: &[serde_json::Value],
+    ) -> Result<ChatResponse, String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((messages.to_vec(), tools.to_vec()));
+        Ok(ChatResponse {
+            content: Some(final_json()),
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn request_has_system_wake_and_tool_schema() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ToolCtx {
+        trend_cal: None,
+        memory: &memory,
+        market: Some(&market),
+        executor: None,
+        ledger: &ledger,
+        marks: &marks,
+        worker: false,
+        workers: None,
+        news: None,
+        archive: None,
+        spawned: Some(&AtomicUsize::new(0)),
+        max_workers: 0,
+        universe_max: 0,
+        bus: None,
+        judge: None,
+        playbook_auto_approve: false,
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let brain = ChatToolBrain::new(
+        CapturingTransport { seen: seen.clone() },
+        vec![ToolName::Market],
+    );
+    let mut session = Session {
+        model: "model".into(),
+        system: "SYSTEM PROMPT".into(),
+        messages: Vec::new(),
+    };
+
+    brain.run(&mut session, Budget { steps: 2 }, &ctx).await;
+
+    let seen = seen.lock().unwrap();
+    let (messages, tools) = &seen[0];
+    assert_eq!(messages[0].role, "system");
+    assert_eq!(messages[0].content.as_deref(), Some("SYSTEM PROMPT"));
+    assert_eq!(messages[1].role, "user");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["function"]["name"], "market");
+    assert_eq!(tools[0]["function"]["parameters"]["required"][0], "coin");
+}
+
+#[tokio::test]
+async fn parses_json_after_model_narration() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ToolCtx {
+        trend_cal: None,
+        memory: &memory,
+        market: Some(&market),
+        executor: None,
+        ledger: &ledger,
+        marks: &marks,
+        worker: false,
+        workers: None,
+        news: None,
+        archive: None,
+        spawned: Some(&AtomicUsize::new(0)),
+        max_workers: 0,
+        universe_max: 0,
+        bus: None,
+        judge: None,
+        playbook_auto_approve: false,
+    };
+    let transport = FakeTransport {
+        responses: Mutex::new(VecDeque::from(vec![ChatResponse {
+            content: Some(
+                "I checked the tape.\n\n```json\n{\"actions\":[],\"rationale\":\"no edge\"}\n```"
+                    .into(),
+            ),
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+        }])),
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session {
+        model: "model".into(),
+        system: "SYSTEM".into(),
+        messages: vec![ChatMessage {
+            role: "user".into(),
+            content: Some("wake".into()),
+            ..Default::default()
+        }],
+    };
+    let decision = brain.run(&mut session, Budget { steps: 1 }, &ctx).await;
+    assert!(decision.actions.is_empty());
+    assert_eq!(decision.rationale, "no edge");
+}
+
+struct StepTransport {
+    seen: SeenRequests,
+    responses: Mutex<VecDeque<ChatResponse>>,
+}
+
+#[async_trait]
+impl ChatTransport for StepTransport {
+    async fn complete(
+        &self,
+        _model: &str,
+        messages: &[ChatMessage],
+        tools: &[serde_json::Value],
+    ) -> Result<ChatResponse, String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((messages.to_vec(), tools.to_vec()));
+        Ok(self
+            .responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("scripted response"))
+    }
+}
+
+#[tokio::test]
+async fn final_step_removes_tools_and_asks_for_json() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ToolCtx {
+        trend_cal: None,
+        memory: &memory,
+        market: Some(&market),
+        executor: None,
+        ledger: &ledger,
+        marks: &marks,
+        worker: false,
+        workers: None,
+        news: None,
+        archive: None,
+        spawned: Some(&AtomicUsize::new(0)),
+        max_workers: 0,
+        universe_max: 0,
+        bus: None,
+        judge: None,
+        playbook_auto_approve: false,
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let transport = StepTransport {
+        seen: seen.clone(),
+        responses: Mutex::new(VecDeque::from(vec![
+            ChatResponse {
+                content: None,
+                tool_calls: vec![market_call()],
+                usage: Usage::default(),
+            },
+            ChatResponse {
+                content: Some(final_json()),
+                tool_calls: Vec::new(),
+                usage: Usage::default(),
+            },
+        ])),
+    };
+    let brain = ChatToolBrain::new(transport, vec![ToolName::Market]);
+    let mut session = Session {
+        model: "model".into(),
+        system: "SYSTEM".into(),
+        messages: vec![ChatMessage {
+            role: "user".into(),
+            content: Some("wake".into()),
+            ..Default::default()
+        }],
+    };
+    let decision = brain.run(&mut session, Budget { steps: 2 }, &ctx).await;
+    assert_eq!(decision.actions.len(), 1);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(!seen[0].1.is_empty(), "first step should offer tools");
+    assert!(seen[1].1.is_empty(), "final step should withhold tools");
+    let last = seen[1].0.last().unwrap();
+    assert_eq!(last.role, "user");
+    assert!(last.content.as_deref().unwrap().contains("step budget"));
+}

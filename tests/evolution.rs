@@ -1,0 +1,496 @@
+use autobees::agent::evolution::{
+    PromoMetrics, PromoteDecision, ShadowResult, ShadowWindow, build_promo_metrics, promote,
+    propose_playbook_edit, supersede_due,
+};
+use autobees::agent::memory::{Memory, Playbook};
+use autobees::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
+use rust_decimal::Decimal;
+use std::collections::HashMap;
+
+fn metrics(candidate: i64, current: i64) -> PromoMetrics {
+    PromoMetrics {
+        candidate_expectancy: Decimal::from(candidate),
+        current_expectancy: Decimal::from(current),
+        candidate_drawdown: Decimal::from(20),
+        current_drawdown: Decimal::from(20),
+        account_equity: Decimal::from(1_000),
+        calibration_delta: 0.0,
+        selectivity_delta: 0.0,
+        edge_thesis_edit: false,
+        shifted_window_win: false,
+    }
+}
+
+#[test]
+fn promote_on_better_expectancy() {
+    assert_eq!(promote(2, 1, &metrics(4, 1)), PromoteDecision::Promote);
+}
+
+#[test]
+fn discard_on_worse_expectancy() {
+    assert_eq!(promote(2, 1, &metrics(1, 10)), PromoteDecision::Discard);
+}
+
+#[test]
+fn edge_thesis_shift_window_required() {
+    let mut m = metrics(4, 1);
+    m.edge_thesis_edit = true;
+    m.shifted_window_win = false;
+    assert_eq!(promote(2, 1, &m), PromoteDecision::Discard);
+
+    m.shifted_window_win = true;
+    assert_eq!(promote(2, 1, &m), PromoteDecision::Promote);
+}
+
+/// A live book that never traded has a zero drawdown, and any trade at all
+/// is then "worse" than nothing. The gate must still be able to promote a
+/// candidate that trades.
+#[test]
+fn a_candidate_can_be_promoted_over_an_inactive_live_book() {
+    let mut m = metrics(4, 0);
+    m.candidate_drawdown = Decimal::new(5, 2);
+    m.current_drawdown = Decimal::ZERO;
+    assert_eq!(promote(2, 1, &m), PromoteDecision::Promote);
+}
+
+/// A candidate that risks more than a quarter of the account is refused.
+#[test]
+fn a_much_worse_drawdown_is_still_discarded() {
+    let mut m = metrics(4, 0);
+    m.candidate_drawdown = Decimal::from(500);
+    m.current_drawdown = Decimal::new(5, 2);
+    assert_eq!(promote(2, 1, &m), PromoteDecision::Discard);
+}
+
+#[test]
+fn inactive_version_stored() {
+    let memory = Memory::in_memory().unwrap();
+    memory
+        .save_playbook_version(&Playbook {
+            version: 1,
+            body: "## edge_thesis\nv1\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n".into(),
+            reason: "start".into(),
+            created: 0,
+            active: true,
+        })
+        .unwrap();
+
+    let version = propose_playbook_edit(&memory, "## edge_thesis\nv2\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n", "better", &["trade-1".into()]).unwrap();
+    assert_eq!(version, 2);
+
+    let current = memory.current_playbook().unwrap();
+    assert_eq!(current.version, 1, "proposal must not activate");
+
+    let versions = memory.playbook_versions().unwrap();
+    assert_eq!(versions.len(), 2);
+    assert!(!versions[1].active);
+}
+
+#[test]
+fn shadow_replay_realises_pnl_without_executing() {
+    use autobees::agent::evolution::shadow_run;
+    use autobees::agent::types::{Action, EdgeClass, QueenIntent, Side};
+    use std::collections::HashMap;
+
+    let open = QueenIntent {
+        action: Action::Open,
+        coin: Some("BTCUSDT".into()),
+        side: Some(Side::Long),
+        size_usd: Some(Decimal::from(100)),
+        leverage: Some(1.0),
+        stop_px: None,
+        take_profit_px: None,
+        edge_class: EdgeClass::Funding,
+        thesis: "t".into(),
+        invalidation: "i".into(),
+        confidence: 0.5,
+        evidence: Vec::new(),
+    };
+    let close = QueenIntent {
+        action: Action::Close,
+        size_usd: Some(Decimal::from(110)),
+        side: Some(Side::Long),
+        ..open.clone()
+    };
+    let marks = vec![
+        HashMap::from([("BTCUSDT".to_string(), Decimal::from(100))]),
+        HashMap::from([("BTCUSDT".to_string(), Decimal::from(110))]),
+    ];
+
+    let result = shadow_run(2, 2, &[open, close], &marks, Decimal::from(1_000));
+    assert_eq!(result.trades, 2);
+    assert_eq!(result.pnl, Decimal::from(10));
+    assert_eq!(result.ending_equity, Decimal::from(1_010));
+}
+
+#[test]
+fn build_promo_metrics_prefers_higher_pnl() {
+    let live = ShadowResult {
+        version: 1,
+        trades: 1,
+        starting_equity: Decimal::from(1_000),
+        ending_equity: Decimal::from(1_010),
+        pnl: Decimal::from(10),
+        max_drawdown: Decimal::from(5),
+        intended: Vec::new(),
+        edge_pnl: HashMap::new(),
+        edge_exits: HashMap::new(),
+    };
+    let cand = ShadowResult {
+        version: 2,
+        trades: 1,
+        starting_equity: Decimal::from(1_000),
+        ending_equity: Decimal::from(1_030),
+        pnl: Decimal::from(30),
+        max_drawdown: Decimal::from(5),
+        intended: Vec::new(),
+        edge_pnl: HashMap::new(),
+        edge_exits: HashMap::new(),
+    };
+
+    let m = build_promo_metrics(&live, &cand);
+    assert!(m.shifted_window_win);
+    assert!(m.candidate_expectancy > m.current_expectancy);
+    assert_eq!(m.candidate_expectancy, Decimal::from(30));
+}
+
+#[test]
+fn shadow_window_is_full_and_evaluates() {
+    let open = QueenIntent {
+        action: Action::Open,
+        coin: Some("BTCUSDT".into()),
+        side: Some(Side::Long),
+        size_usd: Some(Decimal::from(100)),
+        leverage: Some(1.0),
+        stop_px: None,
+        take_profit_px: None,
+        edge_class: EdgeClass::Funding,
+        thesis: "t".into(),
+        invalidation: "i".into(),
+        confidence: 0.5,
+        evidence: Vec::new(),
+    };
+    let close = QueenIntent {
+        action: Action::Close,
+        size_usd: Some(Decimal::from(110)),
+        ..open.clone()
+    };
+    let mut window = ShadowWindow::new(2, "candidate body", 2);
+    assert!(!window.is_full());
+
+    window.record(
+        &QueenDecision {
+            actions: vec![open.clone()],
+            rationale: "open".into(),
+        },
+        &QueenDecision {
+            actions: vec![open.clone()],
+            rationale: "open".into(),
+        },
+        &HashMap::from([("BTCUSDT".to_string(), Decimal::from(100))]),
+    );
+    window.record(
+        &QueenDecision {
+            actions: vec![close.clone()],
+            rationale: "close".into(),
+        },
+        &QueenDecision {
+            actions: vec![close],
+            rationale: "close".into(),
+        },
+        &HashMap::from([("BTCUSDT".to_string(), Decimal::from(110))]),
+    );
+
+    assert!(window.is_full());
+    let (live, cand) = window.evaluate(Decimal::from(1_000));
+    assert_eq!(live.pnl, Decimal::from(10));
+    assert_eq!(cand.pnl, Decimal::from(10));
+    assert_eq!(live.trades, 2);
+}
+
+#[test]
+fn cadence_fires_every_n_closed_trades() {
+    use autobees::agent::evolution::cadence_due;
+    assert!(!cadence_due(0, 50, 0));
+    assert!(!cadence_due(49, 50, 0));
+    assert!(cadence_due(50, 50, 0));
+    assert!(cadence_due(100, 50, 0));
+    assert!(!cadence_due(10, 0, 0));
+}
+
+/// A Queen that trades rarely must still reach the evolution path. Gating it
+/// behind a large multiple of the cadence left the playbook unwritten for the
+/// whole life of the account.
+#[test]
+fn cadence_opens_once_the_minimum_is_met() {
+    use autobees::agent::evolution::cadence_due;
+    // 10 closed trades, cadence every 50: the multiple never arrives.
+    assert!(!cadence_due(10, 50, 0));
+    // With a minimum in place the path opens.
+    assert!(cadence_due(10, 50, 10));
+    assert!(!cadence_due(9, 50, 10));
+}
+
+#[test]
+fn cadence_opens_at_the_minimum_then_every_period() {
+    use autobees::agent::evolution::cadence_due;
+    assert!(cadence_due(5, 50, 5), "the path opens at the minimum");
+    assert!(!cadence_due(8, 50, 5), "eight trades is not a cadence");
+    assert!(!cadence_due(54, 50, 5));
+    assert!(cadence_due(55, 50, 5), "then once every 50 trades after it");
+    assert!(cadence_due(105, 50, 5));
+}
+
+#[test]
+fn supersede_due_when_degraded() {
+    assert!(supersede_due(0.4, 0.35, 10, 5));
+}
+
+/// A Brier score over a handful of samples is noise, so the degradation must
+/// rest on enough samples to mean something.
+#[test]
+fn supersede_needs_enough_samples() {
+    assert!(!supersede_due(0.4, 0.35, 2, 5));
+    assert!(supersede_due(0.4, 0.35, 5, 5));
+}
+
+#[test]
+fn supersede_not_due_when_calibrated() {
+    assert!(!supersede_due(0.1, 0.35, 10, 5));
+}
+
+#[test]
+fn evolution_opens_on_cadence_even_when_calibrated() {
+    use autobees::agent::evolution::evolution_due;
+    assert!(evolution_due(5, 0.10, 50, 5, 0.35, 7, 5));
+}
+
+#[test]
+fn evolution_opens_on_degradation_before_the_cadence_minimum() {
+    use autobees::agent::evolution::evolution_due;
+    assert!(evolution_due(4, 0.40, 50, 5, 0.35, 5, 5));
+}
+
+#[test]
+fn evolution_stays_shut_when_neither_trigger_fires() {
+    use autobees::agent::evolution::evolution_due;
+    assert!(!evolution_due(4, 0.10, 50, 5, 0.35, 7, 5));
+}
+
+/// The live path refuses an `add` on a coin that is not held. The replay must
+/// refuse it too, or a candidate is scored on trades live would never place.
+#[test]
+fn shadow_replay_refuses_an_add_with_no_position() {
+    use autobees::agent::evolution::shadow_run;
+    use autobees::agent::types::{Action, EdgeClass, QueenIntent, Side};
+    use std::collections::HashMap;
+
+    let add = QueenIntent {
+        action: Action::Add,
+        coin: Some("ETHUSDT".into()),
+        side: Some(Side::Long),
+        size_usd: Some(Decimal::from(100)),
+        leverage: Some(1.0),
+        stop_px: None,
+        take_profit_px: None,
+        edge_class: EdgeClass::Funding,
+        thesis: "t".into(),
+        invalidation: "i".into(),
+        confidence: 0.5,
+        evidence: Vec::new(),
+    };
+    let marks = vec![HashMap::from([("ETHUSDT".to_string(), Decimal::from(100))])];
+
+    let result = shadow_run(2, 1, &[add], &marks, Decimal::from(1_000));
+    assert_eq!(
+        result.trades, 0,
+        "an add with nothing to add to is not a trade"
+    );
+    assert_eq!(result.ending_equity, Decimal::from(1_000));
+}
+
+/// An add to a position the replay already holds is still a trade.
+#[test]
+fn shadow_replay_counts_an_add_to_a_held_position() {
+    use autobees::agent::evolution::shadow_run;
+    use autobees::agent::types::{Action, EdgeClass, QueenIntent, Side};
+    use std::collections::HashMap;
+
+    let open = QueenIntent {
+        action: Action::Open,
+        coin: Some("BTCUSDT".into()),
+        side: Some(Side::Long),
+        size_usd: Some(Decimal::from(100)),
+        leverage: Some(1.0),
+        stop_px: None,
+        take_profit_px: None,
+        edge_class: EdgeClass::Funding,
+        thesis: "t".into(),
+        invalidation: "i".into(),
+        confidence: 0.5,
+        evidence: Vec::new(),
+    };
+    let add = QueenIntent {
+        action: Action::Add,
+        ..open.clone()
+    };
+    let marks = vec![
+        HashMap::from([("BTCUSDT".to_string(), Decimal::from(100))]),
+        HashMap::from([("BTCUSDT".to_string(), Decimal::from(100))]),
+    ];
+
+    let result = shadow_run(2, 2, &[open, add], &marks, Decimal::from(1_000));
+    assert_eq!(result.trades, 2);
+    assert_eq!(result.ending_equity, Decimal::from(1_000));
+}
+
+fn book(pnl: i64, trades: usize, edges: &[(EdgeClass, i64)]) -> ShadowResult {
+    let mut result = ShadowResult {
+        pnl: Decimal::from(pnl),
+        trades,
+        ..Default::default()
+    };
+    for (edge, pnl) in edges {
+        result.edge_pnl.insert(*edge, Decimal::from(*pnl));
+        result.edge_exits.insert(*edge, 1);
+    }
+    result
+}
+
+#[test]
+fn shadow_replay_attributes_pnl_to_the_edge_that_earned_it() {
+    let open = QueenIntent {
+        action: Action::Open,
+        coin: Some("BTCUSDT".into()),
+        side: Some(Side::Long),
+        size_usd: Some(Decimal::from(100)),
+        leverage: Some(1.0),
+        stop_px: None,
+        take_profit_px: None,
+        edge_class: EdgeClass::Trend,
+        thesis: "t".into(),
+        invalidation: "i".into(),
+        confidence: 0.5,
+        evidence: Vec::new(),
+    };
+    let close = QueenIntent {
+        action: Action::Close,
+        size_usd: Some(Decimal::from(110)),
+        ..open.clone()
+    };
+    let mut window = ShadowWindow::new(9, "candidate body", 2);
+    window.record(
+        &QueenDecision {
+            actions: vec![open.clone()],
+            rationale: "open".into(),
+        },
+        &QueenDecision {
+            actions: vec![open.clone()],
+            rationale: "open".into(),
+        },
+        &HashMap::from([("BTCUSDT".to_string(), Decimal::from(100))]),
+    );
+    window.record(
+        &QueenDecision {
+            actions: vec![close.clone()],
+            rationale: "close".into(),
+        },
+        &QueenDecision {
+            actions: vec![close],
+            rationale: "close".into(),
+        },
+        &HashMap::from([("BTCUSDT".to_string(), Decimal::from(110))]),
+    );
+
+    let (live, _cand) = window.evaluate(Decimal::from(1_000));
+    // One edge class in the book, so its attributed PnL is the whole book's.
+    assert_eq!(
+        live.edge_pnl.get(&EdgeClass::Trend).copied(),
+        Some(live.pnl)
+    );
+    assert!(live.pnl > Decimal::ZERO);
+    let total: Decimal = live.edge_pnl.values().sum();
+    assert_eq!(
+        total, live.pnl,
+        "attribution must account for the whole book"
+    );
+}
+
+#[test]
+fn dropping_a_losing_edge_is_an_edge_thesis_edit() {
+    let live = book(-10, 2, &[(EdgeClass::Trend, -10)]);
+    let cand = book(-1, 1, &[(EdgeClass::Funding, -1)]);
+    let metrics = build_promo_metrics(&live, &cand);
+    assert!(metrics.edge_thesis_edit);
+    assert!(metrics.shifted_window_win);
+    assert_eq!(promote(2, 1, &metrics), PromoteDecision::Promote);
+}
+
+#[test]
+fn an_edge_thesis_edit_alone_does_not_promote() {
+    // The candidate has the better expectancy per trade, but it won less
+    // money over the shifted window. Dropping the losing edge is a claim, and
+    // the gate refuses a claim the window did not pay for.
+    let live = book(10, 10, &[(EdgeClass::Trend, -30), (EdgeClass::Funding, 40)]);
+    let cand = book(5, 1, &[(EdgeClass::Funding, 5)]);
+    let metrics = build_promo_metrics(&live, &cand);
+    assert!(metrics.edge_thesis_edit);
+    assert!(!metrics.shifted_window_win);
+    assert_eq!(promote(2, 1, &metrics), PromoteDecision::Discard);
+}
+
+#[test]
+fn keeping_a_losing_edge_is_not_an_edit() {
+    let live = book(-10, 2, &[(EdgeClass::Trend, -10)]);
+    let cand = book(5, 1, &[(EdgeClass::Trend, 5)]);
+    assert!(!build_promo_metrics(&live, &cand).edge_thesis_edit);
+}
+
+#[test]
+fn fee_only_edge_opens_are_not_a_losing_edge_to_drop() {
+    // The class opened, paid its fee, and never closed. Its net is negative,
+    // but that is a cost of doing business, not evidence the thesis failed.
+    let mut live = book(0, 0, &[]);
+    live.edge_pnl.insert(EdgeClass::Trend, Decimal::new(-4, 2));
+    live.edge_exits.insert(EdgeClass::Trend, 0);
+    let cand = book(1, 1, &[(EdgeClass::Funding, 1)]);
+    assert!(!build_promo_metrics(&live, &cand).edge_thesis_edit);
+}
+
+#[test]
+fn open_positions_leave_attribution_realised_only() {
+    use autobees::agent::evolution::shadow_run_with_fees;
+    let open = QueenIntent {
+        action: Action::Open,
+        coin: Some("BTCUSDT".into()),
+        side: Some(Side::Long),
+        size_usd: Some(Decimal::from(100)),
+        leverage: Some(1.0),
+        stop_px: None,
+        take_profit_px: None,
+        edge_class: EdgeClass::Trend,
+        thesis: "t".into(),
+        invalidation: "i".into(),
+        confidence: 0.5,
+        evidence: Vec::new(),
+    };
+    let marks = vec![
+        HashMap::from([("BTCUSDT".to_string(), Decimal::from(100))]),
+        HashMap::from([("BTCUSDT".to_string(), Decimal::from(110))]),
+    ];
+    let result = shadow_run_with_fees(
+        1,
+        1,
+        &[open],
+        &marks,
+        Decimal::from(1_000),
+        Decimal::from(4),
+    );
+    // The book gains the mark move; nothing was realised, so attribution
+    // records the entry fee alone. This is the documented contract.
+    assert_eq!(
+        result.edge_pnl.get(&EdgeClass::Trend).copied(),
+        Some(Decimal::new(-4, 2))
+    );
+    assert_eq!(result.pnl, Decimal::from(10) - Decimal::new(4, 2));
+}

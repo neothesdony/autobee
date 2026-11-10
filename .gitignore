@@ -21,5 +21,5 @@ dashboard/dist/
 __pycache__/
 *.pyc
 
-# The test suite is local: it is not tracked or pushed.
-/tests/
+# The integration suite is tracked: it is the only evidence the engine's
+# gates work, and an untracked suite cannot be reviewed, cloned or CI-gated.

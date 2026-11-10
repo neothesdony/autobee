@@ -1,0 +1,30 @@
+use autobees::agent::runtime::system_prompt;
+
+#[test]
+fn the_system_prompt_states_core_rules_precedence() {
+    let p = system_prompt(false, rust_decimal::Decimal::new(1, 2));
+    assert!(p.contains("The CORE RULES are the contract."));
+    assert!(p.contains("must not contradict CORE RULES 2-6"));
+}
+
+#[test]
+fn the_prompt_has_one_sizing_rule() {
+    // Uses the three-argument signature introduced in this task.
+    let p = system_prompt(false, rust_decimal::Decimal::new(1, 2));
+    assert!(p.contains("does not scale size by channel count"));
+    assert!(!p.contains("the code halves it"));
+    assert!(p.contains("loss from entry to stop"));
+}
+
+use autobees::agent::runtime::pack_budget;
+
+#[test]
+fn pack_budget_reserves_the_base_prompt_and_tools() {
+    // base 4000 chars ~ 1000 tokens; 2500 tool tokens; 256 message allowance.
+    assert_eq!(pack_budget(8000, 4000, 2500), 8000 - 1000 - 2500 - 256);
+}
+
+#[test]
+fn pack_budget_has_a_floor() {
+    assert_eq!(pack_budget(1000, 8000, 5000), 512);
+}

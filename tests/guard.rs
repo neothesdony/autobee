@@ -1,0 +1,222 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use autobees::agent::guard::{Guard, close_order, stop_breached, take_profit_reached};
+use autobees::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side};
+use autobees::exec::SimExecutor;
+use autobees::ledger::{Ledger, Position};
+use rust_decimal::Decimal;
+
+fn pos(symbol: &str, side: Side, qty: &str, entry: &str, stop: Option<&str>) -> Position {
+    Position {
+        symbol: symbol.into(),
+        side,
+        qty: qty.parse().unwrap(),
+        entry: entry.parse().unwrap(),
+        leverage: 5.0,
+        stop_px: stop.map(|s| s.parse().unwrap()),
+        take_profit_px: None,
+    }
+}
+
+struct Recorder(Mutex<Vec<OrderReq>>);
+
+#[async_trait]
+impl Executor for Recorder {
+    async fn place(&self, req: OrderReq) -> Result<Fill, ExchangeError> {
+        let fill = Fill {
+            symbol: req.symbol.clone(),
+            side: req.side,
+            qty: req.notional / Decimal::from(100),
+            price: Decimal::from(100),
+            fee: Decimal::ZERO,
+            leverage: req.leverage,
+        };
+        self.0.lock().unwrap().push(req);
+        Ok(fill)
+    }
+}
+
+#[test]
+fn long_breaches_on_mark_below_stop() {
+    let p = pos("BTCUSDT", Side::Long, "1", "100", Some("100"));
+    assert!(stop_breached(&p, Decimal::from(99)));
+    assert!(!stop_breached(&p, Decimal::from(101)));
+}
+
+#[test]
+fn short_breaches_on_mark_above_stop() {
+    let p = pos("BTCUSDT", Side::Short, "-1", "100", Some("100"));
+    assert!(stop_breached(&p, Decimal::from(101)));
+    assert!(!stop_breached(&p, Decimal::from(99)));
+}
+
+#[test]
+fn no_stop_never_breaches() {
+    let p = pos("BTCUSDT", Side::Long, "1", "100", None);
+    assert!(!stop_breached(&p, Decimal::from(1)));
+}
+
+#[test]
+fn take_profit_triggers_on_the_profitable_side() {
+    let mut long = pos("BTCUSDT", Side::Long, "1", "100", None);
+    long.take_profit_px = Some(Decimal::from(110));
+    assert!(take_profit_reached(&long, Decimal::from(110)));
+    assert!(!take_profit_reached(&long, Decimal::from(109)));
+
+    let mut short = pos("BTCUSDT", Side::Short, "-1", "100", None);
+    short.take_profit_px = Some(Decimal::from(90));
+    assert!(take_profit_reached(&short, Decimal::from(90)));
+    assert!(!take_profit_reached(&short, Decimal::from(91)));
+}
+
+#[test]
+fn close_uses_exit_side() {
+    let long = pos("BTCUSDT", Side::Long, "1", "100", Some("90"));
+    let order = close_order(&long, Decimal::from(90), "abgBTC1".into());
+    assert_eq!(order.side, Side::Short);
+    assert!(order.reduce_only);
+    assert_eq!(order.notional, Decimal::from(90));
+
+    let short = pos("BTCUSDT", Side::Short, "-1", "100", Some("110"));
+    assert_eq!(
+        close_order(&short, Decimal::from(110), "abgBTC2".into()).side,
+        Side::Long
+    );
+}
+
+#[tokio::test]
+async fn guard_close_does_not_flip_a_paper_position() {
+    let mut ledger = Ledger::default();
+    ledger.positions.insert(
+        "BTCUSDT".into(),
+        pos("BTCUSDT", Side::Long, "1", "100", Some("100")),
+    );
+    let mut marks = HashMap::new();
+    marks.insert("BTCUSDT".into(), Decimal::from(90));
+    let guard = Guard::new(Arc::new(SimExecutor::new(marks.clone())));
+
+    let fills = guard.run(&ledger, &marks).await;
+    assert_eq!(fills.len(), 1);
+    ledger.apply_fill(&fills[0]).unwrap();
+    assert!(
+        ledger.positions.is_empty(),
+        "a close at a different mark must not leave a reversed position"
+    );
+}
+
+#[tokio::test]
+async fn guard_closes_breached_only() {
+    let exec = Arc::new(Recorder(Mutex::new(Vec::new())));
+    let guard = Guard::new(exec.clone());
+
+    let mut ledger = Ledger::default();
+    ledger.positions.insert(
+        "BTCUSDT".into(),
+        pos("BTCUSDT", Side::Long, "1", "100", Some("100")),
+    );
+    ledger.positions.insert(
+        "ETHUSDT".into(),
+        pos("ETHUSDT", Side::Long, "1", "100", None),
+    );
+
+    let mut marks = HashMap::new();
+    marks.insert("BTCUSDT".into(), Decimal::from(99));
+    marks.insert("ETHUSDT".into(), Decimal::from(99));
+
+    let fills = guard.run(&ledger, &marks).await;
+    assert_eq!(fills.len(), 1);
+
+    let calls = exec.0.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].reduce_only);
+    assert_eq!(calls[0].symbol, "BTCUSDT");
+}
+
+#[tokio::test]
+async fn guard_take_profit_closes_only_when_enabled() {
+    let exec = Arc::new(Recorder(Mutex::new(Vec::new())));
+    let mut ledger = Ledger::default();
+    let mut long = pos("BTCUSDT", Side::Long, "1", "100", Some("90"));
+    long.take_profit_px = Some(Decimal::from(110));
+    ledger.positions.insert("BTCUSDT".into(), long);
+
+    let mut marks = HashMap::new();
+    marks.insert("BTCUSDT".into(), Decimal::from(111));
+
+    // Live leaves take profit to the venue's resting order.
+    let live = Guard::new(exec.clone()).run(&ledger, &marks).await;
+    assert!(live.is_empty());
+
+    let paper = Guard::new(exec.clone())
+        .with_take_profit(true)
+        .run(&ledger, &marks)
+        .await;
+    assert_eq!(paper.len(), 1);
+    let calls = exec.0.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].reduce_only);
+    assert_eq!(calls[0].side, Side::Short);
+}
+
+#[test]
+fn zero_qty_never_breaches() {
+    let p = pos("BTCUSDT", Side::Long, "0", "100", Some("100"));
+    assert!(!stop_breached(&p, Decimal::from(1)));
+}
+
+/// The close order must carry the exact position quantity. A notional-sized
+/// close is only correct at one price, so the venue's own fill price leaves a
+/// dust position behind — and a dust position keeps its stop and re-triggers
+/// the guard on the next tick.
+#[test]
+fn close_order_carries_the_exact_position_quantity() {
+    let long = pos("BTCUSDT", Side::Long, "1.25", "100", Some("90"));
+    let order = close_order(&long, Decimal::from(90), "abgBTC1".into());
+    assert_eq!(order.qty, Decimal::new(125, 2));
+    assert_eq!(order.notional, Decimal::new(11250, 2));
+
+    let short = pos("BTCUSDT", Side::Short, "-2.5", "100", Some("110"));
+    assert_eq!(
+        close_order(&short, Decimal::from(110), "abgBTC2".into()).qty,
+        Decimal::new(25, 1)
+    );
+}
+
+/// A guard close is an order like any other: a timed-out one may have filled,
+/// so it needs an id the venue can be asked about.
+#[test]
+fn a_guard_close_is_identifiable_at_the_venue() {
+    let long = pos("BTCUSDT", Side::Long, "1.25", "100", Some("90"));
+    let order = close_order(&long, Decimal::from(90), "abgBTCUSDT1".into());
+    assert_eq!(order.client_order_id.as_deref(), Some("abgBTCUSDT1"));
+    assert!(order.reduce_only);
+}
+
+/// A paper close at a mark different from the entry must land on the whole
+/// position. Otherwise the residual dust keeps the stop attached and the
+/// guard closes the same coin over and over.
+#[tokio::test]
+async fn paper_guard_close_leaves_no_dust() {
+    let mut ledger = Ledger::default();
+    ledger.positions.insert(
+        "BTCUSDT".into(),
+        pos("BTCUSDT", Side::Long, "1.25", "100", Some("100")),
+    );
+    // The feed ticker differs from the entry price, so a notional-sized close
+    // would compute a different quantity.
+    let mut marks = HashMap::new();
+    marks.insert("BTCUSDT".into(), Decimal::from(97));
+
+    let guard = Guard::new(Arc::new(SimExecutor::new(marks.clone())));
+    let fills = guard.run(&ledger, &marks).await;
+    assert_eq!(fills.len(), 1);
+    assert_eq!(fills[0].qty, Decimal::new(125, 2));
+
+    ledger.apply_fill(&fills[0]).unwrap();
+    assert!(
+        ledger.positions.is_empty(),
+        "a guard close must flatten the position, not leave dust"
+    );
+}
