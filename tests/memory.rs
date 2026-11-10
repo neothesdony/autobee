@@ -1051,3 +1051,30 @@ fn a_rejection_writes_an_inactive_audit_row() {
     assert!(!audit[0].active);
     assert_ne!(audit[0].body_sha256, "");
 }
+
+#[test]
+fn a_superseded_review_is_not_pending() {
+    let m = mem();
+    m.save_playbook_version(&Playbook {
+        version: 7,
+        body: book("v7"),
+        reason: "owner seed".into(),
+        created: 0,
+        active: true,
+    })
+    .unwrap();
+    m.save_playbook_version(&Playbook {
+        version: 8,
+        body: book("v8"),
+        reason: "queen".into(),
+        created: 0,
+        active: false,
+    })
+    .unwrap();
+    m.save_playbook_review(&review(8, "reject", "pending"))
+        .unwrap();
+    assert!(m.pending_playbook_review().unwrap().is_some());
+
+    m.supersede_playbook_reviews(0).unwrap();
+    assert!(m.pending_playbook_review().unwrap().is_none());
+}
