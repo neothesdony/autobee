@@ -385,8 +385,7 @@ fn paper_ledger_round_trips_with_positions_and_stops() {
             price: Decimal::from(80_000),
             fee: Decimal::new(5, 1),
             leverage: 5.0,
-        })
-        .unwrap();
+        });
     ledger.positions.get_mut("BTCUSDT").unwrap().stop_px = Some(Decimal::from(79_000));
 
     m.save_ledger("paper", Decimal::from(500), &ledger).unwrap();
@@ -523,8 +522,7 @@ fn boot_ledger_restores_only_matching_paper_snapshot() {
             price: Decimal::from(2_000),
             fee: Decimal::ZERO,
             leverage: 2.0,
-        })
-        .unwrap();
+        });
     m.save_ledger("paper", Decimal::from(500), &ledger).unwrap();
 
     let restored = load_boot_ledger(&m, "paper", Decimal::from(500));

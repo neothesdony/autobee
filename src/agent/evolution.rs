@@ -191,7 +191,7 @@ pub fn shadow_run_with_fees(
         } else {
             Decimal::ZERO
         };
-        let _ = ledger.apply_fill(&Fill {
+        ledger.apply_fill(&Fill {
             symbol: symbol.clone(),
             side,
             qty,

@@ -105,8 +105,7 @@ fn paper_and_live_reduce_by_the_same_quantity() {
             price: Decimal::from(100),
             fee: Decimal::ZERO,
             leverage: 5.0,
-        })
-        .unwrap();
+        });
 
     let fill = futures_executor_block_on(exec.place(OrderReq {
         symbol: "BTCUSDT".into(),
@@ -121,7 +120,7 @@ fn paper_and_live_reduce_by_the_same_quantity() {
     }))
     .unwrap();
 
-    ledger.apply_fill(&fill).unwrap();
+    ledger.apply_fill(&fill);
     assert!(
         ledger.positions.is_empty(),
         "a reduction must land on the whole position, not leave dust"

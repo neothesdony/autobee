@@ -3871,6 +3871,42 @@ async fn an_invalid_open_does_not_block_a_risk_reducing_close() {
     assert!(orders[0].reduce_only);
 }
 
+#[tokio::test]
+async fn a_close_on_a_flat_book_invents_nothing() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold("x"))),
+        exec,
+        true,
+    );
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+
+    let pnl = queen
+        .book_exit(
+            &Fill {
+                symbol: "BTCUSDT".into(),
+                side: Side::Short,
+                qty: Decimal::ONE,
+                price: Decimal::from(100),
+                fee: Decimal::ZERO,
+                leverage: 1.0,
+            },
+            "test",
+        )
+        .await;
+
+    assert_eq!(pnl, Decimal::ZERO);
+    assert!(queen.ledger.read().await.positions.is_empty());
+    assert_eq!(queen.ledger.read().await.cash, Decimal::from(1_000));
+}
+
 /// The live record alone would not trigger a playbook rewrite: five trades at
 /// Brier 0.30 against a 0.35 threshold, below the ten-trade cadence. Pooled
 /// with paper's 27 rows at 0.45 the Brier crosses the threshold, and the

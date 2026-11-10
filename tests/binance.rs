@@ -165,7 +165,7 @@ async fn sim_executor_charges_fees() {
         cash: Decimal::from(1_000),
         ..Ledger::default()
     };
-    ledger.apply_fill(&fill).unwrap();
+    ledger.apply_fill(&fill);
     assert_eq!(ledger.cash, Decimal::new(99996, 2));
 }
 

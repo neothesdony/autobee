@@ -703,17 +703,16 @@ impl QueenLoop {
                         price = %fill.price,
                         "flatten fill"
                     );
-                    if self.ledger.write().await.apply_fill(&fill).is_ok() {
-                        let _ = self.memory.append_journal(
-                            "flatten",
-                            Some(&fill.symbol),
-                            "closed by owner",
-                            "",
-                            None,
-                        );
-                        self.sync_venue_protection(&fill.symbol).await;
-                        closed += 1;
-                    }
+                    self.ledger.write().await.apply_fill(&fill);
+                    let _ = self.memory.append_journal(
+                        "flatten",
+                        Some(&fill.symbol),
+                        "closed by owner",
+                        "",
+                        None,
+                    );
+                    self.sync_venue_protection(&fill.symbol).await;
+                    closed += 1;
                 }
                 Ok(_) => {}
                 Err(err) => {
@@ -886,14 +885,19 @@ impl QueenLoop {
         let edge = thesis
             .as_ref()
             .map_or_else(|| "other".to_string(), |thesis| thesis.edge_class.clone());
-        let cash_before = self.ledger.read().await.cash;
-        if let Err(err) = self.ledger.write().await.apply_fill(fill) {
-            // The caller checked the book, so this is a race with another
-            // exit, not a caller bug. Nothing was applied, so nothing is
-            // booked.
-            tracing::warn!(symbol = %fill.symbol, error = %err, "exit fill not applied");
+        if !self.ledger.read().await.positions.contains_key(&fill.symbol) {
+            // An exit fill for a coin the book does not hold is a race with
+            // another exit or a stale instruction. Applying it would open a
+            // position in the opposite direction, so nothing is booked.
+            tracing::warn!(
+                symbol = %fill.symbol,
+                origin,
+                "exit fill for a symbol the book does not hold"
+            );
             return Decimal::ZERO;
         }
+        let cash_before = self.ledger.read().await.cash;
+        self.ledger.write().await.apply_fill(fill);
         let cash_after = self.ledger.read().await.cash;
         let pnl = cash_after - cash_before;
         let flat = !self.ledger.read().await.positions.contains_key(&fill.symbol);
@@ -1966,36 +1970,29 @@ impl QueenLoop {
                                         Decimal::ZERO
                                     };
                                 let cash_before = self.ledger.read().await.cash;
-                                let applied = {
+                                {
                                     let mut ledger = self.ledger.write().await;
-                                    let applied = ledger.apply_fill(&fill);
-                                    if applied.is_ok()
-                                        && matches!(clamped.action, Action::Open | Action::Add)
-                                    {
+                                    ledger.apply_fill(&fill);
+                                    if matches!(clamped.action, Action::Open | Action::Add) {
                                         let _ = ledger.set_protection(
                                             &fill.symbol,
                                             clamped.stop_px,
                                             clamped.take_profit_px,
                                         );
                                     }
-                                    applied
-                                };
+                                }
                                 let cash_after = self.ledger.read().await.cash;
                                 tracing::debug!(
                                     cycle = round,
                                     index,
                                     symbol = %fill.symbol,
-                                    applied = applied.is_ok(),
-                                    error = ?applied.as_ref().err(),
                                     cash_before = %cash_before,
                                     cash_after = %cash_after,
                                     released = %released,
                                     "fill applied to the ledger"
                                 );
-                                if applied.is_ok() {
-                                    remaining += released;
-                                }
-                                if applied.is_ok() && self.cfg.mode == "paper" {
+                                remaining += released;
+                                if self.cfg.mode == "paper" {
                                     let ledger = self.ledger.read().await.clone();
                                     if let Err(err) = self.memory.save_ledger(
                                         "paper",
@@ -2005,16 +2002,12 @@ impl QueenLoop {
                                         tracing::warn!("paper ledger snapshot not saved: {err}");
                                     }
                                 }
-                                if applied.is_ok() {
-                                    // Open, add, trim and close all change the
-                                    // position the venue should be protecting.
-                                    // One call converges the venue's orders on
-                                    // the book that now exists.
-                                    self.sync_venue_protection(&fill.symbol).await;
-                                }
-                                if matches!(clamped.action, Action::Close | Action::Trim)
-                                    && applied.is_ok()
-                                {
+                                // Open, add, trim and close all change the
+                                // position the venue should be protecting.
+                                // One call converges the venue's orders on
+                                // the book that now exists.
+                                self.sync_venue_protection(&fill.symbol).await;
+                                if matches!(clamped.action, Action::Close | Action::Trim) {
                                     let thesis = clamped.coin.as_deref().and_then(|coin| {
                                         self.memory.open_thesis_by_coin(coin).ok().flatten()
                                     });

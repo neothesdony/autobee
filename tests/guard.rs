@@ -99,7 +99,7 @@ async fn guard_close_does_not_flip_a_paper_position() {
 
     let fills = guard.run(&ledger, &marks).await;
     assert_eq!(fills.len(), 1);
-    ledger.apply_fill(&fills[0]).unwrap();
+    ledger.apply_fill(&fills[0]);
     assert!(
         ledger.positions.is_empty(),
         "a close at a different mark must not leave a reversed position"
@@ -214,7 +214,7 @@ async fn paper_guard_close_leaves_no_dust() {
     assert_eq!(fills.len(), 1);
     assert_eq!(fills[0].qty, Decimal::new(125, 2));
 
-    ledger.apply_fill(&fills[0]).unwrap();
+    ledger.apply_fill(&fills[0]);
     assert!(
         ledger.positions.is_empty(),
         "a guard close must flatten the position, not leave dust"

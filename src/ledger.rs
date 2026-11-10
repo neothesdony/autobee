@@ -46,14 +46,6 @@ pub struct Ledger {
     pub positions: HashMap<String, Position>,
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum LedgerError {
-    #[error("position not found: {0}")]
-    PositionNotFound(String),
-    #[error("reduce-only fill exceeds position size")]
-    ReduceOnlyExceedsPosition,
-}
-
 impl Ledger {
     /// Build the book from the venue's own account.
     ///
@@ -150,8 +142,11 @@ impl Ledger {
     }
 
     /// Apply a signed fill: open/add/reduce/flip fall out of signed quantity.
-    #[allow(clippy::unnecessary_wraps)]
-    pub fn apply_fill(&mut self, fill: &Fill) -> Result<(), LedgerError> {
+    ///
+    /// Infallible by design. A fill that crosses zero flips the position, and
+    /// the ledger cannot know an exit from an entry: the reduce-only invariant
+    /// belongs to the callers, which hold the book and the intent.
+    pub fn apply_fill(&mut self, fill: &Fill) {
         let signed = fill.side.signum() * fill.qty;
         let mut remove = false;
         self.cash -= fill.fee;
@@ -213,6 +208,5 @@ impl Ledger {
 
         self.margin_used = Decimal::ZERO;
         self.reindex_margin();
-        Ok(())
     }
 }

@@ -18,7 +18,7 @@ fn long_position(qty: &str, entry: &str) -> Ledger {
         cash: Decimal::from(1_000),
         ..Ledger::default()
     };
-    ledger.apply_fill(&fill(Side::Long, qty, entry)).unwrap();
+    ledger.apply_fill(&fill(Side::Long, qty, entry));
     ledger
 }
 
@@ -26,7 +26,7 @@ fn long_position(qty: &str, entry: &str) -> Ledger {
 fn a_close_realises_pnl_and_empties_the_book() {
     let mut ledger = long_position("1", "100");
 
-    ledger.apply_fill(&fill(Side::Short, "1", "110")).unwrap();
+    ledger.apply_fill(&fill(Side::Short, "1", "110"));
 
     assert!(ledger.positions.is_empty());
     assert_eq!(ledger.cash, Decimal::from(1_010));
@@ -40,7 +40,7 @@ fn a_flip_rebases_the_entry_price() {
 
     // Sell 2 against a long of 1: the long closes at 100 and a short of 1
     // opens at the fill price of 120.
-    ledger.apply_fill(&fill(Side::Short, "2", "120")).unwrap();
+    ledger.apply_fill(&fill(Side::Short, "2", "120"));
 
     let pos = ledger.positions.get("BTCUSDT").unwrap();
     assert_eq!(pos.qty, Decimal::from(-1));
@@ -58,7 +58,7 @@ fn a_flip_clears_the_old_protective_levels() {
     ledger.positions.get_mut("BTCUSDT").unwrap().stop_px = Some(Decimal::from(90));
     ledger.positions.get_mut("BTCUSDT").unwrap().take_profit_px = Some(Decimal::from(120));
 
-    ledger.apply_fill(&fill(Side::Short, "2", "120")).unwrap();
+    ledger.apply_fill(&fill(Side::Short, "2", "120"));
 
     let pos = ledger.positions.get("BTCUSDT").unwrap();
     assert_eq!(pos.stop_px, None);
@@ -70,7 +70,7 @@ fn a_flip_clears_the_old_protective_levels() {
 fn a_partial_close_keeps_the_position_open() {
     let mut ledger = long_position("2", "100");
 
-    ledger.apply_fill(&fill(Side::Short, "1", "110")).unwrap();
+    ledger.apply_fill(&fill(Side::Short, "1", "110"));
 
     let pos = ledger.positions.get("BTCUSDT").unwrap();
     assert_eq!(pos.qty, Decimal::ONE);
@@ -87,12 +87,12 @@ fn fees_reduce_cash_on_every_fill() {
     };
     let mut f = fill(Side::Long, "1", "100");
     f.fee = Decimal::new(5, 1);
-    ledger.apply_fill(&f).unwrap();
+    ledger.apply_fill(&f);
     assert_eq!(ledger.cash, Decimal::new(9995, 1));
 
     let mut f = fill(Side::Short, "1", "100");
     f.fee = Decimal::new(5, 1);
-    ledger.apply_fill(&f).unwrap();
+    ledger.apply_fill(&f);
     // The close realises no PnL (100 into 100) and costs another 0.50.
     assert_eq!(ledger.cash, Decimal::new(9990, 1));
 }
