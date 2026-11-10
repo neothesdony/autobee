@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import { clock, compact, countdown, duration, modeLabel, modeTone, num, pct, plainPct, signedUsd, usd } from "../format";
+import { readToken, writeToken } from "../control";
 import type { Snapshot } from "../useFeed";
 import { Dot } from "./ui";
 
@@ -39,8 +40,53 @@ function Clock() {
   return <div className="clock num">{clock(now)}</div>;
 }
 
-function ReviewCountdown({ target }: { target: number | null | undefined }) {
-  const [now, setNow] = useState(() => Date.now());
+/**
+ * The owner key the control buttons use. Stored in `localStorage`, never sent
+ * anywhere except the engine's control routes. Missing key makes the buttons
+ * fail loudly; the form is the only way to set it.
+ */
+function OwnerKey() {
+  const [saved, setSaved] = useState(() => Boolean(readToken()));
+  const [value, setValue] = useState("");
+  return (
+    <details className="owner-key">
+      <summary className={saved ? "gold" : "dim"}>{saved ? "key set" : "owner key"}</summary>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const token = value.trim();
+          if (!token) return;
+          writeToken(token);
+          setSaved(true);
+          setValue("");
+        }}
+      >
+        <input
+          type="password"
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          placeholder="CONTROL_TOKEN"
+          aria-label="owner key"
+          autoComplete="off"
+        />
+        <button type="submit">Save</button>
+        {saved ? (
+          <button
+            type="button"
+            onClick={() => {
+              writeToken("");
+              setSaved(false);
+            }}
+          >
+            Clear
+          </button>
+        ) : null}
+      </form>
+    </details>
+  );
+}
+
+function ReviewCountdown({ target }: { target: number | null | undefined }) {  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!target) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -141,6 +187,7 @@ export function Header({
         </div>
         <Clock />
         <div className="uptime dim num">up {duration(s?.uptime_secs ?? 0)}</div>
+        <OwnerKey />
       </div>
     </header>
   );

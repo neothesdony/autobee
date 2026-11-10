@@ -16,14 +16,28 @@ status strip and **five rails**: Queen, Mind, Evidence, Market, and Ops.
 - **Ops** — readiness, closed trades, system health, configuration.
 
 The header carries mode/safety, equity and P&L, open risk, decisions and next
-review, model spend, process readiness, live feed, UTC clock, and uptime.
+review, model spend, process readiness, live feed, UTC clock, and uptime. An
+`owner key` control in the header stores `CONTROL_TOKEN` in the browser; the
+control routes refuse every request without it.
+
+## Pending playbook review
+
+Every Queen proposal is analyzed against the active playbook and a tape of the
+top names, and stays inactive until the owner decides. The Queen card grows a
+strip under the chips: `v8 · reject`, the one-line reason, the tape age, and
+`Approve` / `Reject`. Approve activates the version, exports `v8.md` and clears
+the strip; Reject asks for an optional reason and writes an inactive audit row.
+A wrong or missing owner key shows an error on the strip instead of doing
+nothing. The Mind → Playbook card carries the full review: removed guards first,
+then added and removed lines, the analyzer's findings, the model and the tape
+age.
 
 ## Data
 
 `/snapshot` returns the whole board state; the same JSON is published on the
 `snapshot` SSE event after every cycle. Other SSE events (`thought`, `thesis`,
 `tool_call`, `worker_spawned`, `worker_memo`, `code_veto`, `review_due`,
-`playbook_change`) update the stream immediately.
+`playbook_change`, `playbook_review`) update the stream immediately.
 
 ### Journal kinds
 
@@ -48,7 +62,7 @@ The engine adds the dashboard fields in `src/snapshot.rs`:
 - positions + marks + funding
 - decision/tool/worker counts, review clock, uptime
 - spend today/cap/tokens
-- playbook version/reason/body
+- playbook version/reason/body, and the pending review (view, verdict, diff)
 - equity curve, open theses, recent journal activity, recent worker rows
 - tool usage totals, calibration rows, recent closed trades, RSS headlines
 - mode/provider/model/perception provider, watchlist, trigger, fee bps, DB size

@@ -1950,3 +1950,164 @@ body.resizing-y * {
     margin-left: 0;
   }
 }
+
+/* ---------- pending playbook review ---------- */
+
+.queen-review {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.75rem;
+}
+
+.queen-review-sum {
+  min-width: 0;
+  flex: 1 1 12rem;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queen-review-reject {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.queen-review-error {
+  flex-basis: 100%;
+  color: var(--red);
+}
+
+.queen-review input,
+.owner-key input {
+  min-width: 0;
+  width: 11rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.4375rem;
+  background: var(--card-2);
+  color: var(--text);
+  font-size: 0.75rem;
+}
+
+.queen-review button,
+.owner-key button {
+  padding: 0.25rem 0.625rem;
+  border: 1px solid rgba(232, 182, 76, 0.4);
+  border-radius: 0.4375rem;
+  background: rgba(232, 182, 76, 0.12);
+  color: var(--gold-2);
+  font-size: 0.75rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.queen-review button:hover:not(:disabled),
+.owner-key button:hover:not(:disabled) {
+  background: rgba(232, 182, 76, 0.2);
+}
+
+.queen-review button.ghost,
+.owner-key button.ghost {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--muted);
+}
+
+.queen-review button:focus-visible,
+.owner-key button:focus-visible,
+.owner-key summary:focus-visible,
+.queen-review input:focus-visible,
+.owner-key input:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.queen-review button:disabled,
+.owner-key button:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.owner-key {
+  position: relative;
+  font-size: 0.6875rem;
+}
+
+.owner-key summary {
+  cursor: pointer;
+  list-style: none;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.18em;
+}
+
+.owner-key summary::-webkit-details-marker {
+  display: none;
+}
+
+.owner-key form {
+  position: absolute;
+  right: 0;
+  top: 1.4rem;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.5rem;
+  background: var(--card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+.playbook-review {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.8125rem;
+}
+
+.playbook-review-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.playbook-review-sum {
+  color: var(--text-2);
+}
+
+.playbook-review-guards,
+.playbook-review-edit,
+.playbook-review-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1875rem;
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  font-size: 0.75rem;
+}
+
+.review-plus {
+  color: var(--green);
+}
+
+.review-minus {
+  color: var(--red);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+.playbook-review-findings li {
+  color: var(--muted);
+}

@@ -7,7 +7,8 @@ export default defineConfig({
     proxy: {
       "/snapshot": "http://localhost:3000",
       "/events": "http://localhost:3000",
-      "/health": "http://localhost:3000"
+      "/health": "http://localhost:3000",
+      "/control": "http://localhost:3000"
     }
   }
 });

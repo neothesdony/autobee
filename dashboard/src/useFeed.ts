@@ -87,6 +87,25 @@ export interface CalibrationPool {
   effective_brier: number;
 }
 
+export interface PlaybookReviewView {
+  version: number;
+  /** When the Queen proposed it. */
+  created: number;
+  /** The Queen's own reason for the edit. */
+  reason: string;
+  /** When the analyzer ran. */
+  reviewed_at: number;
+  model: string;
+  verdict: "approve" | "reject" | "uncertain" | string;
+  summary: string;
+  added: string[];
+  removed: string[];
+  removed_guards: string[];
+  findings: string[];
+  tape_ts: number;
+  status: string;
+}
+
 export interface Snapshot {
   agent_enabled: boolean;
   /** Owner pause: no new decisions, the exit guard still runs. */
@@ -129,6 +148,8 @@ export interface Snapshot {
   playbook_version: number;
   playbook_reason: string;
   playbook_body: string;
+  /** A Queen proposal awaiting the owner's Approve or Reject. */
+  pending_playbook?: PlaybookReviewView | null;
   spend_today: string;
   spend_cap: string;
   spend_tokens: number;
@@ -165,6 +186,7 @@ const KINDS = [
   "worker_spawned",
   "worker_memo",
   "playbook_change",
+  "playbook_review",
   "code_veto",
   "engine_defect",
   "review_due"

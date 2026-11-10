@@ -1,5 +1,9 @@
+import { useState } from "react";
+
 import type { CardDef } from "../cards";
+import { control, readToken } from "../control";
 import { ago, countdown, duration, modeLabel, modeTone, num, pct, plainPct, price, signedUsd, usd } from "../format";
+import { summarizeReview, tapeAge, verdictLabel, verdictTone } from "../playbookReview";
 import type { Snapshot } from "../useFeed";
 import { EquityChart } from "./EquityChart";
 import { Card, CardHead, Chip, Empty, Meter, Rows } from "./ui";
@@ -24,6 +28,30 @@ export function QueenHead() {
 
 function QueenCard({ snapshot }: { snapshot: Snapshot | null }) {
   const s = snapshot;
+  const pending = s?.pending_playbook;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
+
+  async function decide(action: "approve" | "reject") {
+    if (!pending) return;
+    setBusy(true);
+    setError("");
+    const result = await control(
+      `/control/playbook/${action}`,
+      { version: pending.version, reason: action === "reject" ? reason : undefined },
+      readToken()
+    );
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error ?? "the engine refused the decision");
+      return;
+    }
+    setRejecting(false);
+    setReason("");
+  }
+
   return (
     <Card className="queen-card" tone="gold">
       <div className="queen-orb" aria-hidden>
@@ -47,6 +75,56 @@ function QueenCard({ snapshot }: { snapshot: Snapshot | null }) {
         {s?.reasoning_effort ? <Chip>think {s.reasoning_effort}</Chip> : null}
         <Chip>playbook v{s?.playbook_version ?? 0}</Chip>
       </div>
+      {pending ? (
+        <div className="queen-review" aria-live="polite">
+          <Chip tone={verdictTone(pending.verdict)}>
+            v{pending.version} · {verdictLabel(pending.verdict)}
+          </Chip>
+          <span className="queen-review-sum" title={pending.reason || undefined}>
+            {summarizeReview(pending)}
+          </span>
+          <span className="dim num">{tapeAge(pending.tape_ts)}</span>
+          {rejecting ? (
+            <span className="queen-review-reject">
+              <input
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                placeholder="why? (optional)"
+                aria-label="reject reason"
+              />
+              <button type="button" onClick={() => void decide("reject")} disabled={busy}>
+                Confirm reject
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  setRejecting(false);
+                  setReason("");
+                }}
+                disabled={busy}
+              >
+                Cancel
+              </button>
+            </span>
+          ) : (
+            <>
+              <button type="button" onClick={() => void decide("approve")} disabled={busy}>
+                Approve
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setRejecting(true)}
+                disabled={busy}
+              >
+                Reject
+              </button>
+            </>
+          )}
+          {error ? <span className="queen-review-error">{error}</span> : null}
+        </div>
+      ) : null}
     </Card>
   );
 }

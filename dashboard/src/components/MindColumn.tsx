@@ -1,5 +1,6 @@
 import type { CardDef } from "../cards";
 import { ago, num } from "../format";
+import { tapeAge, verdictLabel, verdictTone } from "../playbookReview";
 import type { Snapshot } from "../useFeed";
 import { Card, CardHead, Chip, Empty } from "./ui";
 
@@ -83,6 +84,7 @@ function ThesisCard({ snapshot }: { snapshot: Snapshot | null }) {
 function PlaybookCard({ snapshot }: { snapshot: Snapshot | null }) {
   const body = (snapshot?.playbook_body ?? "").trim();
   const shadowVersion = snapshot?.shadow_version ?? 0;
+  const review = snapshot?.pending_playbook;
   return (
     <Card className="playbook-card" tone="violet">
       <CardHead
@@ -91,6 +93,53 @@ function PlaybookCard({ snapshot }: { snapshot: Snapshot | null }) {
         sub={snapshot?.playbook_reason || "empty"}
         tone="violet"
       />
+      {review ? (
+        <div className="playbook-review">
+          <div className="playbook-review-head">
+            <Chip tone={verdictTone(review.verdict)}>
+              pending v{review.version} · {verdictLabel(review.verdict)}
+            </Chip>
+            <span className="dim num">{tapeAge(review.tape_ts)}</span>
+            <span className="dim num">{review.model}</span>
+          </div>
+          <p className="playbook-review-sum">{review.summary}</p>
+          {review.removed_guards.length > 0 ? (
+            <div className="playbook-review-guards">
+              <span className="eyebrow">guards removed</span>
+              {review.removed_guards.map((line) => (
+                <span className="review-minus" key={line}>
+                  − {line}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {review.added.length > 0 ? (
+            <div className="playbook-review-edit">
+              {review.added.map((line) => (
+                <span className="review-plus" key={line}>
+                  + {line}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {review.removed.length > 0 ? (
+            <div className="playbook-review-edit">
+              {review.removed.map((line) => (
+                <span className="review-minus" key={line}>
+                  − {line}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {review.findings.length > 0 ? (
+            <ul className="playbook-review-findings">
+              {review.findings.map((finding) => (
+                <li key={finding}>{finding}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
       {shadowVersion > 0 ? (
         <div className="playbook-shadow">
           <Chip tone="violet">shadow v{shadowVersion}</Chip>
