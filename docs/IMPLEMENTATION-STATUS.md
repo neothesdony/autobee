@@ -537,3 +537,59 @@ removed: the reversion threshold, the judge's fallback reading, the
 no-thesis fallback, the "trend long on the same evidence" case, and the
 "refusal names the reading" case. None of them tested behaviour that survives
 — they tested the arbitration that the change removes.
+
+## Agent flow remediation (2026-11-10)
+
+The verification pass against `b64d318` found twelve defects across the
+decision loop, risk gates, booking and tooling; the remediation is
+`docs/superpowers/plans/2026-11-10-agent-flow-remediation.md`. What changed:
+
+- **The integration suite is tracked.** `.gitignore` no longer excludes
+  `tests/`; `cargo test --all-targets` is **582 passed / 49 suites**, and a
+  fresh clone runs the whole suite. The 341/341 figure earlier in this
+  document is stale.
+- **The lint gate is green.** `cargo clippy --all-targets -- -D warnings`
+  reports nothing. It was 15 lints before this pass; most lived in the
+  ignored test tree.
+- **Risk is capped per position, not per intent.** `RiskContext.position_risk`
+  carries the coin's existing loss at its resting stop; an `Add` (or a
+  same-side `Open`) cannot take a coin past `AGENT_MAX_RISK_PCT`. A held coin
+  with no stop refuses new risk rather than treating unknown loss as zero.
+- **Degradation is judged on the caller's own record.** The cap halves when
+  the own-mode hit rate is below `AGENT_DEGRADED_HIT_RATE` (0.5) over
+  `AGENT_DEGRADED_MIN_SAMPLES` (3), or when the own Brier is at or above
+  `AGENT_SUPERSEDE_BRIER`. This deliberately reverses the 2026-11-10
+  pooled-prior decision **for the cap only**; evolution and the prompt still
+  read the pooled record. On the live record at the time of writing
+  (4 samples, 1 hit) the cap is 0.5% on the next boot.
+- **An invalid action no longer holds a valid exit.** `partition_invalid`
+  drops only the actions that break a schema rule, so a malformed `open`
+  cannot discard a `close`. The `confidence ∈ 0..=1` rule now binds only
+  where the number is recorded: new risk.
+- **Attribution follows the entry thesis on every path.** A close with no
+  thesis is `other`; the exit intent's declared class is not an edge.
+- **`Ledger::apply_fill` is infallible.** The ledger deliberately supports
+  flips, so it cannot tell an exit from an entry; `book_exit` refuses a fill
+  for a coin the book does not hold, and the reduce-only invariant stays with
+  the callers.
+- **One booking path.** `book_applied` books every exit — cycle, guard,
+  recovery, reconcile — so a trade row, its calibration sample and its thesis
+  close cannot diverge by path.
+- **The cycle is split.** `loop.rs` is 3,091 lines (was 4,011);
+  `booking.rs` and `execute.rs` carry the moved code. No behaviour change:
+  the suite is unchanged across the move.
+- **A repaired decision is visible.** `parse_decision` reports whether a
+  repair produced the accepted JSON, and the brain logs it at `warn`.
+
+`MODE=live` still points at `demo-fapi.binance.com`. None of the above has
+been exercised against a funded venue.
+
+### Operator note (not automated)
+
+The unscoped high-water mark is a leftover row with no writer; the
+mode-scoped keys are authoritative. Delete it by hand if the board is
+confusing:
+
+```sql
+DELETE FROM meta WHERE key = 'metrics:peak_equity';
+```
