@@ -2760,6 +2760,10 @@ impl QueenLoop {
             self.memory.calibration_summary().unwrap_or((0, 0.0));
         snap.calibration = calibration;
         snap.calibration_samples = calibration_samples;
+        // The live number is what this run did; the pool is what it is judged
+        // on. The board shows both so a live record that is still short cannot
+        // hide the paper prior behind it — or take credit for it.
+        snap.calibration_pool = self.memory.pooled_calibration().unwrap_or_default();
         snap.shadow = shadow;
         snap.shadow_version = shadow_version;
         snap.shadow_decisions = shadow_decisions;

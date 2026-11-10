@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::memory::{CalibrationRow, JournalEntry, Thesis, ToolStat, WorkerRow};
+use crate::agent::memory::{
+    CalibrationPool, CalibrationRow, JournalEntry, Thesis, ToolStat, WorkerRow,
+};
 use crate::agent::metrics::ClosedTrade;
 use crate::ledger::Position;
 use crate::market::rss_news::Headline;
@@ -47,8 +49,13 @@ pub struct Snapshot {
     pub funding: HashMap<String, Decimal>,
     pub last_thought: Option<String>,
     pub closed_trades: usize,
+    /// The live record alone, as written by this run's own closed trades.
     pub calibration: f64,
     pub calibration_samples: i64,
+    /// The record the Queen is actually judged on: live plus paper's weighted
+    /// prior. Equal to the live numbers when the paper weight is zero.
+    #[serde(default)]
+    pub calibration_pool: CalibrationPool,
     pub shadow: String,
     pub shadow_version: i64,
     pub shadow_decisions: usize,

@@ -113,21 +113,38 @@ function PlaybookCard({ snapshot }: { snapshot: Snapshot | null }) {
 
 function CalibrationCard({ snapshot }: { snapshot: Snapshot | null }) {
   const rows = snapshot?.calibration_rows ?? [];
-  const samples = snapshot?.calibration_samples ?? rows.length;
-  const mean = num(snapshot?.calibration);
+  const liveSamples = snapshot?.calibration_samples ?? rows.length;
+  const liveMean = num(snapshot?.calibration);
+  // The Queen is scored on the pooled record: this run's samples plus paper's
+  // weighted prior. The table below stays the live record, so the two numbers
+  // cannot hide behind each other.
+  const pool = snapshot?.calibration_pool;
+  const pooled = (pool?.paper_samples ?? 0) > 0;
+  const samples = pooled ? (pool?.effective_samples ?? 0) : liveSamples;
+  const mean = pooled ? (pool?.effective_brier ?? 0) : liveMean;
   // An empty calibration table reports a mean of 0, and 0 is also a perfect
   // Brier score. Printing "0.000" with no samples would claim the Queen is
   // perfectly calibrated when she has never been scored. Show a dash until
   // there is something to be wrong about.
   const scored = samples > 0;
+  const sub = pooled
+    ? `${samples.toFixed(1)} effective · live ${pool?.live_samples ?? 0} + paper ${pool?.paper_samples ?? 0}`
+    : scored
+      ? `${samples} scored entries`
+      : "no samples yet";
   return (
     <Card className="calibration-card">
       <CardHead
         eyebrow="calibration"
         value={scored ? mean.toFixed(3) : "—"}
-        sub={scored ? `${samples} scored entries` : "no samples yet"}
+        sub={sub}
         tone="gold"
       />
+      {pooled && (
+        <span className="dim">
+          Scored on live and paper; the rows below are the live record.
+        </span>
+      )}
       {rows.length === 0 ? (
         <Empty>
           <span className="dim">No calibration samples yet.</span>

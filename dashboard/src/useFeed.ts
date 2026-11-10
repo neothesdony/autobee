@@ -71,6 +71,22 @@ export interface Thesis {
   closed: boolean;
 }
 
+/**
+ * The calibration record the Queen is judged on: this run's own samples plus
+ * paper's, weighted. `live_*` is this run; `effective_*` is what decisions use.
+ */
+export interface CalibrationPool {
+  live_samples: number;
+  live_hits: number;
+  live_brier: number;
+  paper_samples: number;
+  paper_hits: number;
+  paper_brier: number;
+  effective_samples: number;
+  effective_hits: number;
+  effective_brier: number;
+}
+
 export interface Snapshot {
   agent_enabled: boolean;
   /** Owner pause: no new decisions, the exit guard still runs. */
@@ -97,6 +113,8 @@ export interface Snapshot {
   closed_trades: number;
   calibration: number;
   calibration_samples: number;
+  /** The record the Queen is judged on: live plus paper's weighted prior. */
+  calibration_pool?: CalibrationPool;
   shadow: string;
   shadow_version: number;
   shadow_decisions: number;

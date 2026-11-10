@@ -134,7 +134,7 @@ pub struct CalibrationRow {
 ///
 /// `live_*` is the calling mode. `paper_*` is zero for a paper handle or a
 /// zero weight. `effective_*` is the blend the consumers read.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CalibrationPool {
     pub live_samples: i64,
     pub live_hits: i64,
