@@ -885,7 +885,19 @@ fn scan_container(text: &str, open: u8) -> Option<usize> {
 
 fn parse_candidate(candidate: &str) -> Option<QueenDecision> {
     let value = serde_json::from_str::<Value>(candidate).ok()?;
-    crate::agent::validate::schema_validate(value).ok()
+    match crate::agent::validate::schema_validate_with_drops(value) {
+        Ok((decision, dropped)) => {
+            if !dropped.is_empty() {
+                tracing::warn!(
+                    target: BRAIN_LOG_TARGET,
+                    dropped = ?dropped,
+                    "decision actions dropped by the schema"
+                );
+            }
+            Some(decision)
+        }
+        Err(_) => None,
+    }
 }
 
 /// Models occasionally close `actions` before closing the last action object.

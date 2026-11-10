@@ -1,5 +1,5 @@
 use autobees::agent::types::{Action, EdgeClass, QueenDecision};
-use autobees::agent::validate::{partition_actions, schema_validate};
+use autobees::agent::validate::{partition_actions, schema_validate, schema_validate_with_drops};
 use rust_decimal::Decimal;
 use serde_json::json;
 
@@ -251,4 +251,20 @@ fn an_open_with_confidence_above_one_is_refused() {
     ], "rationale": "x" });
     let err = schema_validate(raw).unwrap_err();
     assert!(err.iter().any(|r| r.contains("confidence")));
+}
+
+#[test]
+fn the_schema_layer_reports_the_actions_it_dropped() {
+    let raw = json!({ "actions": [
+        { "action": "open", "coin": "ETHUSDT", "side": "long",
+          "size_usd": "100", "leverage": 5, "confidence": 0.5 },
+        { "action": "close", "coin": "BTCUSDT", "confidence": 0.5 }
+    ], "rationale": "x" });
+
+    let (decision, dropped) = schema_validate_with_drops(raw).unwrap();
+    assert_eq!(decision.actions.len(), 1);
+    assert!(
+        dropped.iter().any(|r| r.contains("stop_px required")),
+        "the drop must be reported, not swallowed: {dropped:?}"
+    );
 }

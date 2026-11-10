@@ -454,9 +454,9 @@ fn an_add_at_the_position_cap_on_a_held_coin_is_allowed() {
     );
 }
 
-fn held(risk_pct: Option<Decimal>) -> autobees::agent::risk::RiskContext {
+fn held(notional: Option<Decimal>) -> autobees::agent::risk::RiskContext {
     autobees::agent::risk::RiskContext {
-        position_risk: risk_pct,
+        position_notional: notional,
         ..tight_risk()
     }
 }
@@ -472,7 +472,7 @@ fn an_add_that_takes_the_position_past_the_cap_is_refused() {
         1,
         10,
         &StubMargin(Decimal::from(10_000)),
-        &held(Some(Decimal::new(1, 2))),
+        &held(Some(Decimal::from(100))),
     )
     .unwrap_err();
     assert_eq!(err, RejectReason::RiskTooHigh);
@@ -490,7 +490,7 @@ fn an_add_inside_the_cap_is_allowed() {
             1,
             10,
             &StubMargin(Decimal::from(10_000)),
-            &held(Some(Decimal::new(4, 3))),
+            &held(Some(Decimal::from(40))),
         )
         .is_ok()
     );
@@ -529,6 +529,25 @@ fn a_flat_coin_adds_no_existing_risk() {
     );
 }
 
+#[test]
+fn a_wider_stop_on_an_add_is_priced_on_the_enlarged_position() {
+    // Existing 100 notional, 0.4% at its own (tighter) stop. The add of 100
+    // carries the stop that will actually remain: 6% from the mark. After the
+    // fill the whole 200 notional is protected at 6% = 12 USD = 1.2%.
+    let mut i = intent(Action::Add, Decimal::from(100), 5.0);
+    i.stop_px = Some(Decimal::from(94));
+    let err = physical_validate(
+        i,
+        &venue(),
+        1,
+        10,
+        &StubMargin(Decimal::from(10_000)),
+        &held(Some(Decimal::from(100))),
+    )
+    .unwrap_err();
+    assert_eq!(err, RejectReason::RiskTooHigh);
+}
+
 fn risk() -> autobees::agent::risk::RiskContext {
     // Permissive by default: the existing venue/position tests are not about
     // risk. The risk tests below use tight_risk().
@@ -536,7 +555,7 @@ fn risk() -> autobees::agent::risk::RiskContext {
         equity: Decimal::from(1000),
         mark: Decimal::from(100),
         max_risk_pct: Decimal::ONE, // 100%
-        position_risk: Some(Decimal::ZERO),
+        position_notional: Some(Decimal::ZERO),
         // Cost guard off: these tests are about the risk cap, not costs.
         cost_ratio_max: Decimal::from(1000),
         taker_bps: 5.0,

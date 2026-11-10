@@ -139,7 +139,7 @@ impl QueenLoop {
             // The book changes as this loop executes. Rebuild the venue view
             // from the live ledger for every action, or the second close of a
             // coin validates against the position the first close removed.
-            let (open_count, sizes, sides, qtys, risks) = {
+            let (open_count, sizes, sides, qtys, notionals) = {
                 let ledger = self.ledger.read().await;
                 (
                     ledger.positions.len(),
@@ -158,21 +158,15 @@ impl QueenLoop {
                         .iter()
                         .map(|(symbol, pos)| (symbol.clone(), pos.qty.abs()))
                         .collect::<HashMap<_, _>>(),
-                    // The loss this coin would take from its mark to its
-                    // resting stop, as a fraction of equity. A held coin
-                    // with no stop is `None`: unknown loss is not zero.
+                    // The existing position's notional at the mark. A held
+                    // coin with no stop is `None`: new risk on it is refused,
+                    // not priced as zero.
                     ledger
                         .positions
                         .iter()
                         .map(|(symbol, pos)| {
                             let mark = marks.get(symbol).copied().unwrap_or(pos.entry);
-                            let risk = if equity > Decimal::ZERO {
-                                pos.stop_px
-                                    .map(|stop| pos.qty.abs() * (mark - stop).abs() / equity)
-                            } else {
-                                Some(Decimal::ZERO)
-                            };
-                            (symbol.clone(), risk)
+                            (symbol.clone(), pos.stop_px.map(|_| pos.qty.abs() * mark))
                         })
                         .collect::<HashMap<_, _>>(),
                 )
@@ -322,8 +316,8 @@ impl QueenLoop {
                 equity,
                 mark,
                 max_risk_pct: risk_cap,
-                position_risk: match intent.coin.as_ref().and_then(|coin| risks.get(coin)) {
-                    Some(risk) => *risk,
+                position_notional: match intent.coin.as_ref().and_then(|coin| notionals.get(coin)) {
+                    Some(notional) => *notional,
                     None => Some(Decimal::ZERO),
                 },
                 cost_ratio_max: self.cfg.cost_ratio_max,

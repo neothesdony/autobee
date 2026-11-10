@@ -17,6 +17,15 @@ pub const MAX_LEVERAGE: u8 = 20;
 /// unreadable action must not take the good ones beside it with it. The
 /// decision is refused only when nothing survives.
 pub fn schema_validate(value: Value) -> Result<QueenDecision, Vec<String>> {
+    schema_validate_with_drops(value).map(|(decision, _)| decision)
+}
+
+/// The schema layer with its drop reasons. A caller that parses a model reply
+/// must be able to say what it discarded: the cycle's own partition runs after
+/// the brain has already applied this one, so the reasons exist only here.
+pub fn schema_validate_with_drops(
+    value: Value,
+) -> Result<(QueenDecision, Vec<String>), Vec<String>> {
     let decision: QueenDecision = serde_json::from_value(value).map_err(|e| vec![e.to_string()])?;
     let (kept, mut dropped) = partition_actions(&decision);
     let (kept, invalid) = partition_invalid(&QueenDecision {
@@ -27,10 +36,13 @@ pub fn schema_validate(value: Value) -> Result<QueenDecision, Vec<String>> {
     if kept.is_empty() && !dropped.is_empty() {
         return Err(dropped);
     }
-    Ok(QueenDecision {
-        actions: kept,
-        rationale: decision.rationale,
-    })
+    Ok((
+        QueenDecision {
+            actions: kept,
+            rationale: decision.rationale,
+        },
+        dropped,
+    ))
 }
 
 /// The actions of a decision that carry a real trade, and the reasons the
@@ -289,12 +301,18 @@ pub fn physical_validate(
         // so it is the only place risk can be priced.
         let stop = intent.stop_px.ok_or(RejectReason::MissingStop)?;
         let side = intent.side.ok_or(RejectReason::BadIntent)?;
-        let risk_usd = crate::agent::risk::risk_at_stop(notional, risk.mark, stop, side)
-            .ok_or(RejectReason::BadIntent)?;
-        let existing = risk.position_risk.ok_or(RejectReason::MissingStop)?;
-        if risk.equity > Decimal::ZERO
-            && existing + risk_usd / risk.equity > risk.max_risk_pct
-        {
+        let existing_notional = risk.position_notional.ok_or(RejectReason::MissingStop)?;
+        // The entry re-arms the whole position at this intent's stop, so the
+        // cap is the loss the enlarged position would take at that stop. Pricing
+        // the old position at its old stop under-counts an add that widens it.
+        let total = crate::agent::risk::risk_at_stop(
+            existing_notional + notional,
+            risk.mark,
+            stop,
+            side,
+        )
+        .ok_or(RejectReason::BadIntent)?;
+        if risk.equity > Decimal::ZERO && total / risk.equity > risk.max_risk_pct {
             return Err(RejectReason::RiskTooHigh);
         }
         // A stop that is too close cannot pay for the round trip. The guard
@@ -425,7 +443,7 @@ mod tests {
             equity: Decimal::from(10_000),
             mark: Decimal::from(100_000),
             max_risk_pct: Decimal::new(1, 2),
-            position_risk: Some(Decimal::ZERO),
+            position_notional: Some(Decimal::ZERO),
             cost_ratio_max: max,
             taker_bps: 5.0,
             slip_bps: 2.0,
