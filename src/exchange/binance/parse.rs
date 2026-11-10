@@ -440,20 +440,69 @@ pub struct Fees {
     pub other: Vec<String>,
 }
 
-/// `/fapi/v1/userTrades` → the commission on those trades.
-pub fn parse_user_trades_fee(value: &Value, quote: &str) -> Result<Fees, String> {
+/// One order's execution rows, aggregated for pricing and commission.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TradeSummary {
+    /// Total base quantity across the rows that name a price.
+    pub qty: Decimal,
+    /// Sum of `price * qty` across those rows, in the quote asset.
+    pub notional: Decimal,
+    /// Commission charged, split by asset.
+    pub fees: Fees,
+}
+
+impl TradeSummary {
+    /// The quantity-weighted average price, when the rows can produce one.
+    #[must_use]
+    pub fn average_price(&self) -> Option<Decimal> {
+        if self.qty.is_zero() || self.notional <= Decimal::ZERO {
+            return None;
+        }
+        Some(self.notional / self.qty)
+    }
+}
+
+/// `/fapi/v1/userTrades` → the order's executed quantity, notional and fees.
+///
+/// Rows are filtered by `orderId` when both the row and the caller name one:
+/// the query parameter is the caller's request, not a guarantee from the
+/// venue, and an unfiltered response would price this fill at another order's
+/// trade. Rows without a quantity or price still contribute their commission,
+/// because the commission fields are independent of the execution fields.
+pub fn parse_order_trades(
+    value: &Value,
+    order_id: Option<i64>,
+    quote: &str,
+) -> Result<TradeSummary, String> {
     let rows = value.as_array().ok_or("userTrades: not an array")?;
-    let mut fees = Fees::default();
+    let mut summary = TradeSummary::default();
     for row in rows {
+        let foreign = order_id
+            .zip(row["orderId"].as_i64())
+            .is_some_and(|(wanted, seen)| seen != wanted);
+        if foreign {
+            continue;
+        }
         let amount = dec(&row["commission"]).unwrap_or(Decimal::ZERO);
         let asset = row["commissionAsset"].as_str().unwrap_or_default();
         if asset == quote {
-            fees.quote += amount;
+            summary.fees.quote += amount;
         } else if !amount.is_zero() {
-            fees.other.push(format!("{amount} {asset}"));
+            summary.fees.other.push(format!("{amount} {asset}"));
+        }
+        let qty = dec(&row["qty"]).unwrap_or(Decimal::ZERO);
+        let price = dec(&row["price"]).unwrap_or(Decimal::ZERO);
+        if qty > Decimal::ZERO && price > Decimal::ZERO {
+            summary.qty += qty;
+            summary.notional += qty * price;
         }
     }
-    Ok(fees)
+    Ok(summary)
+}
+
+/// `/fapi/v1/userTrades` → the commission on those trades.
+pub fn parse_user_trades_fee(value: &Value, quote: &str) -> Result<Fees, String> {
+    parse_order_trades(value, None, quote).map(|summary| summary.fees)
 }
 
 /// `/fapi/v1/income` → the sum of funding payments in the window.
@@ -490,9 +539,9 @@ pub fn parse_dual_side(value: &Value) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        RestingKind, assemble_account, parse_account, parse_algo_orders, parse_dual_side,
-        parse_funding_income, parse_order_fill, parse_position_risk, parse_quote_volumes,
-        parse_user_trade, parse_user_trades_fee,
+        Fees, RestingKind, assemble_account, parse_account, parse_algo_orders, parse_dual_side,
+        parse_funding_income, parse_order_fill, parse_order_trades, parse_position_risk,
+        parse_quote_volumes, parse_user_trade, parse_user_trades_fee,
     };
     use crate::exchange::types::Side;
     use rust_decimal::Decimal;
@@ -698,5 +747,33 @@ mod tests {
         assert_eq!(fill.price, Decimal::new(747490, 1));
         assert_eq!(fill.fee, Decimal::new(1079, 4));
         assert_eq!(fill.ts_ms, 1_794_261_600_000);
+    }
+
+    #[test]
+    fn an_orders_trade_rows_price_the_fill_and_exclude_other_orders() {
+        let value = json!([
+            {"orderId": 7, "qty": "4", "price": "100",
+             "commission": "0.02", "commissionAsset": "USDT"},
+            {"orderId": 9, "qty": "100", "price": "50",
+             "commission": "9", "commissionAsset": "USDT"},
+            {"orderId": 7, "qty": "6", "price": "101",
+             "commission": "0.03", "commissionAsset": "USDT"}
+        ]);
+
+        let summary = parse_order_trades(&value, Some(7), "USDT").unwrap();
+
+        assert_eq!(summary.qty, Decimal::from(10));
+        assert_eq!(summary.average_price(), Some(Decimal::new(1006, 1)));
+        assert_eq!(summary.fees.quote, Decimal::new(5, 2));
+        assert!(summary.fees.other.is_empty());
+    }
+
+    #[test]
+    fn an_empty_trade_list_has_no_average_price() {
+        let summary = parse_order_trades(&json!([]), Some(7), "USDT").unwrap();
+
+        assert_eq!(summary.qty, Decimal::ZERO);
+        assert_eq!(summary.average_price(), None);
+        assert_eq!(summary.fees, Fees::default());
     }
 }

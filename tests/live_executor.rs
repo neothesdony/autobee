@@ -100,6 +100,12 @@ async fn a_market_entry_is_a_quantity_order() {
     assert_eq!(fill.qty, Decimal::from(10));
     assert_eq!(fill.price, Decimal::from(100));
     assert_eq!(fill.fee, Decimal::new(4, 2));
+    let trades = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/fapi/v1/userTrades")
+        .count();
+    assert_eq!(trades, 1, "a priced ack must not read the trades");
 }
 
 /// A `5xx` is not a refusal: the matching engine may have taken the order.
@@ -187,6 +193,160 @@ async fn a_filled_order_without_an_ack_price_is_read_back() {
         "{}",
         calls[1].query
     );
+    assert_eq!(fill.qty, Decimal::from(10));
+    assert_eq!(fill.price, Decimal::from(100));
+}
+
+/// Both the acknowledgement and the order read can omit a price. The trade
+/// rows are the venue's own execution record, so they price the fill; the
+/// same rows then supply the commission.
+#[tokio::test]
+async fn an_ack_and_a_read_without_a_price_are_priced_from_the_trade_rows() {
+    let stub = VenueStub::start(vec![
+        (
+            "/fapi/v1/order",
+            200,
+            serde_json::json!({
+                "orderId": 7, "status": "FILLED",
+                "executedQty": "10", "price": "0.0000"
+            }),
+        ),
+        (
+            "/fapi/v1/userTrades",
+            200,
+            serde_json::json!([
+                {"orderId": 7, "qty": "4", "price": "100",
+                 "commission": "0.02", "commissionAsset": "USDT"},
+                {"orderId": 7, "qty": "6", "price": "101",
+                 "commission": "0.03", "commissionAsset": "USDT"}
+            ]),
+        ),
+    ])
+    .await;
+    let exec = executor_for(&stub);
+
+    let fill = exec.place(entry_order()).await.unwrap();
+
+    assert_eq!(fill.qty, Decimal::from(10));
+    assert_eq!(fill.price, Decimal::new(1006, 1));
+    assert_eq!(fill.fee, Decimal::new(5, 2));
+    let trades: Vec<_> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/fapi/v1/userTrades")
+        .collect();
+    assert_eq!(trades.len(), 2, "one price read, one commission read");
+    assert!(
+        trades[0].query.contains("orderId=7"),
+        "{}",
+        trades[0].query
+    );
+}
+
+/// A failed order read is not a failed fill: the acknowledgement already said
+/// the order filled, so the trade rows still price it.
+#[tokio::test]
+async fn a_failed_order_read_still_prices_the_fill_from_the_trades() {
+    let stub = VenueStub::start(vec![
+        (
+            "/fapi/v1/order",
+            200,
+            serde_json::json!({
+                "orderId": 7, "status": "FILLED",
+                "executedQty": "10", "price": "0.0000"
+            }),
+        ),
+        (
+            "/fapi/v1/order",
+            503,
+            serde_json::json!({"msg": "unavailable"}),
+        ),
+        (
+            "/fapi/v1/userTrades",
+            200,
+            serde_json::json!([
+                {"orderId": 7, "qty": "10", "price": "100",
+                 "commission": "0.04", "commissionAsset": "USDT"}
+            ]),
+        ),
+    ])
+    .await;
+    let exec = executor_for(&stub);
+
+    let fill = exec.place(entry_order()).await.unwrap();
+
+    assert_eq!(fill.price, Decimal::from(100));
+    let orders: Vec<_> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/fapi/v1/order")
+        .collect();
+    assert_eq!(orders.len(), 2, "one order, one failed read: {orders:?}");
+    assert_eq!(orders[0].method, "POST");
+    assert_eq!(orders[1].method, "GET");
+}
+
+/// The order's executed quantity is authoritative. The trade rows price the
+/// fill; they do not resize it, or a stale row would book a position larger
+/// than the order placed.
+#[tokio::test]
+async fn the_orders_quantity_wins_over_the_trade_rows() {
+    let stub = VenueStub::start(vec![
+        (
+            "/fapi/v1/order",
+            200,
+            serde_json::json!({
+                "orderId": 7, "status": "FILLED",
+                "executedQty": "6", "price": "0.0000"
+            }),
+        ),
+        (
+            "/fapi/v1/userTrades",
+            200,
+            serde_json::json!([
+                {"orderId": 7, "qty": "4", "price": "100",
+                 "commission": "0.02", "commissionAsset": "USDT"},
+                {"orderId": 7, "qty": "6", "price": "101",
+                 "commission": "0.03", "commissionAsset": "USDT"}
+            ]),
+        ),
+    ])
+    .await;
+    let exec = executor_for(&stub);
+
+    let fill = exec.place(entry_order()).await.unwrap();
+
+    assert_eq!(fill.qty, Decimal::from(6), "the order's quantity is used");
+    assert_eq!(fill.price, Decimal::new(1006, 1), "the rows price it");
+}
+
+/// A `FILLED` acknowledgement with no executed quantity is still a fill. The
+/// order read and, when that is also empty, the trade rows supply the number.
+#[tokio::test]
+async fn a_filled_ack_with_no_executed_quantity_is_priced_from_the_trades() {
+    let stub = VenueStub::start(vec![
+        (
+            "/fapi/v1/order",
+            200,
+            serde_json::json!({
+                "orderId": 7, "status": "FILLED",
+                "executedQty": "0", "price": "0.0000"
+            }),
+        ),
+        (
+            "/fapi/v1/userTrades",
+            200,
+            serde_json::json!([
+                {"orderId": 7, "qty": "10", "price": "100",
+                 "commission": "0.04", "commissionAsset": "USDT"}
+            ]),
+        ),
+    ])
+    .await;
+    let exec = executor_for(&stub);
+
+    let fill = exec.place(entry_order()).await.unwrap();
+
     assert_eq!(fill.qty, Decimal::from(10));
     assert_eq!(fill.price, Decimal::from(100));
 }

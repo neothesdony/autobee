@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use crate::exchange::binance::parse::{
     assemble_account, parse_brackets, parse_dual_side, parse_exchange_info, parse_funding_income,
-    parse_leverage, parse_order_fill, parse_user_trade, parse_user_trades_fee,
+    parse_leverage, parse_order_fill, parse_order_trades, parse_user_trade,
+    parse_user_trades_fee,
 };
 use crate::exchange::binance::sign::{RequestSigner, signed_query};
 use crate::exchange::rate_limit::RateLimiter;
@@ -396,42 +397,93 @@ impl BinanceExecutor {
         }
     }
 
-    /// Read back a filled order whose placement acknowledgement omitted its
-    /// price.
+    /// Resolve a fill the acknowledgement could not price, best-effort.
     ///
-    /// Binance removed `avgPrice` and `cumQuote` from order placement
-    /// acknowledgements; the read endpoint still carries them. Without this
-    /// lookup a market order looks like "filled at no price", the caller
-    /// aborts before `sync_protection`, and the position stays naked.
-    async fn recover_fill(
+    /// The acknowledgement already proved the order filled, so a failed read
+    /// is not a reason to discard it. Try the order read, then the order's own
+    /// trade rows, and return whatever price was learned. The caller decides
+    /// what an unresolved fill means; this function never errors, so a
+    /// transport failure on one source cannot hide a fill the next can price.
+    ///
+    /// Each read is bounded by `ORDER_TIMEOUT` and this runs under the
+    /// execution lock, so the worst case is a bounded delay, not a hang.
+    async fn resolve_fill(
         &self,
         symbol: &str,
         client_order_id: Option<&str>,
-        order_id: Option<i64>,
-    ) -> Result<crate::exchange::binance::parse::OrderFill, ExchangeError> {
-        let key = match (client_order_id, order_id) {
-            (Some(client_id), _) => format!("origClientOrderId={client_id}"),
-            (None, Some(order_id)) => format!("orderId={order_id}"),
-            (None, None) => {
-                return Err(ExchangeError::Other(format!(
-                    "filled order for {symbol} has no id to read back"
-                )));
-            }
-        };
-        let value = self.read_order(symbol, &key).await?;
-        let fill = parse_order_fill(&value).map_err(ExchangeError::Other)?;
-        if fill.qty <= Decimal::ZERO || fill.price <= Decimal::ZERO {
-            return Err(ExchangeError::Other(format!(
-                "order for {symbol} has no recoverable fill price"
-            )));
+        mut ack: crate::exchange::binance::parse::OrderFill,
+    ) -> crate::exchange::binance::parse::OrderFill {
+        if ack.price > Decimal::ZERO {
+            return ack;
         }
-        tracing::warn!(
-            symbol,
-            order_id = ?fill.order_id,
-            price = %fill.price,
-            "recovered fill price from the order read"
-        );
-        Ok(fill)
+        let key = match (client_order_id, ack.order_id) {
+            (Some(client_id), _) => Some(format!("origClientOrderId={client_id}")),
+            (None, Some(order_id)) => Some(format!("orderId={order_id}")),
+            (None, None) => None,
+        };
+        if let Some(key) = key {
+            let read = self
+                .read_order(symbol, &key)
+                .await
+                .and_then(|value| parse_order_fill(&value).map_err(ExchangeError::Other));
+            match read {
+                Ok(read) => {
+                    if read.qty > Decimal::ZERO {
+                        ack.qty = read.qty;
+                    }
+                    if !read.status.is_empty() {
+                        ack.status = read.status;
+                    }
+                    if ack.order_id.is_none() {
+                        ack.order_id = read.order_id;
+                    }
+                    if read.price > Decimal::ZERO {
+                        ack.price = read.price;
+                        tracing::warn!(
+                            symbol,
+                            order_id = ?ack.order_id,
+                            price = %ack.price,
+                            "recovered fill price from the order read"
+                        );
+                        return ack;
+                    }
+                }
+                Err(err) => tracing::warn!(symbol, %err, "order read failed"),
+            }
+        }
+        if let Some(order_id) = ack.order_id {
+            match self.order_trades(symbol, order_id).await {
+                Ok(trades) => {
+                    if ack.qty <= Decimal::ZERO {
+                        ack.qty = trades.qty;
+                    }
+                    if let Some(price) = trades.average_price() {
+                        ack.price = price;
+                        tracing::warn!(
+                            symbol,
+                            order_id,
+                            price = %price,
+                            "recovered fill price from the order's trade rows"
+                        );
+                    }
+                }
+                Err(err) => tracing::warn!(symbol, order_id, %err, "order trades unreadable"),
+            }
+        }
+        ack
+    }
+
+    /// The trade rows the venue recorded for one order.
+    async fn order_trades(
+        &self,
+        symbol: &str,
+        order_id: i64,
+    ) -> Result<crate::exchange::binance::parse::TradeSummary, ExchangeError> {
+        let query = format!("symbol={symbol}&orderId={order_id}");
+        let value = self
+            .signed(SignedMethod::Get, "/fapi/v1/userTrades", &query)
+            .await?;
+        parse_order_trades(&value, Some(order_id), "USDT").map_err(ExchangeError::Other)
     }
 
     /// The commission the venue charged for one order.
@@ -631,11 +683,15 @@ impl Executor for BinanceExecutor {
 
         let order = parse_order_fill(&value).map_err(ExchangeError::Other)?;
         // A market-order acknowledgement can report the fill quantity without
-        // a price. The read endpoint still knows both, so ask it before
-        // treating a real fill as an error and leaving the position naked.
-        let order = if order.qty > Decimal::ZERO && order.price <= Decimal::ZERO {
-            self.recover_fill(&req.symbol, req.client_order_id.as_deref(), order.order_id)
-                .await?
+        // a price, and can even report `FILLED` with no quantity. Either shape
+        // is still a fill. Resolve it from the order read, then the trade rows,
+        // before treating a real fill as an error and leaving the position
+        // naked.
+        let unresolved = order.price <= Decimal::ZERO
+            && (order.qty > Decimal::ZERO || order.status == "FILLED");
+        let order = if unresolved {
+            self.resolve_fill(&req.symbol, req.client_order_id.as_deref(), order)
+                .await
         } else {
             order
         };
