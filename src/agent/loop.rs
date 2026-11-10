@@ -95,6 +95,10 @@ pub struct LoopConfig {
     pub evolve_min_trades: u64,
     /// Calibration samples needed before a Brier score means anything.
     pub supersede_min_samples: i64,
+    /// A new short at or below this 1h range position is refused; so is a
+    /// new long at or above the high one.
+    pub range_chase_low: f64,
+    pub range_chase_high: f64,
     /// Kept for compatibility. Queen proposals always shadow; this flag does
     /// not permit activating one without the A/B window.
     pub playbook_auto_approve: bool,
@@ -138,6 +142,8 @@ impl Default for LoopConfig {
             supersede_brier: 0.35,
             evolve_min_trades: 10,
             supersede_min_samples: 5,
+            range_chase_low: crate::agent::sizing::RANGE_CHASE_LOW,
+            range_chase_high: crate::agent::sizing::RANGE_CHASE_HIGH,
             playbook_auto_approve: false,
             workers_per_decision: 4,
             watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
@@ -1599,6 +1605,31 @@ impl QueenLoop {
                                     );
                                     continue;
                                 }
+                            }
+                            // The quorum says the evidence agrees on the side;
+                            // it does not say the entry is priced at a sane
+                            // point in the range. A short at the 1h low and a
+                            // long at the 1h high are chases into the extreme,
+                            // which is the losing shape in the live record:
+                            // every 1h downtrend at the range bottom cleared
+                            // the quorum while the market rallied.
+                            let side = intent.side.unwrap_or(Side::Long);
+                            if let Some(pos) = sizing::chase_into_range(
+                                &coin,
+                                &memos,
+                                side,
+                                self.cfg.range_chase_low,
+                                self.cfg.range_chase_high,
+                            ) {
+                                let label = if side == Side::Short { "short" } else { "long" };
+                                self.record_code_veto(
+                                    &coin,
+                                    &format!(
+                                        "evidence veto: {label} at the range extreme ({pos:.2})"
+                                    ),
+                                    decision_id,
+                                );
+                                continue;
                             }
                         }
                     }

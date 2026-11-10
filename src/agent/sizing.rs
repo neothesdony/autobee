@@ -244,3 +244,109 @@ fn sign(value: f64) -> i32 {
         0
     }
 }
+
+/// A new short at or below this 1h range position is a chase into the range
+/// low; a new long at or above `RANGE_CHASE_HIGH` is a chase into the range
+/// high. Five entries in the live record sat between 0.088 and 0.130 while
+/// the market rallied, because a 1h downtrend at the bottom of its range
+/// cleared the quorum as a "channel".
+pub const RANGE_CHASE_LOW: f64 = 0.20;
+
+/// See [`RANGE_CHASE_LOW`].
+pub const RANGE_CHASE_HIGH: f64 = 0.80;
+
+/// The 1h range position when a new entry on `side` is a chase into the
+/// extreme of that range, else `None`.
+///
+/// The reading is the price-structure worker's `range_pos_1h`: 0 at the 1h
+/// range low, 1 at the high. A memo that did not report it is not a chase —
+/// missing evidence does not veto a trade the Queen is otherwise entitled to.
+#[must_use]
+pub fn chase_into_range(
+    coin: &str,
+    memos: &[WorkerMemo],
+    side: Side,
+    low: f64,
+    high: f64,
+) -> Option<f64> {
+    let mut reading: Option<f64> = None;
+    for memo in memos {
+        if memo.coin != coin {
+            continue;
+        }
+        if let Some(value) = memo.numbers.get("range_pos_1h").copied() {
+            if value.is_finite() {
+                reading = Some(value);
+            }
+        }
+    }
+    let pos = reading?;
+    let extreme = match side {
+        Side::Short => pos <= low,
+        Side::Long => pos >= high,
+    };
+    extreme.then_some(pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chase_into_range;
+    use crate::agent::workers::WorkerMemo;
+    use crate::exchange::types::Side;
+    use std::collections::HashMap;
+
+    fn memo(name: &str, coin: &str, key: &str, value: f64) -> WorkerMemo {
+        WorkerMemo {
+            name: name.into(),
+            coin: coin.into(),
+            numbers: HashMap::from([(key.to_string(), value)]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_short_in_the_bottom_quintile_is_a_chase() {
+        let memos = vec![memo("price-structure", "XRPUSDT", "range_pos_1h", 0.09)];
+        assert_eq!(
+            chase_into_range("XRPUSDT", &memos, Side::Short, 0.20, 0.80),
+            Some(0.09)
+        );
+        let memos = vec![memo("price-structure", "XRPUSDT", "range_pos_1h", 0.21)];
+        assert_eq!(
+            chase_into_range("XRPUSDT", &memos, Side::Short, 0.20, 0.80),
+            None
+        );
+    }
+
+    #[test]
+    fn a_long_in_the_top_quintile_is_a_chase() {
+        let memos = vec![memo("price-structure", "BTCUSDT", "range_pos_1h", 0.81)];
+        assert_eq!(
+            chase_into_range("BTCUSDT", &memos, Side::Long, 0.20, 0.80),
+            Some(0.81)
+        );
+        let memos = vec![memo("price-structure", "BTCUSDT", "range_pos_1h", 0.79)];
+        assert_eq!(
+            chase_into_range("BTCUSDT", &memos, Side::Long, 0.20, 0.80),
+            None
+        );
+    }
+
+    #[test]
+    fn a_missing_range_reading_is_not_a_chase() {
+        let memos = vec![memo("price-structure", "BTCUSDT", "trend", -1.0)];
+        assert_eq!(
+            chase_into_range("BTCUSDT", &memos, Side::Short, 0.20, 0.80),
+            None
+        );
+    }
+
+    #[test]
+    fn another_coins_range_does_not_veto_this_coin() {
+        let memos = vec![memo("price-structure", "ETHUSDT", "range_pos_1h", 0.05)];
+        assert_eq!(
+            chase_into_range("BTCUSDT", &memos, Side::Short, 0.20, 0.80),
+            None
+        );
+    }
+}

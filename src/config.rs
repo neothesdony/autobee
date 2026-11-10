@@ -4,6 +4,7 @@ use std::str::FromStr;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
+use crate::agent::sizing::{RANGE_CHASE_HIGH, RANGE_CHASE_LOW};
 use crate::exchange::binance::sign::ApiKeyType;
 use crate::exchange::types::is_usdt_pair;
 
@@ -159,6 +160,10 @@ pub struct Config {
     pub agent_shadow_trades: usize,
     pub agent_supersede_brier: f64,
     pub agent_supersede_min_samples: i64,
+    /// A new short at or below this 1h range position (0 = range low) is a
+    /// chase; a new long at or above `agent_range_chase_high` is one too.
+    pub agent_range_chase_low: f64,
+    pub agent_range_chase_high: f64,
     /// Kept for compatibility. Queen proposals always shadow; this flag no
     /// longer permits activating one without the A/B window.
     pub agent_playbook_auto_approve: bool,
@@ -298,6 +303,24 @@ impl Config {
         }
 
         let start_cash = parse_or("AUTOBEES_START_CASH", Decimal::from(10_000))?;
+        // A threshold outside the range, or an inverted pair, would veto every
+        // entry or none. Refuse the nonsense and keep the code's own defaults.
+        let range_chase_low: f64 = parse_or("AGENT_RANGE_CHASE_LOW", RANGE_CHASE_LOW)?;
+        let range_chase_high: f64 = parse_or("AGENT_RANGE_CHASE_HIGH", RANGE_CHASE_HIGH)?;
+        let (agent_range_chase_low, agent_range_chase_high) =
+            if (0.0..=1.0).contains(&range_chase_low)
+                && (0.0..=1.0).contains(&range_chase_high)
+                && range_chase_low < range_chase_high
+            {
+                (range_chase_low, range_chase_high)
+            } else {
+                tracing::warn!(
+                    low = range_chase_low,
+                    high = range_chase_high,
+                    "range-chase thresholds are not a valid pair; using the defaults"
+                );
+                (RANGE_CHASE_LOW, RANGE_CHASE_HIGH)
+            };
         let deep_provider = get_or("AGENT_DEEP_PROVIDER", "ollama");
         let deep_api_base =
             get("AGENT_DEEP_API_BASE").unwrap_or_else(|| deep_preset(&deep_provider).to_string());
@@ -348,6 +371,8 @@ impl Config {
             agent_shadow_trades: parse_or("AGENT_SHADOW_TRADES", 25)?,
             agent_supersede_brier: parse_or("AGENT_SUPERSEDE_BRIER", 0.35)?,
             agent_supersede_min_samples: parse_or("AGENT_SUPERSEDE_MIN_SAMPLES", 5)?,
+            agent_range_chase_low,
+            agent_range_chase_high,
             agent_playbook_auto_approve: parse_or("AGENT_PLAYBOOK_AUTO_APPROVE", false)?,
             mode,
             start_cash,
