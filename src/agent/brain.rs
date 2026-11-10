@@ -652,7 +652,15 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                 tool_calls: Vec::new(),
                 tool_call_id: None,
             });
-            if let Some(decision) = parse_decision(&content) {
+            if let Some((decision, repaired)) = parse_decision(&content) {
+                if repaired {
+                    tracing::warn!(
+                        target: BRAIN_LOG_TARGET,
+                        model = %session.model,
+                        step,
+                        "decision json repaired before it could be read"
+                    );
+                }
                 tracing::debug!(
                     target: BRAIN_LOG_TARGET,
                     model = %session.model,
@@ -726,15 +734,14 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             content = response.content.as_deref().unwrap_or(""),
             "brain repair response"
         );
-        response
-            .content
-            .as_deref()
-            .and_then(parse_decision)
-            .unwrap_or_else(|| QueenDecision::hold("parse failure"))
+        response.content.as_deref().and_then(parse_decision).map_or_else(
+            || QueenDecision::hold("parse failure"),
+            |(decision, _)| decision,
+        )
     }
 }
 
-fn parse_decision(content: &str) -> Option<QueenDecision> {
+fn parse_decision(content: &str) -> Option<(QueenDecision, bool)> {
     let candidate = extract_json(content).unwrap_or_else(|| content.trim());
     let parsed = parse_candidate(candidate);
     // A balanced prefix can hide the rationale the model wrote after a
@@ -746,13 +753,21 @@ fn parse_decision(content: &str) -> Option<QueenDecision> {
         && content.contains("\"rationale\"");
     if let Some(decision) = parsed.as_ref() {
         if !missing_rationale {
-            return Some(decision.clone());
+            return Some((decision.clone(), false));
         }
     }
-    rebuild_decision_json(content)
-        .and_then(|fixed| parse_candidate(&fixed))
-        .or_else(|| repair_decision_json(candidate).and_then(|fixed| parse_candidate(&fixed)))
-        .or(parsed)
+    // The flag is true only when a repair produced the accepted form. A parse
+    // that only survived via `.or(parsed)` is the original candidate, not a
+    // repair.
+    if let Some(fixed) =
+        rebuild_decision_json(content).and_then(|fixed| parse_candidate(&fixed))
+    {
+        return Some((fixed, true));
+    }
+    if let Some(fixed) = repair_decision_json(candidate).and_then(|fixed| parse_candidate(&fixed)) {
+        return Some((fixed, true));
+    }
+    parsed.map(|decision| (decision, false))
 }
 
 /// Rebuild `{actions, rationale}` from the fields themselves rather than from
@@ -929,4 +944,29 @@ pub(crate) fn extract_json(text: &str) -> Option<&str> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_decision;
+
+    /// The same malformed shape `tests/brain.rs::repairs_extra_actions_bracket`
+    /// already proves the brain recovers from. Reused verbatim so this test
+    /// pins the flag, not the repair.
+    #[test]
+    fn an_extra_actions_bracket_is_repaired_and_reported() {
+        let raw = r#"{"actions":[{"action":"hold","coin":"BTCUSDT","take_profit_px":"110","evidence":["x"]]}],"rationale":"hold"}"#;
+        let (decision, repaired) = parse_decision(raw).expect("the extra bracket is repairable");
+        assert_eq!(decision.actions.len(), 1);
+        assert_eq!(decision.rationale, "hold");
+        assert!(repaired, "a repaired parse must say so");
+    }
+
+    #[test]
+    fn a_clean_decision_is_not_reported_as_repaired() {
+        let raw = r#"{"actions":[],"rationale":"no edge"}"#;
+        let (decision, repaired) = parse_decision(raw).expect("clean");
+        assert!(decision.actions.is_empty());
+        assert!(!repaired, "a clean parse is not a repair");
+    }
 }
