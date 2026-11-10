@@ -3661,37 +3661,77 @@ async fn a_winning_record_keeps_the_full_risk_cap() {
     );
 }
 
-/// A live book with a zero-hit record, beside a paper record that hit. The
-/// live handle carries the paper weight, so the Queen is not sentenced to the
-/// halved cap for a record that is only three trades old.
-#[tokio::test]
-async fn paper_wins_keep_the_live_risk_cap_whole() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("memory.sqlite");
-    let memory = Arc::new(
-        Memory::open_with_mode(&path, "live")
-            .unwrap()
-            .with_paper_weight(0.3),
-    );
-    let paper = Memory::open_with_mode(&path, "paper").unwrap();
-    for _ in 0..3 {
-        memory.append_calibration(0.6, 0.0, 0.36).unwrap();
+fn paper_and_live(dir: &std::path::Path) -> (Arc<Memory>, Arc<Memory>) {
+    let path = dir.join("memory.sqlite");
+    (
+        Arc::new(
+            Memory::open_with_mode(&path, "live")
+                .unwrap()
+                .with_paper_weight(0.3),
+        ),
+        Arc::new(Memory::open_with_mode(&path, "paper").unwrap()),
+    )
+}
+
+fn seed(memory: &Memory, samples: &[(f64, f64)]) {
+    for (said, realised) in samples {
         memory
-            .record_trade("BTCUSDT", "trend", Decimal::from(-10))
+            .append_calibration(*said, *realised, (said - realised).powi(2))
             .unwrap();
     }
-    for _ in 0..27 {
-        paper.append_calibration(0.5, 1.0, 0.25).unwrap();
-    }
+}
 
+#[tokio::test]
+async fn a_losing_live_record_halves_the_cap_even_when_paper_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let (live, paper) = paper_and_live(dir.path());
+    seed(&live, &[(0.6, 0.0), (0.5, 0.0), (0.55, 0.0), (0.5, 1.0)]); // 1 of 4
+    for _ in 0..27 {
+        seed(&paper, &[(0.5, 1.0)]);
+    }
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
         decisions_at_call: Mutex::new(Vec::new()),
-        memory: memory.clone(),
+        memory: live.clone(),
         price: Decimal::from(100),
     });
     let queen = build(
-        memory.clone(),
+        live.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(75)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "0.75% must exceed the halved 0.5% cap"
+    );
+    let vetoes = live.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes.iter().any(|e| e.text == "risk_too_high"),
+        "{vetoes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_winning_live_record_keeps_the_full_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (live, _paper) = paper_and_live(dir.path());
+    seed(&live, &[(0.6, 1.0), (0.5, 1.0), (0.55, 1.0), (0.5, 1.0)]);
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: live.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        live.clone(),
         Box::new(FakeMaker(QueenDecision {
             actions: vec![open(75)],
             rationale: "x".into(),
@@ -3706,7 +3746,40 @@ async fn paper_wins_keep_the_live_risk_cap_whole() {
     assert_eq!(
         exec.orders.lock().unwrap().len(),
         1,
-        "paper's hits keep the full cap on a three-trade live record"
+        "0.75% fits the full 1% cap"
+    );
+}
+
+#[tokio::test]
+async fn paper_losses_cannot_halve_a_cap_with_no_live_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let (live, paper) = paper_and_live(dir.path());
+    for _ in 0..27 {
+        seed(&paper, &[(0.6, 0.0)]);
+    }
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: live.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        live.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(75)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "no live sample, no live degradation"
     );
 }
 

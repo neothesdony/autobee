@@ -95,6 +95,10 @@ pub struct LoopConfig {
     pub evolve_min_trades: u64,
     /// Calibration samples needed before a Brier score means anything.
     pub supersede_min_samples: i64,
+    /// The own-record hit rate below which the per-trade risk cap is halved.
+    pub degraded_hit_rate: f64,
+    /// Own-mode calibration samples needed before that brake applies.
+    pub degraded_min_samples: i64,
     /// A new short at or below this 1h range position is refused; so is a
     /// new long at or above the high one.
     pub range_chase_low: f64,
@@ -142,6 +146,8 @@ impl Default for LoopConfig {
             supersede_brier: 0.35,
             evolve_min_trades: 10,
             supersede_min_samples: 5,
+            degraded_hit_rate: 0.5,
+            degraded_min_samples: 3,
             range_chase_low: crate::agent::sizing::RANGE_CHASE_LOW,
             range_chase_high: crate::agent::sizing::RANGE_CHASE_HIGH,
             playbook_auto_approve: false,
@@ -826,24 +832,31 @@ impl QueenLoop {
         closed
     }
 
-    /// The per-trade risk cap, halved while the record is degraded.
+    /// The per-trade risk cap, halved while the caller's own record is
+    /// degraded.
     ///
-    /// The record is the live calibration with paper's contribution weighted
-    /// in permanently (D7); with `AGENT_PAPER_WEIGHT=0` it is exactly the
-    /// live-only record this replaces. A record of 0 for 3 or more, or a
-    /// Brier above the supersede threshold on enough samples, means the Queen
-    /// has not earned the full cap. She may still choose less than the cap;
-    /// she may not choose above it.
+    /// Paper is a prompt prior, never a risk authority: a live handle reads
+    /// its own calibration rows, never paper's. The hit test is a RATE with a
+    /// sample floor, not the old `effective_hits < 0.5` count: paper's wins
+    /// made that count unreachable, so the brake never fired on a losing live
+    /// book. A record of 0 for 3 or more, or a Brier above the supersede
+    /// threshold on enough samples, means the Queen has not earned the full
+    /// cap. She may still choose less than the cap; she may not choose above
+    /// it.
     fn effective_risk_cap(&self) -> Decimal {
         let pool = self.memory.pooled_calibration().unwrap_or_default();
-        let closed = self.memory.closed_count().unwrap_or(0);
-        let samples = pool.effective_samples.round() as i64;
+        let hit_rate = if pool.live_samples > 0 {
+            pool.live_hits as f64 / pool.live_samples as f64
+        } else {
+            1.0
+        };
         let degraded = evolution::supersede_due(
-            pool.effective_brier,
+            pool.live_brier,
             self.cfg.supersede_brier,
-            samples,
+            pool.live_samples,
             self.cfg.supersede_min_samples,
-        ) || (closed >= 3 && pool.effective_hits < 0.5);
+        ) || (pool.live_samples >= self.cfg.degraded_min_samples
+            && hit_rate < self.cfg.degraded_hit_rate);
         if degraded {
             self.cfg.max_risk_pct / Decimal::TWO
         } else {
@@ -1491,6 +1504,9 @@ impl QueenLoop {
                 "execution phase start"
             );
             let equity = self.ledger.read().await.equity(&marks);
+            // The record cannot change inside one decision. Read it once so
+            // every action in this cycle is judged against the same cap.
+            let risk_cap = self.effective_risk_cap();
             for (index, planned) in decision.actions.iter().enumerate() {
                 tracing::debug!(
                     cycle = round,
@@ -1672,7 +1688,7 @@ impl QueenLoop {
                 let risk = RiskContext {
                     equity,
                     mark,
-                    max_risk_pct: self.effective_risk_cap(),
+                    max_risk_pct: risk_cap,
                     cost_ratio_max: self.cfg.cost_ratio_max,
                     taker_bps: self.cfg.taker_bps,
                     slip_bps: self.cfg.slip_bps,

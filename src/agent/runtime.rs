@@ -596,6 +596,8 @@ pub fn init(
             supersede_brier: cfg.agent_supersede_brier,
             evolve_min_trades: cfg.agent_evolve_min_trades,
             supersede_min_samples: cfg.agent_supersede_min_samples,
+            degraded_hit_rate: cfg.agent_degraded_hit_rate,
+            degraded_min_samples: cfg.agent_degraded_min_samples,
             range_chase_low: cfg.agent_range_chase_low,
             range_chase_high: cfg.agent_range_chase_high,
             playbook_auto_approve: cfg.agent_playbook_auto_approve,

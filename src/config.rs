@@ -160,6 +160,12 @@ pub struct Config {
     pub agent_shadow_trades: usize,
     pub agent_supersede_brier: f64,
     pub agent_supersede_min_samples: i64,
+    /// The caller's own hit rate below which the per-trade risk cap is
+    /// halved. Paper's rows never vote in a live handle: a losing live book
+    /// must shrink even while paper is winning.
+    pub agent_degraded_hit_rate: f64,
+    /// How many own-mode calibration samples the degradation brake needs.
+    pub agent_degraded_min_samples: i64,
     /// A new short at or below this 1h range position (0 = range low) is a
     /// chase; a new long at or above `agent_range_chase_high` is one too.
     pub agent_range_chase_low: f64,
@@ -337,6 +343,18 @@ impl Config {
         let deep_api_base =
             get("AGENT_DEEP_API_BASE").unwrap_or_else(|| deep_preset(&deep_provider).to_string());
 
+        // A threshold outside 0..=1 would either never degrade or always
+        // degrade; clamp it. A sample floor below one would judge an empty
+        // record.
+        let degraded_hit_rate: f64 = parse_or("AGENT_DEGRADED_HIT_RATE", 0.5)?;
+        let agent_degraded_hit_rate = if degraded_hit_rate.is_finite() {
+            degraded_hit_rate.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let agent_degraded_min_samples: i64 =
+            parse_or("AGENT_DEGRADED_MIN_SAMPLES", 3)?.max(1);
+
         Ok(Self {
             exchange: get_or("EXCHANGE", "binance"),
             margin_mode,
@@ -383,6 +401,8 @@ impl Config {
             agent_shadow_trades: parse_or("AGENT_SHADOW_TRADES", 25)?,
             agent_supersede_brier: parse_or("AGENT_SUPERSEDE_BRIER", 0.35)?,
             agent_supersede_min_samples: parse_or("AGENT_SUPERSEDE_MIN_SAMPLES", 5)?,
+            agent_degraded_hit_rate,
+            agent_degraded_min_samples,
             agent_range_chase_low,
             agent_range_chase_high,
             agent_paper_weight,
