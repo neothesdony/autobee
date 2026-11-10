@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use crate::exchange::binance::parse::{
     assemble_account, parse_brackets, parse_dual_side, parse_exchange_info, parse_funding_income,
-    parse_leverage, parse_order_fill, parse_user_trades_fee,
+    parse_leverage, parse_order_fill, parse_user_trade, parse_user_trades_fee,
 };
 use crate::exchange::binance::sign::{RequestSigner, signed_query};
 use crate::exchange::rate_limit::RateLimiter;
-use crate::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side, VenueAccount};
+use crate::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side, VenueAccount, VenueFill};
 
 /// Every authenticated call, order included, gives up after this long.
 ///
@@ -679,6 +679,29 @@ impl Executor for BinanceExecutor {
         assemble_account(&account, &risk, &orders)
             .map(Some)
             .map_err(ExchangeError::Other)
+    }
+
+    async fn last_fill(&self, symbol: &str) -> Result<Option<VenueFill>, ExchangeError> {
+        // The endpoint's row order is not documented. Read a small window and
+        // take the newest by `time`, never the first row: an ascending response
+        // would otherwise hand back the oldest trade on the symbol.
+        let query = format!("symbol={symbol}&limit=10");
+        let value = self
+            .signed(SignedMethod::Get, "/fapi/v1/userTrades", &query)
+            .await?;
+        let Some(rows) = value.as_array() else {
+            return Ok(None);
+        };
+        let mut newest: Option<VenueFill> = None;
+        for row in rows {
+            let Ok(fill) = parse_user_trade(row) else {
+                continue;
+            };
+            if newest.as_ref().is_none_or(|best| fill.ts_ms > best.ts_ms) {
+                newest = Some(fill);
+            }
+        }
+        Ok(newest)
     }
 
     /// Refuse an account in hedge mode. Every order this engine sends omits

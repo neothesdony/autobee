@@ -4,7 +4,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 
 use crate::exchange::types::{
-    Candle, Funding, Instrument, Side, Ticker, VenueAccount, VenuePosition,
+    Candle, Funding, Instrument, Side, Ticker, VenueAccount, VenueFill, VenuePosition,
 };
 
 fn dec(value: &Value) -> Result<Decimal, String> {
@@ -395,6 +395,41 @@ pub fn parse_order_fill(value: &Value) -> Result<OrderFill, String> {
     })
 }
 
+/// `/fapi/v1/userTrades` row → a fill. `side` is the trade's side: BUY is a
+/// long, SELL is a short. Missing numbers are an error, not a zero.
+pub fn parse_user_trade(value: &Value) -> Result<VenueFill, String> {
+    let symbol = value["symbol"].as_str().ok_or("user trade: no symbol")?;
+    let side = match value["side"].as_str() {
+        Some("BUY") => Side::Long,
+        Some("SELL") => Side::Short,
+        other => return Err(format!("user trade: unknown side {other:?}")),
+    };
+    let qty = dec(&value["qty"]).map_err(|e| format!("user trade: no qty ({e})"))?;
+    let price = dec(&value["price"]).map_err(|e| format!("user trade: no price ({e})"))?;
+    if qty <= Decimal::ZERO || price <= Decimal::ZERO {
+        return Err("user trade: non-positive qty or price".into());
+    }
+    let fee = match value["commissionAsset"].as_str() {
+        Some("USDT") => dec(&value["commission"]).unwrap_or(Decimal::ZERO),
+        Some(other) => {
+            // A commission paid in BNB or another asset is not a USDT cost.
+            // Booking it as one would misstate the PnL by its whole value.
+            tracing::warn!(%other, "user trade commission is not in USDT; not booked");
+            Decimal::ZERO
+        }
+        None => Decimal::ZERO,
+    };
+    let ts_ms = value["time"].as_i64().ok_or("user trade: no time")?;
+    Ok(VenueFill {
+        symbol: symbol.to_string(),
+        side,
+        qty,
+        price,
+        fee,
+        ts_ms,
+    })
+}
+
 /// Commission the venue charged, split by asset.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Fees {
@@ -457,7 +492,7 @@ mod tests {
     use super::{
         RestingKind, assemble_account, parse_account, parse_algo_orders, parse_dual_side,
         parse_funding_income, parse_order_fill, parse_position_risk, parse_quote_volumes,
-        parse_user_trades_fee,
+        parse_user_trade, parse_user_trades_fee,
     };
     use crate::exchange::types::Side;
     use rust_decimal::Decimal;
@@ -643,5 +678,25 @@ mod tests {
         assert!(!parse_dual_side(&json!({"dualSidePosition": false})).unwrap());
         assert!(parse_dual_side(&json!({"dualSidePosition": true})).unwrap());
         assert!(parse_dual_side(&json!({})).is_err());
+    }
+
+    #[test]
+    fn a_user_trade_becomes_a_venue_fill() {
+        let value = serde_json::json!({
+            "symbol": "BTCUSDT",
+            "side": "BUY",
+            "qty": "0.0361",
+            "price": "74749.0",
+            "commission": "0.1079",
+            "commissionAsset": "USDT",
+            "time": 1794261600000i64
+        });
+        let fill = parse_user_trade(&value).unwrap();
+        assert_eq!(fill.symbol, "BTCUSDT");
+        assert_eq!(fill.side, Side::Long);
+        assert_eq!(fill.qty, Decimal::new(361, 4));
+        assert_eq!(fill.price, Decimal::new(747490, 1));
+        assert_eq!(fill.fee, Decimal::new(1079, 4));
+        assert_eq!(fill.ts_ms, 1_794_261_600_000);
     }
 }

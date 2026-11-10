@@ -155,6 +155,18 @@ pub struct Fill {
     pub leverage: f64,
 }
 
+/// One trade the venue reports, with the timestamp needed to tell a fresh
+/// fill from an old one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VenueFill {
+    pub symbol: String,
+    pub side: Side,
+    pub qty: Decimal,
+    pub price: Decimal,
+    pub fee: Decimal,
+    pub ts_ms: i64,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ExchangeError {
     #[error("exchange error: {0}")]
@@ -216,6 +228,12 @@ pub trait Executor: Send + Sync {
 
     /// The venue's account, or `None` when there is no venue (paper).
     async fn account(&self) -> Result<Option<VenueAccount>, ExchangeError> {
+        Ok(None)
+    }
+
+    /// The venue's most recent fill for `symbol`, if any. Used after an order
+    /// whose result is unknown, and when reconciling a position that vanished.
+    async fn last_fill(&self, _symbol: &str) -> Result<Option<VenueFill>, ExchangeError> {
         Ok(None)
     }
 
