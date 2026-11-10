@@ -23,7 +23,8 @@ use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
 use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent};
 use crate::agent::validate::{
-    MarginView, RejectReason, VenueView, check_decision, partition_actions, physical_validate,
+    MarginView, RejectReason, VenueView, partition_actions, partition_invalid,
+    physical_validate,
 };
 use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use crate::alerts;
@@ -1417,16 +1418,24 @@ impl QueenLoop {
             }
         }
         decision.actions = actions;
-        if let Err(reasons) = check_decision(&decision) {
-            tracing::debug!(cycle = round, reasons = ?reasons, "decision failed schema validation");
-            let text = reasons.join("; ");
+        // An action that breaks a schema rule is dropped, and the ones beside
+        // it are kept. A malformed `open` must not discard a valid `close`:
+        // the close is how risk is removed.
+        let (valid, invalid) = partition_invalid(&decision);
+        if !invalid.is_empty() {
+            tracing::debug!(cycle = round, reasons = ?invalid, "dropped invalid actions");
+            let text = invalid.join("; ");
             let _ = self.memory.append_journal("hold", None, &text, "", None);
             if let Some(archive) = &self.archive {
                 archive.append_daily(
                     "rejections",
-                    &serde_json::json!({"kind": "schema", "reasons": reasons}),
+                    &serde_json::json!({"kind": "schema", "reasons": invalid}),
                 );
             }
+        }
+        decision.actions = valid;
+        if decision.actions.is_empty() && !invalid.is_empty() {
+            let text = invalid.join("; ");
             // A refused decision is still a wake the board has to see.
             self.bus
                 .publish("thought", serde_json::json!({ "rationale": text }));

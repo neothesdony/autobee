@@ -220,3 +220,35 @@ fn an_open_without_a_stop_is_rejected_by_the_schema_layer() {
     let err = schema_validate(raw).unwrap_err();
     assert!(err.iter().any(|e| e.contains("stop_px required")));
 }
+
+#[test]
+fn a_valid_close_survives_an_invalid_open() {
+    let raw = json!({ "actions": [
+        { "action": "close", "coin": "BTCUSDT", "confidence": 0.5 },
+        { "action": "open", "coin": "ETHUSDT", "side": "long",
+          "size_usd": "100", "leverage": 5, "confidence": 0.5 }
+    ], "rationale": "x" });
+
+    let decision = schema_validate(raw).expect("the close must survive");
+    assert_eq!(decision.actions.len(), 1);
+    assert_eq!(decision.actions[0].action, Action::Close);
+    assert_eq!(decision.actions[0].coin.as_deref(), Some("BTCUSDT"));
+}
+
+#[test]
+fn a_close_with_confidence_above_one_is_not_refused() {
+    let raw = json!({ "actions": [
+        { "action": "close", "coin": "BTCUSDT", "confidence": 1.4 }
+    ], "rationale": "x" });
+    assert!(schema_validate(raw).is_ok(), "a close does not use confidence");
+}
+
+#[test]
+fn an_open_with_confidence_above_one_is_refused() {
+    let raw = json!({ "actions": [
+        { "action": "open", "coin": "BTCUSDT", "side": "long",
+          "size_usd": "100", "stop_px": "90", "leverage": 5, "confidence": 1.4 }
+    ], "rationale": "x" });
+    let err = schema_validate(raw).unwrap_err();
+    assert!(err.iter().any(|r| r.contains("confidence")));
+}

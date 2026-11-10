@@ -18,16 +18,19 @@ pub const MAX_LEVERAGE: u8 = 20;
 /// decision is refused only when nothing survives.
 pub fn schema_validate(value: Value) -> Result<QueenDecision, Vec<String>> {
     let decision: QueenDecision = serde_json::from_value(value).map_err(|e| vec![e.to_string()])?;
-    let (kept, dropped) = partition_actions(&decision);
+    let (kept, mut dropped) = partition_actions(&decision);
+    let (kept, invalid) = partition_invalid(&QueenDecision {
+        actions: kept,
+        rationale: String::new(),
+    });
+    dropped.extend(invalid);
     if kept.is_empty() && !dropped.is_empty() {
         return Err(dropped);
     }
-    let decision = QueenDecision {
+    Ok(QueenDecision {
         actions: kept,
         rationale: decision.rationale,
-    };
-    check_decision(&decision)?;
-    Ok(decision)
+    })
 }
 
 /// The actions of a decision that carry a real trade, and the reasons the
@@ -54,43 +57,75 @@ pub fn partition_actions(decision: &QueenDecision) -> (Vec<QueenIntent>, Vec<Str
 }
 
 pub fn check_decision(decision: &QueenDecision) -> Result<(), Vec<String>> {
-    let mut reasons = Vec::new();
-    for (i, intent) in decision.actions.iter().enumerate() {
-        match intent.action {
-            Action::Open | Action::Add => {
-                if intent.coin.is_none() {
-                    reasons.push(format!("actions[{i}]: coin required"));
-                }
-                if intent.side.is_none() {
-                    reasons.push(format!("actions[{i}]: side required"));
-                }
-                match intent.size_usd {
-                    Some(size) if size > Decimal::ZERO => {}
-                    _ => reasons.push(format!("actions[{i}]: size_usd must be positive")),
-                }
-                if intent.stop_px.is_none() {
-                    reasons.push(format!("actions[{i}]: stop_px required"));
-                }
-            }
-            Action::Trim | Action::Close => {
-                if intent.coin.is_none() {
-                    reasons.push(format!("actions[{i}]: coin required"));
-                }
-            }
-            Action::Hold => {}
-            Action::Unknown => {
-                reasons.push(format!("actions[{i}]: unknown action"));
-            }
-        }
-        if intent.confidence.is_nan() || !(0.0..=1.0).contains(&intent.confidence) {
-            reasons.push(format!("actions[{i}]: confidence must be in 0..=1"));
-        }
-    }
-    if reasons.is_empty() {
+    let (_, dropped) = partition_invalid(decision);
+    if dropped.is_empty() {
         Ok(())
     } else {
-        Err(reasons)
+        Err(dropped)
     }
+}
+
+/// One action's schema reasons. `confidence` is a calibration input, so the
+/// 0..=1 range binds only where it is recorded: new risk. A close or a hold
+/// with an out-of-range confidence is a model wart, not a reason to lose a
+/// risk-reducing action.
+fn check_action(index: usize, intent: &QueenIntent) -> Vec<String> {
+    let mut reasons = Vec::new();
+    match intent.action {
+        Action::Open | Action::Add => {
+            if intent.coin.is_none() {
+                reasons.push(format!("actions[{index}]: coin required"));
+            }
+            if intent.side.is_none() {
+                reasons.push(format!("actions[{index}]: side required"));
+            }
+            match intent.size_usd {
+                Some(size) if size > Decimal::ZERO => {}
+                _ => reasons.push(format!("actions[{index}]: size_usd must be positive")),
+            }
+            if intent.stop_px.is_none() {
+                reasons.push(format!("actions[{index}]: stop_px required"));
+            }
+            if intent.confidence.is_nan() || !(0.0..=1.0).contains(&intent.confidence) {
+                reasons.push(format!("actions[{index}]: confidence must be in 0..=1"));
+            }
+        }
+        Action::Trim | Action::Close => {
+            if intent.coin.is_none() {
+                reasons.push(format!("actions[{index}]: coin required"));
+            }
+            if !intent.confidence.is_finite() {
+                reasons.push(format!("actions[{index}]: confidence must be finite"));
+            }
+        }
+        Action::Hold => {
+            if !intent.confidence.is_finite() {
+                reasons.push(format!("actions[{index}]: confidence must be finite"));
+            }
+        }
+        Action::Unknown => {
+            reasons.push(format!("actions[{index}]: unknown action"));
+        }
+    }
+    reasons
+}
+
+/// Split a decision into the actions the schema accepts and the reasons the
+/// others were dropped. One invalid action must not take the good ones with
+/// it: refusing a decision because an unrelated `open` lost its stop would
+/// also discard a valid close, and a close is how risk is removed.
+pub fn partition_invalid(decision: &QueenDecision) -> (Vec<QueenIntent>, Vec<String>) {
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    for (index, intent) in decision.actions.iter().enumerate() {
+        let reasons = check_action(index, intent);
+        if reasons.is_empty() {
+            kept.push(intent.clone());
+        } else {
+            dropped.extend(reasons);
+        }
+    }
+    (kept, dropped)
 }
 
 /// Read-only view of venue rules. No risk opinion lives here.

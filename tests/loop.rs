@@ -3816,6 +3816,61 @@ async fn a_second_add_cannot_exceed_one_percent_on_one_coin() {
     );
 }
 
+#[tokio::test]
+async fn an_invalid_open_does_not_block_a_risk_reducing_close() {
+    let mut bad = open(100);
+    bad.coin = Some("ETHUSDT".into());
+    bad.stop_px = None; // invalid new risk
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    memory
+        .upsert_thesis(&Thesis {
+            id: 0,
+            coin: "BTCUSDT".into(),
+            side: "long".into(),
+            thesis: "t".into(),
+            invalidation: "i".into(),
+            edge_class: "trend".into(),
+            created: 0,
+            closed: false,
+            confidence: 0.6,
+        })
+        .unwrap();
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![close(1), bad],
+            rationale: "reduce".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    *queen.ledger.write().await = Ledger {
+        cash: Decimal::from(1_000),
+        margin_used: Decimal::ZERO,
+        positions: HashMap::from([(
+            "BTCUSDT".into(),
+            position(
+                "BTCUSDT",
+                Decimal::ONE,
+                Decimal::from(100),
+                Some(Decimal::from(90)),
+            ),
+        )]),
+    };
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(orders.len(), 1, "the close must be the order that lands");
+    assert!(orders[0].reduce_only);
+}
+
 /// The live record alone would not trigger a playbook rewrite: five trades at
 /// Brier 0.30 against a 0.35 threshold, below the ten-trade cadence. Pooled
 /// with paper's 27 rows at 0.45 the Brier crosses the threshold, and the
