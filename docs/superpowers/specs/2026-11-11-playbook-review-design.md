@@ -75,8 +75,8 @@ plus a timer, for a problem the owner can solve with one click.
   (this picks up v8 on the first boot);
 - at the end of `cycle_with`, after `execute_actions`, so a proposal written by the
   `playbook_write` tool is reviewed in the same cycle it was booked;
-- on the schema-refusal early return, so a proposal written in a cycle whose decision
-  was wholly malformed is still picked up.
+- on the no-action hold return and on the schema-refusal early return, so a proposal
+  written by a turn that placed no orders is still picked up in the same cycle.
 
 One review at a time. If a newer proposal appears mid-review, the next cycle reviews
 it and the older pending review is marked `superseded`. When no analyzer is wired

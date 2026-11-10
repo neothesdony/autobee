@@ -221,6 +221,15 @@ async fn republish_snapshot(state: &AppState) {
     );
 }
 
+fn pending_view(control: &PlaybookControl) -> Option<crate::snapshot::PlaybookReviewView> {
+    control
+        .memory
+        .pending_playbook_review()
+        .ok()
+        .flatten()
+        .map(|pending| crate::snapshot::PlaybookReviewView::from(&pending))
+}
+
 async fn approve(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -250,13 +259,12 @@ async fn approve(
 
     {
         let mut snapshot = state.snapshot.write().await;
-        if snapshot
-            .pending_playbook
-            .as_ref()
-            .is_some_and(|pending| pending.version == body.version)
-        {
-            snapshot.pending_playbook = None;
-        }
+        // The board must not wait for the loop's next refresh to show the new
+        // active body and drop the decision strip.
+        snapshot.playbook_version = playbook.version;
+        snapshot.playbook_reason.clone_from(&playbook.reason);
+        snapshot.playbook_body.clone_from(&playbook.body);
+        snapshot.pending_playbook = pending_view(control);
     }
     tracing::debug!(version = body.version, "owner approved a playbook");
     state.bus.publish(
@@ -296,13 +304,7 @@ async fn reject(
 
     {
         let mut snapshot = state.snapshot.write().await;
-        if snapshot
-            .pending_playbook
-            .as_ref()
-            .is_some_and(|pending| pending.version == body.version)
-        {
-            snapshot.pending_playbook = None;
-        }
+        snapshot.pending_playbook = pending_view(control);
     }
     tracing::debug!(version = body.version, "owner rejected a playbook");
     state.bus.publish(

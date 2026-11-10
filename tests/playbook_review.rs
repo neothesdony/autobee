@@ -725,3 +725,58 @@ async fn a_review_redacts_key_like_strings() {
     assert!(row.summary.contains("API_KEY=***"));
     assert!(!row.summary.contains("super-secret"));
 }
+
+/// A hold decision that writes a playbook proposal during the model turn, the
+/// way the `playbook_write` tool does. The review must happen in that same
+/// cycle even though there is no `execute_actions` to run after.
+struct ProposingHoldMaker {
+    memory: Arc<Memory>,
+}
+
+#[async_trait]
+impl DecisionMaker for ProposingHoldMaker {
+    async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+        if self.memory.playbook_versions().unwrap().len() == 1 {
+            self.memory
+                .save_playbook_version(&Playbook {
+                    version: 8,
+                    body: CANDIDATE.into(),
+                    reason: "queen proposal at cadence".into(),
+                    created: 0,
+                    active: false,
+                })
+                .unwrap();
+        }
+        QueenDecision::hold("no edge")
+    }
+}
+
+#[tokio::test]
+async fn a_proposal_written_on_a_hold_cycle_is_reviewed_in_that_cycle() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    memory
+        .save_playbook_version(&Playbook {
+            version: 7,
+            body: ACTIVE.into(),
+            reason: "owner seed".into(),
+            created: 0,
+            active: true,
+        })
+        .unwrap();
+    let queen = loop_with(
+        memory.clone(),
+        Box::new(ProposingHoldMaker {
+            memory: memory.clone(),
+        }),
+    )
+    .with_reviewer(Arc::new(StubAnalyzer::new("approve", "looks fine")));
+
+    queen.cycle(&StubVenue, Decimal::from(10_000)).await;
+
+    let row = memory
+        .playbook_review(8)
+        .unwrap()
+        .expect("the hold branch reviews its own proposal");
+    assert_eq!(row.status, "pending");
+    assert_eq!(row.verdict, "reject");
+}

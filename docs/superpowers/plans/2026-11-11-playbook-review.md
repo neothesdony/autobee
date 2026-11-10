@@ -291,7 +291,7 @@ Expected: FAIL — no `review_pending_playbook`.
   3. `build_tape(self.market.as_deref(), &coins).await` (empty tape when no market; `tape_ts = 0`);
   4. `diff_playbooks(&active.body, &candidate.body)`, then `tokio::time::timeout(Duration::from_millis(WORKER_DEADLINE_MS), reviewer.analyze(&req))`; a timeout or `None` is `uncertain`;
   5. `combine_verdict`, save the row (redacted `diff`/`findings` JSON), `supersede_playbook_reviews(version)`, publish `playbook_review`, refresh the snapshot.
-- Call it at three points: after the guard task spawn in `run()`; at the end of `cycle_with` after `execute_actions` (not between `maybe_evolve` and execution); and on the schema-refusal early return before it returns.
+- Call it at four points: after the guard task spawn in `run()`; at the end of `cycle_with` after `execute_actions` (not between `maybe_evolve` and execution); on the no-action hold return; and on the schema-refusal early return.
 - `refresh_snapshot` sets `snap.pending_playbook` from `pending_playbook_review`.
 - Shadow guard in `maybe_evolve`: before `activate_playbook(version, "queen", …)`, refuse when `version <= current` or when `memory.playbook_review(version)` is `rejected`; journal the skip and clear the window.
 - `runtime.rs`: `playbook_review: env "AGENT_PLAYBOOK_REVIEW" != "false"`, `playbook_review_coins: env "AGENT_PLAYBOOK_REVIEW_COINS"` default 10; `queen = queen.with_reviewer(workers.clone())` using the same `Arc<BrainWorkerService>` already built.
@@ -490,4 +490,4 @@ git commit -m "feat(dashboard): show pending playbook review with approve and re
 - Spec coverage: storage (T1), deterministic checks and verdict (T2), tape + model pass (T3), runner and boot review (T4), owner routes (T5), data plumbing and owner key (T6), card + detail + docs (T7). No spec section is untasked; re-analysis is an explicit non-goal.
 - Type consistency: `PlaybookReview` (row), `PendingReview` (row + playbook created/reason), and `PlaybookReviewView` (snapshot) are deliberately distinct; the view is what the dashboard mirrors. `AnalyzedReview` is what the analyzer returns before combination.
 - The v8 artifact is the first real input: on the first boot after Task 4, `unreviewed_playbook()` returns version 8 and the review must show four removed guards plus one plain deletion. Do not delete `data/playbook/v8.md`.
-- Places a builder must not "simplify": the `#[async_trait]` attribute on `PlaybookAnalyzer`; the containment-based duplicate check; the three call sites for the review; the `version <= current` and `rejected` guards before shadow promotion.
+- Places a builder must not "simplify": the `#[async_trait]` attribute on `PlaybookAnalyzer`; the containment-based duplicate check; the four call sites for the review; the `version <= current` and `rejected` guards before shadow promotion.

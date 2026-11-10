@@ -1359,6 +1359,10 @@ impl QueenLoop {
                 "thought",
                 serde_json::json!({ "rationale": decision.rationale }),
             );
+            // `maybe_evolve` runs before this branch, so a cadence proposal is
+            // reviewed now rather than waiting a whole review interval for the
+            // next cycle. There is no order to delay: the decision is a hold.
+            self.review_pending_playbook().await;
             self.refresh_snapshot().await;
             self.snapshot.write().await.last_thought = Some(decision.rationale.clone());
             self.archive_equity().await;
@@ -1635,7 +1639,12 @@ impl QueenLoop {
             tape: tape_table(&tape_rows),
         };
 
-        let deadline = Duration::from_millis(self.cfg.playbook_review_deadline_ms);
+        let deadline_ms = if self.cfg.playbook_review_deadline_ms == 0 {
+            crate::config::WORKER_DEADLINE_MS
+        } else {
+            self.cfg.playbook_review_deadline_ms
+        };
+        let deadline = Duration::from_millis(deadline_ms);
         let analysis = tokio::time::timeout(deadline, reviewer.analyze(&request)).await;
         let timed_out = analysis.is_err();
         let analyzed = analysis.ok().flatten();
