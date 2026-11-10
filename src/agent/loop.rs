@@ -917,6 +917,70 @@ impl QueenLoop {
         pnl
     }
 
+    /// A reduce-only order the venue rejected may already have filled.
+    ///
+    /// `-2022 ReduceOnly Order is rejected` is what a second close for a
+    /// position that is already flat looks like; the first close filled and
+    /// its response was lost. Believe the venue's own fill when it is fresh,
+    /// on the closing side, and no larger than the position. Anything else is
+    /// left to the rejection path.
+    async fn recover_close(&self, intent: &QueenIntent, since_ms: i64) -> bool {
+        let Some(coin) = intent.coin.as_deref() else {
+            return false;
+        };
+        let Some(pos) = self.ledger.read().await.positions.get(coin).cloned() else {
+            return false;
+        };
+        let Ok(Some(venue)) = self.exec.last_fill(coin).await else {
+            tracing::debug!(coin, "no venue fill to recover");
+            return false;
+        };
+        // The trade's `time` is the venue's clock, `since_ms` is ours. They
+        // are synced but not identical, so a fill a clock skew behind the
+        // order start is still this order's fill.
+        const FILL_SKEW_MS: i64 = 120_000;
+        let reason = if venue.ts_ms.saturating_add(FILL_SKEW_MS) < since_ms {
+            Some("fill predates this order")
+        } else if venue.side != pos.side.exit_side() {
+            Some("fill is not on the closing side")
+        } else if venue.qty <= Decimal::ZERO {
+            Some("fill has no quantity")
+        } else if venue.qty > pos.qty.abs() {
+            Some("fill is larger than the position")
+        } else if venue.price <= Decimal::ZERO {
+            Some("fill has no price")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            tracing::debug!(coin, %reason, ts_ms = venue.ts_ms, "venue fill rejected");
+            return false;
+        }
+        let fill = Fill {
+            symbol: venue.symbol.clone(),
+            side: venue.side,
+            qty: venue.qty.min(pos.qty.abs()),
+            price: venue.price,
+            fee: venue.fee,
+            leverage: pos.leverage,
+        };
+        let pnl = self.book_exit(&fill, "recovered").await;
+        let _ = self.memory.append_journal(
+            "close_recovered",
+            Some(coin),
+            &format!(
+                "reduce-only close had already filled: {} @ {} (pnl {pnl})",
+                fill.qty, fill.price
+            ),
+            "",
+            None,
+        );
+        alerts::send(format!(
+            "autobees: {coin} close recovered from the venue (pnl {pnl})"
+        ));
+        true
+    }
+
     /// One think cycle: decide → validate → persist → execute.
     ///
     /// `scheduled_review` marks a cycle that the review timer asked for. The
@@ -1649,6 +1713,9 @@ impl QueenLoop {
                             take_profit_px = ?req.take_profit_px,
                             "placing order"
                         );
+                        // The window a `last_fill` read must fall inside to
+                        // belong to this order rather than an older exit.
+                        let order_started_ms = chrono::Utc::now().timestamp_millis();
                         match self.exec.place(req).await {
                             Ok(fill) => {
                                 tracing::debug!(
@@ -1913,6 +1980,15 @@ impl QueenLoop {
                                     error = %err,
                                     "order placement failed"
                                 );
+                                // A reduce-only close the venue rejected may
+                                // already have filled: the common shape is a
+                                // retried close that finds nothing left. The
+                                // venue's fill is the truth, not the error.
+                                if matches!(clamped.action, Action::Close | Action::Trim)
+                                    && self.recover_close(&clamped, order_started_ms).await
+                                {
+                                    continue;
+                                }
                                 // The venue may have moved without the engine
                                 // (a rejected order is not a no-op). Ask it
                                 // what is true before the next decision.

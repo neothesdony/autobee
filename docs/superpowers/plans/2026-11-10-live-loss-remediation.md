@@ -471,7 +471,9 @@ Expected: FAIL — the ledger still holds the position.
 async fn recover_close(&self, intent: &QueenIntent, since_ms: i64) -> bool {
     // coin → local position; no position means nothing to recover
     // last_fill(coin)? → None means no evidence, return false
-    // reject when: ts_ms < since_ms, side != pos.side.exit_side(),
+    // reject when: ts_ms + 120s < since_ms (the trade's `time` is the venue's
+    //              clock, `since_ms` is ours, and they are not identical),
+    //              side != pos.side.exit_side(),
     //              qty > pos.qty.abs(), price <= ZERO
     // fill = Fill { qty: min(v.qty, pos.qty.abs()), leverage: pos.leverage, ... }
     // book_exit(&fill, "recovered"); journal "close_recovered" with price/qty; true
