@@ -14,6 +14,14 @@
 		}
 	}
 
+	# The owner's control surface. Caddy's file server answers 405 to a POST,
+	# which is what the Approve/Reject buttons used to hit. The engine enforces
+	# CONTROL_TOKEN on every one of these routes.
+	@control path /control/*
+	handle @control {
+		reverse_proxy engine:3000
+	}
+
 	# Static dashboard, built into the image.
 	handle {
 		root * /srv/dashboard
