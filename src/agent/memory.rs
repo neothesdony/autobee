@@ -106,6 +106,32 @@ pub struct PlaybookAudit {
     pub active: bool,
 }
 
+/// One analyzer pass over a proposed playbook. The deterministic diff and the
+/// model's findings are stored as JSON; the verdict already reflects the
+/// combination rule, so a reader never has to re-run it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaybookReview {
+    pub version: i64,
+    pub ts: i64,
+    pub model: String,
+    pub verdict: String,
+    pub summary: String,
+    pub diff: String,
+    pub findings: String,
+    pub tape_ts: i64,
+    pub status: String,
+}
+
+/// A pending review joined to the proposal it reviews. `created` and `reason`
+/// belong to `queen_playbook`: the card shows what the Queen wrote and when,
+/// beside the analyzer's own timestamp.
+#[derive(Debug, Clone)]
+pub struct PendingReview {
+    pub row: PlaybookReview,
+    pub created: i64,
+    pub reason: String,
+}
+
 /// Write a playbook body to `dir/vN.md`. The tracked copy lives under
 /// `docs/playbook`; the caller decides the directory so a test can use a temp
 /// dir and production can honour `PLAYBOOK_EXPORT_DIR`.
@@ -685,6 +711,131 @@ impl Memory {
         rows.next().transpose()
     }
 
+    /// Store one review. A version has exactly one row; a re-run replaces it.
+    pub fn save_playbook_review(&self, r: &PlaybookReview) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO queen_playbook_review
+                (version, ts, model, verdict, summary, diff, findings, tape_ts, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(version) DO UPDATE SET
+                ts = excluded.ts,
+                model = excluded.model,
+                verdict = excluded.verdict,
+                summary = excluded.summary,
+                diff = excluded.diff,
+                findings = excluded.findings,
+                tape_ts = excluded.tape_ts,
+                status = excluded.status",
+            params![
+                r.version, r.ts, r.model, r.verdict, r.summary, r.diff, r.findings, r.tape_ts,
+                r.status
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn playbook_review(&self, version: i64) -> rusqlite::Result<Option<PlaybookReview>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT version, ts, model, verdict, summary, diff, findings, tape_ts, status
+             FROM queen_playbook_review WHERE version = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![version], row_to_playbook_review)?;
+        rows.next().transpose()
+    }
+
+    /// The review the board shows: the newest pending one that still points at
+    /// a proposal newer than the active playbook.
+    pub fn pending_playbook_review(&self) -> rusqlite::Result<Option<PendingReview>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT r.version, r.ts, r.model, r.verdict, r.summary, r.diff,
+                    r.findings, r.tape_ts, r.status, p.created, p.reason
+             FROM queen_playbook_review r
+             JOIN queen_playbook p ON p.version = r.version
+             WHERE r.status = 'pending'
+               AND r.version > (SELECT COALESCE(MAX(version), 0)
+                                FROM queen_playbook WHERE active = 1)
+             ORDER BY r.version DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([], |row| {
+            Ok(PendingReview {
+                row: row_to_playbook_review(row)?,
+                created: row.get(9)?,
+                reason: row.get(10)?,
+            })
+        })?;
+        rows.next().transpose()
+    }
+
+    pub fn set_playbook_review_status(&self, version: i64, status: &str) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "UPDATE queen_playbook_review SET status = ?1 WHERE version = ?2",
+            params![status, version],
+        )?;
+        Ok(())
+    }
+
+    /// Every pending review except this version is stale: a newer proposal is
+    /// the one the owner is being asked about.
+    pub fn supersede_playbook_reviews(&self, except: i64) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "UPDATE queen_playbook_review SET status = 'superseded'
+             WHERE status = 'pending' AND version != ?1",
+            params![except],
+        )?;
+        Ok(())
+    }
+
+    /// The newest inactive proposal above the active version that has no
+    /// review yet. Deliberately not filtered on `reason`: a Queen proposal can
+    /// carry free-text context, and v8 does.
+    pub fn unreviewed_playbook(&self) -> rusqlite::Result<Option<Playbook>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT p.version, p.body, p.reason, p.created, p.active
+             FROM queen_playbook p
+             LEFT JOIN queen_playbook_review r ON r.version = p.version
+             WHERE p.active = 0
+               AND r.version IS NULL
+               AND p.version > (SELECT COALESCE(MAX(version), 0)
+                                FROM queen_playbook WHERE active = 1)
+             ORDER BY p.version DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([], row_to_playbook)?;
+        rows.next().transpose()
+    }
+
+    /// Record the owner's refusal. An inactive audit row is the durable
+    /// trace; the version itself is left untouched and still immutable.
+    pub fn record_playbook_rejection(
+        &self,
+        version: i64,
+        actor: &str,
+        reason: &str,
+    ) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        let body: String = conn
+            .query_row(
+                "SELECT body FROM queen_playbook WHERE version = ?1",
+                params![version],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let body_sha256 = hex::encode(Sha256::digest(body.as_bytes()));
+        conn.execute(
+            "INSERT INTO queen_playbook_audit
+                (version, body_sha256, reason, actor, created, active)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+            params![version, body_sha256, reason, actor, now()],
+        )?;
+        Ok(())
+    }
+
     pub fn record_worker(&self, w: &WorkerRecord) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.execute(
@@ -976,6 +1127,20 @@ fn row_to_playbook(row: &rusqlite::Row<'_>) -> rusqlite::Result<Playbook> {
         reason: row.get(2)?,
         created: row.get(3)?,
         active: row.get::<_, i64>(4)? != 0,
+    })
+}
+
+fn row_to_playbook_review(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlaybookReview> {
+    Ok(PlaybookReview {
+        version: row.get(0)?,
+        ts: row.get(1)?,
+        model: row.get(2)?,
+        verdict: row.get(3)?,
+        summary: row.get(4)?,
+        diff: row.get(5)?,
+        findings: row.get(6)?,
+        tape_ts: row.get(7)?,
+        status: row.get(8)?,
     })
 }
 

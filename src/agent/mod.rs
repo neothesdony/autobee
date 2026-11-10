@@ -14,6 +14,7 @@ pub mod memory;
 pub mod metrics;
 pub mod perception;
 pub mod playbook;
+pub mod playbook_review;
 pub mod position_view;
 pub mod protection;
 pub mod risk;

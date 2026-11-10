@@ -16,6 +16,65 @@ pub struct EquityPoint {
     pub equity: Decimal,
 }
 
+/// The pending playbook review, flattened for the board. `added`, `removed`,
+/// `removed_guards` and `findings` are decoded from stored JSON; a malformed
+/// row leaves them empty rather than failing the whole snapshot.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlaybookReviewView {
+    pub version: i64,
+    /// When the Queen proposed it, from `queen_playbook`.
+    pub created: i64,
+    /// The Queen's own reason, from `queen_playbook`.
+    pub reason: String,
+    /// When the analyzer ran.
+    pub reviewed_at: i64,
+    pub model: String,
+    pub verdict: String,
+    pub summary: String,
+    #[serde(default)]
+    pub added: Vec<String>,
+    #[serde(default)]
+    pub removed: Vec<String>,
+    #[serde(default)]
+    pub removed_guards: Vec<String>,
+    #[serde(default)]
+    pub findings: Vec<String>,
+    pub tape_ts: i64,
+    pub status: String,
+}
+
+fn string_array(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+impl From<&crate::agent::memory::PendingReview> for PlaybookReviewView {
+    fn from(pending: &crate::agent::memory::PendingReview) -> Self {
+        let row = &pending.row;
+        let diff = serde_json::from_str::<serde_json::Value>(&row.diff).unwrap_or_default();
+        let field = |key: &str| {
+            diff.get(key)
+                .cloned()
+                .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+                .unwrap_or_default()
+        };
+        Self {
+            version: row.version,
+            created: pending.created,
+            reason: pending.reason.clone(),
+            reviewed_at: row.ts,
+            model: row.model.clone(),
+            verdict: row.verdict.clone(),
+            summary: row.summary.clone(),
+            added: field("added"),
+            removed: field("removed"),
+            removed_guards: field("removed_guards"),
+            findings: string_array(&row.findings),
+            tape_ts: row.tape_ts,
+            status: row.status.clone(),
+        }
+    }
+}
+
 /// One screen's worth of Queen state. The dashboard reads this from
 /// `/snapshot` and receives the same shape on the `snapshot` SSE event.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -70,6 +129,10 @@ pub struct Snapshot {
     pub playbook_version: i64,
     pub playbook_reason: String,
     pub playbook_body: String,
+    /// A Queen proposal awaiting the owner's Approve or Reject. `None` when
+    /// nothing is pending, or when the analyzer has not reviewed it yet.
+    #[serde(default)]
+    pub pending_playbook: Option<PlaybookReviewView>,
     pub spend_today: Decimal,
     pub spend_cap: Decimal,
     pub spend_tokens: u64,

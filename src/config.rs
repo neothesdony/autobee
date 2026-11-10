@@ -176,6 +176,10 @@ pub struct Config {
     /// Kept for compatibility. Queen proposals always shadow; this flag no
     /// longer permits activating one without the A/B window.
     pub agent_playbook_auto_approve: bool,
+    /// Analyze each Queen proposal against the tape before the owner decides.
+    pub agent_playbook_review: bool,
+    /// How many names the review tape measures.
+    pub agent_playbook_review_coins: usize,
     pub mode: String,
     pub start_cash: Decimal,
     pub dry_run: bool,
@@ -438,6 +442,8 @@ impl Config {
             agent_range_chase_high,
             agent_paper_weight,
             agent_playbook_auto_approve: parse_or("AGENT_PLAYBOOK_AUTO_APPROVE", false)?,
+            agent_playbook_review: parse_or("AGENT_PLAYBOOK_REVIEW", true)?,
+            agent_playbook_review_coins: parse_or("AGENT_PLAYBOOK_REVIEW_COINS", 10)?,
             mode,
             start_cash,
             dry_run,

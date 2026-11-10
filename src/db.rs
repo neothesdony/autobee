@@ -51,6 +51,18 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
             active  INTEGER NOT NULL DEFAULT 0
         );
 
+        CREATE TABLE IF NOT EXISTS queen_playbook_review (
+            version  INTEGER PRIMARY KEY,
+            ts       INTEGER NOT NULL,
+            model    TEXT    NOT NULL,
+            verdict  TEXT    NOT NULL,
+            summary  TEXT    NOT NULL,
+            diff     TEXT    NOT NULL,
+            findings TEXT    NOT NULL,
+            tape_ts  INTEGER NOT NULL,
+            status   TEXT    NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS queen_playbook_audit (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             version     INTEGER NOT NULL,

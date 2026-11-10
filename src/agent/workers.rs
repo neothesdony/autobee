@@ -213,6 +213,29 @@ pub struct BrainWorkerService {
     pub judge: Option<Arc<dyn Judge>>,
 }
 
+impl BrainWorkerService {
+    /// One plain completion with no tools, charged to the same spend tracker
+    /// the workers use. The playbook reviewer needs a judgement, not a tool
+    /// transcript; giving it tools would let it fetch a market the code did
+    /// not measure.
+    pub async fn complete(&self, system: &str, user: &str) -> Option<String> {
+        let mut brain = ChatToolBrain::new(SharedChat(self.chat.clone()), Vec::new());
+        if let Some(spend) = self.spend.clone() {
+            brain = brain.with_spend(spend);
+        }
+        let session = Session {
+            model: self.model.clone(),
+            system: system.to_string(),
+            messages: vec![ChatMessage {
+                role: "user".into(),
+                content: Some(user.to_string()),
+                ..Default::default()
+            }],
+        };
+        brain.complete(&session).await
+    }
+}
+
 #[async_trait]
 impl WorkerService for BrainWorkerService {
     async fn spawn(&self, mut spec: WorkerSpec, ctx: &ToolCtx<'_>) -> WorkerMemo {

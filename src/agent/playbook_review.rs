@@ -1,0 +1,583 @@
+//! The review of a Queen playbook proposal.
+//!
+//! Two halves, and the order between them matters. The deterministic pass runs
+//! in Rust over the two bodies: it is what notices that an edit deleted a
+//! sentence the code enforces, and it must not be talked out of that by a
+//! model. The model pass then reads the diff and a tape the code fetched, and
+//! says whether the proposal fits the market. A model verdict can approve a
+//! clean edit; it can never approve a removed guard, because the code combines
+//! the two and the code wins.
+
+use std::collections::HashSet;
+use std::fmt::Write;
+
+use async_trait::async_trait;
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
+use serde::{Deserialize, Serialize};
+
+use crate::agent::workers::BrainWorkerService;
+use crate::exchange::types::{Candle, MarketApi};
+use crate::market::indicators::{ema, range_position, rsi};
+
+/// Words that mark a sentence as a rule the code or the venue enforces. A
+/// removed sentence carrying one is never approved by the analyzer's own
+/// verdict.
+pub const GUARD_MARKERS: [&str; 8] = [
+    "code", "reject", "refus", "never", "must", "do not", "1%", "cap",
+];
+
+/// How much of an added sentence must be present in a sentence that remains
+/// before it counts as a restatement. Containment, not Jaccard: v8's added
+/// selection line scores 0.31 Jaccard against the `edge_thesis` long rule but
+/// 0.57 containment, because it is shorter than the rule it paraphrases.
+pub const DUPLICATE_CONTAINMENT: f64 = 0.5;
+
+/// The deterministic reading of an edit. `duplicates` holds the added
+/// sentences that restate text which remains; `empty_change` is true only
+/// when nothing moved at all.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PlaybookDiff {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub removed_guards: Vec<String>,
+    pub duplicates: Vec<String>,
+    pub empty_change: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewVerdict {
+    Approve,
+    Reject,
+    Uncertain,
+}
+
+impl ReviewVerdict {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Reject => "reject",
+            Self::Uncertain => "uncertain",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_lowercase().as_str() {
+            "approve" | "approved" => Some(Self::Approve),
+            "reject" | "rejected" => Some(Self::Reject),
+            "uncertain" => Some(Self::Uncertain),
+            _ => None,
+        }
+    }
+}
+
+/// Split a body into sentences while ignoring section headings.
+///
+/// A `;` is deliberately **not** a boundary. v7 writes one rule as
+/// "lower high for shorts; higher low with expanding volume and reclaim above
+/// 15m EMA20 for longs"; splitting there hides that v8's added selection line
+/// restates the long half (containment drops from 0.53 to 0.40). Newlines and
+/// sentence-ending punctuation are boundaries.
+fn sentences(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in body.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut start = 0;
+        for (index, ch) in line.char_indices() {
+            if !matches!(ch, '.' | '!' | '?') {
+                continue;
+            }
+            let after = index + ch.len_utf8();
+            let boundary = line[after..].chars().next().is_none_or(char::is_whitespace);
+            if boundary {
+                push_sentence(&mut out, &line[start..after]);
+                start = after;
+            }
+        }
+        push_sentence(&mut out, &line[start..]);
+    }
+    out
+}
+
+fn push_sentence(out: &mut Vec<String>, raw: &str) {
+    let text = raw.trim();
+    if !text.is_empty() {
+        out.push(text.to_string());
+    }
+}
+
+fn normalized(sentence: &str) -> String {
+    sentence
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Tokens of two or more alphanumerics, so `15m` and `ema20` count while `a`
+/// and `of` do not.
+fn tokens(sentence: &str) -> HashSet<String> {
+    sentence
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|token| token.len() >= 2)
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn containment(added: &HashSet<String>, remaining: &HashSet<String>) -> f64 {
+    if added.is_empty() {
+        return 0.0;
+    }
+    added.intersection(remaining).count() as f64 / added.len() as f64
+}
+
+/// Compare two bodies at the sentence level, order-insensitively.
+#[must_use]
+pub fn diff_playbooks(active: &str, candidate: &str) -> PlaybookDiff {
+    let active_sentences = sentences(active);
+    let candidate_sentences = sentences(candidate);
+
+    let active_norm: HashSet<String> = active_sentences.iter().map(|s| normalized(s)).collect();
+    let candidate_norm: HashSet<String> =
+        candidate_sentences.iter().map(|s| normalized(s)).collect();
+
+    let mut seen = HashSet::new();
+    let added: Vec<String> = candidate_sentences
+        .iter()
+        .filter(|s| !active_norm.contains(&normalized(s)))
+        .filter(|s| seen.insert(normalized(s)))
+        .cloned()
+        .collect();
+
+    let mut seen = HashSet::new();
+    let removed: Vec<String> = active_sentences
+        .iter()
+        .filter(|s| !candidate_norm.contains(&normalized(s)))
+        .filter(|s| seen.insert(normalized(s)))
+        .cloned()
+        .collect();
+
+    let removed_guards: Vec<String> = removed
+        .iter()
+        .filter(|sentence| {
+            let lower = sentence.to_lowercase();
+            GUARD_MARKERS.iter().any(|marker| lower.contains(marker))
+        })
+        .cloned()
+        .collect();
+
+    let remaining: Vec<HashSet<String>> = candidate_sentences
+        .iter()
+        .map(|sentence| tokens(sentence))
+        .collect();
+    let duplicates: Vec<String> = added
+        .iter()
+        .filter(|sentence| {
+            let added_tokens = tokens(sentence);
+            if added_tokens.len() < 5 {
+                return false;
+            }
+            let normalized_added = normalized(sentence);
+            candidate_sentences
+                .iter()
+                .zip(&remaining)
+                .filter(|(candidate, _)| normalized(candidate) != normalized_added)
+                .any(|(_, other)| containment(&added_tokens, other) >= DUPLICATE_CONTAINMENT)
+        })
+        .cloned()
+        .collect();
+
+    let empty_change = added.is_empty() && removed.is_empty();
+    PlaybookDiff {
+        added,
+        removed,
+        removed_guards,
+        duplicates,
+        empty_change,
+    }
+}
+
+/// The final verdict. Deterministic refusals outrank the model; a model that
+/// returned nothing is `uncertain`, never an approval.
+///
+/// The second value is the deterministic reason. It is empty when the verdict
+/// came from the model, in which case the caller keeps the model's own summary.
+#[must_use]
+pub fn combine_verdict(
+    diff: &PlaybookDiff,
+    model: Option<ReviewVerdict>,
+) -> (ReviewVerdict, String) {
+    if diff.empty_change {
+        return (ReviewVerdict::Reject, "no material change".into());
+    }
+    if let Some(guard) = diff.removed_guards.first() {
+        return (
+            ReviewVerdict::Reject,
+            format!("removes code-enforced guard: {guard}"),
+        );
+    }
+    if !diff.added.is_empty() && diff.duplicates.len() == diff.added.len() {
+        return (
+            ReviewVerdict::Reject,
+            "new text duplicates existing clauses".into(),
+        );
+    }
+    match model {
+        Some(verdict) => (verdict, String::new()),
+        None => (
+            ReviewVerdict::Uncertain,
+            "no verdict from the analyzer".into(),
+        ),
+    }
+}
+
+/// One row of the tape the analyzer reads. Every field that could not be
+/// fetched is `None`, and the table renders it as `—`; a missing reading is
+/// never a fabricated zero.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TapeRow {
+    pub coin: String,
+    pub last: f64,
+    pub rsi_1h: Option<f64>,
+    pub vs_ema_1h_pct: Option<f64>,
+    pub slope_1h_pct: Option<f64>,
+    pub range_1h: Option<f64>,
+    pub vs_ema_15m_pct: Option<f64>,
+    pub higher_lows_15m: usize,
+    pub volume_ratio_15m: f64,
+    pub funding: Option<f64>,
+}
+
+fn as_f64(value: Decimal) -> f64 {
+    value.to_f64().unwrap_or(0.0)
+}
+
+fn pct_change(now: Decimal, previous: Decimal) -> Option<f64> {
+    if previous.is_zero() {
+        return None;
+    }
+    Some(as_f64((now - previous) / previous * Decimal::from(100)))
+}
+
+/// The trailing run of strictly rising completed-bar lows.
+fn higher_lows(candles: &[Candle]) -> usize {
+    let mut run = 0;
+    for pair in candles.windows(2).rev() {
+        if pair[1].low > pair[0].low {
+            run += 1;
+        } else {
+            break;
+        }
+    }
+    run
+}
+
+/// The last completed bar's volume over the mean of the ten before it.
+fn volume_ratio(candles: &[Candle]) -> f64 {
+    let Some(last) = candles.last() else {
+        return 0.0;
+    };
+    let Some(previous) = candles.get(..candles.len().saturating_sub(1)) else {
+        return 0.0;
+    };
+    if previous.is_empty() {
+        return 0.0;
+    }
+    let start = previous.len().saturating_sub(10);
+    let window = &previous[start..];
+    let mean = window.iter().map(|c| as_f64(c.volume)).sum::<f64>() / window.len() as f64;
+    if mean <= 0.0 {
+        0.0
+    } else {
+        as_f64(last.volume) / mean
+    }
+}
+
+/// Fetch both timeframes per coin and reduce them to the table the model
+/// reads. One failed fetch leaves that side blank; it does not drop the coin.
+pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow> {
+    let mut rows = Vec::with_capacity(coins.len());
+    for coin in coins {
+        let hourly = market.candles(coin, "1h", 100).await.unwrap_or_default();
+        let quarter = market.candles(coin, "15m", 50).await.unwrap_or_default();
+
+        let closes_1h: Vec<Decimal> = hourly.iter().map(|c| c.close).collect();
+        let closes_15m: Vec<Decimal> = quarter.iter().map(|c| c.close).collect();
+        let last_1h = hourly.last().map(|c| c.close);
+        let last_15m = quarter.last().map(|c| c.close);
+        let ema_1h = ema(&closes_1h, 20);
+        let ema_15m = ema(&closes_15m, 20);
+        let slope_1h = match (ema_1h, closes_1h.len().checked_sub(1)) {
+            (Some(current), Some(len)) if len >= 20 => {
+                ema(&closes_1h[..len], 20).and_then(|previous| pct_change(current, previous))
+            }
+            _ => None,
+        };
+        let funding = market
+            .funding(coin)
+            .await
+            .ok()
+            .map(|funding| as_f64(funding.rate));
+
+        rows.push(TapeRow {
+            coin: coin.clone(),
+            last: last_1h.or(last_15m).map_or(0.0, as_f64),
+            rsi_1h: rsi(&closes_1h, 14).map(as_f64),
+            vs_ema_1h_pct: last_1h
+                .zip(ema_1h)
+                .and_then(|(close, average)| pct_change(close, average)),
+            slope_1h_pct: slope_1h,
+            range_1h: range_position(&hourly).map(as_f64),
+            vs_ema_15m_pct: last_15m
+                .zip(ema_15m)
+                .and_then(|(close, average)| pct_change(close, average)),
+            higher_lows_15m: higher_lows(&quarter),
+            volume_ratio_15m: volume_ratio(&quarter),
+            funding,
+        });
+    }
+    rows
+}
+
+fn optional(value: Option<f64>, suffix: &str) -> String {
+    value.map_or_else(|| "—".to_string(), |number| format!("{number:.2}{suffix}"))
+}
+
+/// One line per row. Header first, so positions are never guessed from order.
+#[must_use]
+pub fn tape_table(rows: &[TapeRow]) -> String {
+    let mut out = String::from(
+        "coin | 1h rsi | 1h vs ema | slope | range | 15m vs ema | hl run | vol x | funding | last\n",
+    );
+    for row in rows {
+        let _ = writeln!(
+            out,
+            "{} | {} | {} | {} | {} | {} | {} | {:.2}x | {} | {:.4}",
+            row.coin,
+            optional(row.rsi_1h, ""),
+            optional(row.vs_ema_1h_pct, "%"),
+            optional(row.slope_1h_pct, "%"),
+            optional(row.range_1h, ""),
+            optional(row.vs_ema_15m_pct, "%"),
+            row.higher_lows_15m,
+            row.volume_ratio_15m,
+            optional(row.funding, ""),
+            row.last,
+        );
+    }
+    out
+}
+
+/// What the model returned, before the deterministic combination.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModelReview {
+    pub verdict: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub fits_tape: bool,
+    #[serde(default)]
+    pub coins: Vec<String>,
+    #[serde(default)]
+    pub findings: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReviewRequest {
+    pub version: i64,
+    pub candidate: String,
+    pub active: String,
+    pub diff: PlaybookDiff,
+    pub tape: String,
+}
+
+/// One analyzer answer with the model that produced it. `verdict` is already
+/// normalized to one of the three pinned words.
+#[derive(Debug, Clone)]
+pub struct AnalyzedReview {
+    pub model: String,
+    pub verdict: String,
+    pub summary: String,
+    pub fits_tape: bool,
+    pub coins: Vec<String>,
+    pub findings: Vec<String>,
+}
+
+#[async_trait]
+pub trait PlaybookAnalyzer: Send + Sync {
+    async fn analyze(&self, request: &ReviewRequest) -> Option<AnalyzedReview>;
+}
+
+const REVIEW_SYSTEM: &str = r#"You review a proposed edit to a trading playbook. You did not write
+this edit, you are not the Queen, and you cannot fetch data: the tape and the diff
+below were produced by the engine. Judge only what is in front of you.
+
+Approve only when the change is material, improves the active text, and the
+triggers it names exist on this tape. Reject when a code-enforced guard is removed,
+when the change is only a restatement of existing text, or when it contradicts the
+core rules below. Otherwise answer uncertain.
+
+CORE RULES 2-6
+2. The code rejects any entry whose loss from entry to stop exceeds the per-trade
+   risk cap. Size from the stop, not from a fixed percentage.
+3. Channel quorum: price structure, positioning, news flow. At least two must
+   agree. The count is conviction, not a size multiplier.
+4. A stop closer than about four times the round-trip cost is refused.
+5. An opposing channel is opposition, not a veto. A coin the code reports with
+   two channels on each side is not tradeable.
+6. Do not open a coin already held on the opposite side. Close it first.
+
+Answer ONLY one JSON object:
+{"verdict":"approve|reject|uncertain","summary":"one sentence",
+ "fits_tape":true,"coins":["BNBUSDT"],"findings":["...","..."]}"#;
+
+fn review_prompt(request: &ReviewRequest) -> String {
+    let diff = serde_json::to_string_pretty(&request.diff).unwrap_or_default();
+    format!(
+        "PROPOSED VERSION: v{}\n\nACTIVE PLAYBOOK\n{}\n\nCANDIDATE PLAYBOOK\n{}\n\nDETERMINISTIC DIFF\n{}\n\nTAPE (fetched at review time; — means not available)\n{}",
+        request.version, request.active, request.candidate, diff, request.tape
+    )
+}
+
+/// Pull the first balanced JSON object out of a reply that may be fenced or
+/// wrapped in prose. Braces inside strings are ignored.
+fn first_object(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (offset, ch) in raw[start..].char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&raw[start..start + offset + ch.len_utf8()]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parse the pinned JSON. Anything malformed, or a verdict outside the three
+/// words, is `None`: the caller must not turn a bad answer into an approval.
+#[must_use]
+pub fn parse_review(raw: &str) -> Option<ModelReview> {
+    let object = first_object(raw)?;
+    let review: ModelReview = serde_json::from_str(object).ok()?;
+    ReviewVerdict::parse(&review.verdict)?;
+    Some(review)
+}
+
+#[async_trait]
+impl PlaybookAnalyzer for BrainWorkerService {
+    async fn analyze(&self, request: &ReviewRequest) -> Option<AnalyzedReview> {
+        let raw = self
+            .complete(REVIEW_SYSTEM, &review_prompt(request))
+            .await?;
+        let review = parse_review(&raw)?;
+        let verdict = ReviewVerdict::parse(&review.verdict)?.as_str().to_string();
+        Some(AnalyzedReview {
+            model: self.model.clone(),
+            verdict,
+            summary: crate::redact::redact(&review.summary),
+            fits_tape: review.fits_tape,
+            coins: review.coins,
+            findings: review
+                .findings
+                .into_iter()
+                .map(|finding| crate::redact::redact(&finding))
+                .collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ReviewVerdict, combine_verdict, diff_playbooks, first_object, parse_review, sentences,
+        tape_table,
+    };
+
+    #[test]
+    fn a_fence_wrapped_object_is_found() {
+        assert_eq!(
+            first_object("```json\n{\"verdict\":\"approve\"}\n```"),
+            Some("{\"verdict\":\"approve\"}")
+        );
+    }
+
+    #[test]
+    fn prose_around_the_object_is_ignored() {
+        let raw = "Here is my answer: {\"verdict\":\"reject\",\"summary\":\"x\"} thanks";
+        assert_eq!(parse_review(raw).unwrap().verdict, "reject");
+    }
+
+    #[test]
+    fn a_verdict_outside_the_three_words_is_not_a_review() {
+        assert!(parse_review("{\"verdict\":\"hold\",\"summary\":\"x\"}").is_none());
+    }
+
+    #[test]
+    fn a_semicolon_does_not_split_a_rule() {
+        let body = "## edge_thesis\nlower high for shorts; higher low with volume\n";
+        assert_eq!(sentences(body).len(), 1);
+    }
+
+    #[test]
+    fn a_removed_guard_forces_reject() {
+        let active = "## edge_thesis\nThe code rejects that.\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n";
+        let candidate = "## edge_thesis\nSomething else entirely here.\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n";
+        let diff = diff_playbooks(active, candidate);
+        assert_eq!(diff.removed_guards.len(), 1);
+        let (verdict, reason) = combine_verdict(&diff, Some(ReviewVerdict::Approve));
+        assert_eq!(verdict, ReviewVerdict::Reject);
+        assert!(reason.contains("removes code-enforced guard"));
+    }
+
+    #[test]
+    fn no_verdict_from_the_model_is_uncertain() {
+        let active = "## edge_thesis\none rule\n";
+        let candidate = "## edge_thesis\none rule\na clean new rule\n";
+        let diff = diff_playbooks(active, candidate);
+        assert_eq!(combine_verdict(&diff, None).0, ReviewVerdict::Uncertain);
+    }
+
+    #[test]
+    fn tape_table_marks_missing_values() {
+        let rows = vec![super::TapeRow {
+            coin: "BTCUSDT".into(),
+            last: 100.0,
+            rsi_1h: None,
+            vs_ema_1h_pct: None,
+            slope_1h_pct: None,
+            range_1h: None,
+            vs_ema_15m_pct: None,
+            higher_lows_15m: 0,
+            volume_ratio_15m: 0.0,
+            funding: None,
+        }];
+        let table = tape_table(&rows);
+        assert!(table.contains("BTCUSDT | — | — | — | — | — | 0 | 0.00x | — | 100.0000"));
+        assert!(!table.contains("| 0.00 | 0.00"));
+    }
+}

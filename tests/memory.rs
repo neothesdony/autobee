@@ -1,4 +1,4 @@
-use autobees::agent::memory::{Memory, Playbook, Thesis};
+use autobees::agent::memory::{Memory, Playbook, PlaybookReview, Thesis};
 use rust_decimal::Decimal;
 use tempfile::tempdir;
 
@@ -856,4 +856,198 @@ fn an_invalid_body_is_refused_at_storage() {
         autobees::agent::memory::PlaybookError::Validation(_)
     ));
     assert!(m.playbook_versions().unwrap().is_empty());
+}
+
+fn review(version: i64, verdict: &str, status: &str) -> PlaybookReview {
+    PlaybookReview {
+        version,
+        ts: 100 + version,
+        model: "stub".into(),
+        verdict: verdict.into(),
+        summary: format!("review of v{version}"),
+        diff: r#"{"added":["a"],"removed":[],"removed_guards":[],"duplicates":[],"empty_change":false}"#.into(),
+        findings: r#"["looked at the tape"]"#.into(),
+        tape_ts: 99,
+        status: status.into(),
+    }
+}
+
+#[test]
+fn a_review_lands_and_reads_back() {
+    let m = mem();
+    m.save_playbook_review(&review(8, "reject", "pending")).unwrap();
+
+    let row = m.playbook_review(8).unwrap().expect("the row is stored");
+    assert_eq!(row.version, 8);
+    assert_eq!(row.verdict, "reject");
+    assert_eq!(row.summary, "review of v8");
+    assert_eq!(row.tape_ts, 99);
+    assert_eq!(row.status, "pending");
+    assert!(row.diff.contains("\"added\""));
+}
+
+#[test]
+fn pending_review_is_only_newer_than_active() {
+    let m = mem();
+    m.save_playbook_version(&Playbook {
+        version: 7,
+        body: book("v7"),
+        reason: "owner seed".into(),
+        created: 0,
+        active: true,
+    })
+    .unwrap();
+    m.save_playbook_version(&Playbook {
+        version: 6,
+        body: book("v6"),
+        reason: "older".into(),
+        created: 0,
+        active: false,
+    })
+    .unwrap();
+    m.save_playbook_version(&Playbook {
+        version: 8,
+        body: book("v8"),
+        reason: "queen wrote this mid-decision".into(),
+        created: 0,
+        active: false,
+    })
+    .unwrap();
+
+    m.save_playbook_review(&review(6, "approve", "pending"))
+        .unwrap();
+    m.save_playbook_review(&review(8, "reject", "pending"))
+        .unwrap();
+
+    let pending = m.pending_playbook_review().unwrap().expect("v8 is pending");
+    assert_eq!(
+        pending.row.version, 8,
+        "a review older than active is not actionable"
+    );
+}
+
+#[test]
+fn pending_review_carries_the_proposal_reason() {
+    let m = mem();
+    m.save_playbook_version(&Playbook {
+        version: 7,
+        body: book("v7"),
+        reason: "owner seed".into(),
+        created: 0,
+        active: true,
+    })
+    .unwrap();
+    m.save_playbook_version(&Playbook {
+        version: 8,
+        body: book("v8").replace("v8", "queen"),
+        reason: "queen proposal at cadence".into(),
+        created: 1234,
+        active: false,
+    })
+    .unwrap();
+    m.save_playbook_review(&review(8, "reject", "pending"))
+        .unwrap();
+
+    let pending = m.pending_playbook_review().unwrap().expect("v8 is pending");
+    assert_eq!(pending.created, 1234);
+    assert_eq!(pending.reason, "queen proposal at cadence");
+    assert_eq!(pending.row.verdict, "reject");
+}
+
+#[test]
+fn unreviewed_playbook_ignores_reviewed_and_active_versions() {
+    let m = mem();
+    m.save_playbook_version(&Playbook {
+        version: 7,
+        body: book("v7"),
+        reason: "owner seed".into(),
+        created: 0,
+        active: true,
+    })
+    .unwrap();
+    m.save_playbook_version(&Playbook {
+        version: 8,
+        body: book("v8"),
+        reason: "free text, not a queen proposal prefix".into(),
+        created: 0,
+        active: false,
+    })
+    .unwrap();
+    m.save_playbook_version(&Playbook {
+        version: 9,
+        body: book("v9"),
+        reason: "queen proposal at cadence".into(),
+        created: 0,
+        active: false,
+    })
+    .unwrap();
+    m.save_playbook_review(&review(8, "reject", "rejected"))
+        .unwrap();
+
+    let candidate = m.unreviewed_playbook().unwrap().expect("v9 has no review");
+    assert_eq!(candidate.version, 9);
+    assert_eq!(candidate.reason, "queen proposal at cadence");
+}
+
+#[test]
+fn supersede_leaves_only_newest_pending() {
+    let m = mem();
+    m.save_playbook_version(&Playbook {
+        version: 7,
+        body: book("v7"),
+        reason: "owner seed".into(),
+        created: 0,
+        active: true,
+    })
+    .unwrap();
+    m.save_playbook_version(&Playbook {
+        version: 8,
+        body: book("v8"),
+        reason: "queen".into(),
+        created: 0,
+        active: false,
+    })
+    .unwrap();
+    m.save_playbook_version(&Playbook {
+        version: 9,
+        body: book("v9"),
+        reason: "queen".into(),
+        created: 0,
+        active: false,
+    })
+    .unwrap();
+    m.save_playbook_review(&review(8, "reject", "pending"))
+        .unwrap();
+    m.save_playbook_review(&review(9, "uncertain", "pending"))
+        .unwrap();
+
+    m.supersede_playbook_reviews(9).unwrap();
+
+    assert_eq!(m.playbook_review(8).unwrap().unwrap().status, "superseded");
+    assert_eq!(m.playbook_review(9).unwrap().unwrap().status, "pending");
+    assert_eq!(m.pending_playbook_review().unwrap().unwrap().row.version, 9);
+}
+
+#[test]
+fn a_rejection_writes_an_inactive_audit_row() {
+    let m = mem();
+    m.save_playbook_version(&Playbook {
+        version: 8,
+        body: book("v8"),
+        reason: "queen".into(),
+        created: 0,
+        active: false,
+    })
+    .unwrap();
+
+    m.record_playbook_rejection(8, "owner", "the edit cuts a guard")
+        .unwrap();
+
+    let audit = m.playbook_audit().unwrap();
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].version, 8);
+    assert_eq!(audit[0].actor, "owner");
+    assert_eq!(audit[0].reason, "the edit cuts a guard");
+    assert!(!audit[0].active);
+    assert_ne!(audit[0].body_sha256, "");
 }

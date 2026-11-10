@@ -601,6 +601,9 @@ pub fn init(
             range_chase_low: cfg.agent_range_chase_low,
             range_chase_high: cfg.agent_range_chase_high,
             playbook_auto_approve: cfg.agent_playbook_auto_approve,
+            playbook_review: cfg.agent_playbook_review,
+            playbook_review_coins: cfg.agent_playbook_review_coins,
+            playbook_review_deadline_ms: cfg.agent_worker_deadline_ms,
             workers_per_decision: cfg.agent_workers_per_decision,
             watchlist,
             universe_max: cfg.agent_universe_max,
@@ -615,7 +618,8 @@ pub fn init(
             reconcile_secs: cfg.agent_reconcile_secs,
         },
     )
-    .with_workers(workers)
+    .with_workers(workers.clone())
+    .with_reviewer(workers)
     .with_spend(spend.clone())
     .with_trend_cal(trend_cal);
 

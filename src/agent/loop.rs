@@ -14,9 +14,13 @@ use crate::agent::diagnose;
 use crate::agent::evolution;
 use crate::agent::execute::ExecEnv;
 use crate::agent::guard::Guard;
-use crate::agent::memory::Memory;
+use crate::agent::memory::{Memory, PlaybookReview};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, perceive};
+use crate::agent::playbook_review::{
+    PlaybookAnalyzer, PlaybookDiff, ReviewRequest, ReviewVerdict, build_tape, combine_verdict,
+    diff_playbooks, tape_table,
+};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
@@ -56,6 +60,7 @@ pub trait DecisionMaker: Send + Sync {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct LoopConfig {
     pub agent_enabled: bool,
     pub max_positions: usize,
@@ -103,6 +108,14 @@ pub struct LoopConfig {
     /// Kept for compatibility. Queen proposals always shadow; this flag does
     /// not permit activating one without the A/B window.
     pub playbook_auto_approve: bool,
+    /// Review each Queen proposal before the owner decides. The review never
+    /// activates anything and never runs inside the decision turn.
+    pub playbook_review: bool,
+    /// How many names the review tape measures.
+    pub playbook_review_coins: usize,
+    /// A review that outlives this deadline is `uncertain`, not a hanging
+    /// cycle.
+    pub playbook_review_deadline_ms: u64,
     pub workers_per_decision: usize,
     pub watchlist: Vec<String>,
     pub universe_max: usize,
@@ -148,6 +161,9 @@ impl Default for LoopConfig {
             range_chase_low: crate::agent::sizing::RANGE_CHASE_LOW,
             range_chase_high: crate::agent::sizing::RANGE_CHASE_HIGH,
             playbook_auto_approve: false,
+            playbook_review: true,
+            playbook_review_coins: 10,
+            playbook_review_deadline_ms: crate::config::WORKER_DEADLINE_MS,
             workers_per_decision: 4,
             watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
             universe_max: 0,
@@ -174,6 +190,9 @@ pub struct QueenLoop {
     pub judge: Option<Arc<dyn Judge>>,
     pub news: Option<Arc<dyn NewsApi>>,
     pub archive: Option<Arc<Archive>>,
+    /// The read-only analyzer that reviews each proposal. `None` means no
+    /// review is written at all (tests, or a runtime without a model).
+    pub reviewer: Option<Arc<dyn PlaybookAnalyzer>>,
     pub exec: Arc<dyn Executor>,
     pub bus: EventBus,
     pub snapshot: Arc<RwLock<Snapshot>>,
@@ -268,6 +287,7 @@ impl QueenLoop {
             judge: None,
             news: None,
             archive: None,
+            reviewer: None,
             exec,
             bus: EventBus::default(),
             snapshot: Arc::new(RwLock::new(snapshot)),
@@ -345,6 +365,12 @@ impl QueenLoop {
     #[must_use]
     pub fn with_archive(mut self, archive: Arc<Archive>) -> Self {
         self.archive = Some(archive);
+        self
+    }
+
+    #[must_use]
+    pub fn with_reviewer(mut self, reviewer: Arc<dyn PlaybookAnalyzer>) -> Self {
+        self.reviewer = Some(reviewer);
         self
     }
 
@@ -1291,6 +1317,10 @@ impl QueenLoop {
             // A refused decision is still a wake the board has to see.
             self.bus
                 .publish("thought", serde_json::json!({ "rationale": text }));
+            // The turn may still have written a playbook proposal; this return
+            // is the only exit that skips `execute_actions`, so the review has
+            // to happen here too.
+            self.review_pending_playbook().await;
             self.refresh_snapshot().await;
             self.snapshot.write().await.last_thought = Some(text.clone());
             self.archive_equity().await;
@@ -1350,6 +1380,10 @@ impl QueenLoop {
             },
         )
         .await;
+
+        // After the money path, never between the decision and its orders: a
+        // slow analyzer must not delay placement or the exit guard.
+        self.review_pending_playbook().await;
 
         {
             let (closed, samples, brier) = self.evolution_inputs();
@@ -1516,6 +1550,163 @@ impl QueenLoop {
         self.maker.decide_under(&ctx, playbook).await
     }
 
+    /// Review the newest unreviewed proposal, if any, and store the result.
+    ///
+    /// Called after the money path has run. A failure here is a card that says
+    /// `uncertain`; it is never an approval and never a blocked order. Returns
+    /// the reviewed version.
+    pub async fn review_pending_playbook(&self) -> Option<i64> {
+        if !self.cfg.playbook_review {
+            return None;
+        }
+        let Some(reviewer) = self.reviewer.clone() else {
+            // No analyzer wired: write nothing, rather than an empty verdict
+            // that would look like a completed review.
+            return None;
+        };
+        let Ok(Some(candidate)) = self.memory.unreviewed_playbook() else {
+            return None;
+        };
+        let version = candidate.version;
+        let active = self.memory.current_playbook().unwrap_or_default();
+        let diff = diff_playbooks(&active.body, &candidate.body);
+        let now = chrono::Utc::now().timestamp();
+
+        // A capped-out day may not spend a model call. The deterministic
+        // checks still run: a removed guard is a refusal whether or not the
+        // analyzer had budget to agree.
+        if self
+            .spend
+            .as_ref()
+            .is_some_and(|spend| spend.remaining() <= Decimal::ZERO)
+        {
+            let (verdict, reason) = combine_verdict(&diff, Some(ReviewVerdict::Uncertain));
+            let summary = if reason.is_empty() {
+                "analysis skipped: daily spend cap".to_string()
+            } else {
+                reason
+            };
+            self.store_playbook_review(
+                version,
+                PlaybookReview {
+                    version,
+                    ts: now,
+                    model: "none".into(),
+                    verdict: verdict.as_str().into(),
+                    summary,
+                    diff: stored_diff(&diff),
+                    findings: "[]".into(),
+                    tape_ts: 0,
+                    status: "pending".into(),
+                },
+            )
+            .await;
+            return Some(version);
+        }
+
+        let mut coins = Vec::new();
+        if let Some(market) = self.market.as_deref() {
+            let instruments = market.instruments().await.unwrap_or_default();
+            let volumes = market.quote_volumes().await.unwrap_or_default();
+            coins = crate::agent::runtime::top_by_volume(
+                &instruments,
+                &volumes,
+                self.cfg.playbook_review_coins,
+            );
+        }
+        if coins.is_empty() {
+            coins.clone_from(&self.cfg.watchlist);
+        }
+        if coins.is_empty() {
+            coins = self.marks.read().await.keys().cloned().collect();
+            coins.sort();
+        }
+
+        let tape_rows = match self.market.as_deref() {
+            Some(market) => build_tape(market, &coins).await,
+            None => Vec::new(),
+        };
+        let tape_ts = if self.market.is_some() { now } else { 0 };
+        let request = ReviewRequest {
+            version,
+            candidate: candidate.body.clone(),
+            active: active.body.clone(),
+            diff: diff.clone(),
+            tape: tape_table(&tape_rows),
+        };
+
+        let deadline = Duration::from_millis(self.cfg.playbook_review_deadline_ms);
+        let analysis = tokio::time::timeout(deadline, reviewer.analyze(&request)).await;
+        let timed_out = analysis.is_err();
+        let analyzed = analysis.ok().flatten();
+
+        let model_verdict = analyzed
+            .as_ref()
+            .and_then(|review| ReviewVerdict::parse(&review.verdict));
+        let (verdict, reason) = combine_verdict(&diff, model_verdict);
+        let reason = if timed_out && reason == "no verdict from the analyzer" {
+            "analysis timed out".to_string()
+        } else {
+            reason
+        };
+        let summary = if !reason.is_empty() {
+            reason
+        } else if let Some(review) = &analyzed {
+            review.summary.clone()
+        } else {
+            "no verdict from the analyzer".to_string()
+        };
+        let findings = analyzed.as_ref().map_or_else(
+            || "[]".into(),
+            |review| serde_json::to_string(&review.findings).unwrap_or_else(|_| "[]".into()),
+        );
+
+        tracing::debug!(
+            version,
+            verdict = verdict.as_str(),
+            timed_out,
+            tape_rows = tape_rows.len(),
+            "playbook review"
+        );
+
+        self.store_playbook_review(
+            version,
+            PlaybookReview {
+                version,
+                ts: now,
+                model: analyzed
+                    .as_ref()
+                    .map_or_else(|| "none".into(), |review| review.model.clone()),
+                verdict: verdict.as_str().into(),
+                summary: crate::redact::redact(&summary),
+                diff: stored_diff(&diff),
+                findings: crate::redact::redact(&findings),
+                tape_ts,
+                status: "pending".into(),
+            },
+        )
+        .await;
+        Some(version)
+    }
+
+    async fn store_playbook_review(&self, version: i64, review: PlaybookReview) {
+        if let Err(err) = self.memory.save_playbook_review(&review) {
+            tracing::warn!(version, error = %err, "playbook review could not be stored");
+            return;
+        }
+        if let Err(err) = self.memory.supersede_playbook_reviews(version) {
+            tracing::warn!(version, error = %err, "stale playbook reviews could not be superseded");
+        }
+        if let Ok(Some(pending)) = self.memory.pending_playbook_review() {
+            let view = crate::snapshot::PlaybookReviewView::from(&pending);
+            self.bus.publish(
+                "playbook_review",
+                serde_json::to_value(view).unwrap_or_default(),
+            );
+        }
+        self.refresh_snapshot().await;
+    }
+
     /// Propose → forward A/B shadow → promote → activate. Inline execution is
     /// deliberate: a restart abandons the window, which is safer than promoting
     /// on half a sample.
@@ -1640,12 +1831,47 @@ impl QueenLoop {
             "shadow window evaluated"
         );
         // A candidate that never traded cannot beat the live book.
-        let should_promote = candidate_result.trades > 0
+        let mut should_promote = candidate_result.trades > 0
             && evolution::promote(
                 u32::try_from(version).unwrap_or(0),
                 u32::try_from(current).unwrap_or(0),
                 &evolution::build_promo_metrics(&live_result, &candidate_result),
             ) == evolution::PromoteDecision::Promote;
+
+        // The shadow path is still a path to activation, so it honours the
+        // owner's decision. A rejected proposal is never promoted, and a
+        // version that is no longer newer than the active one cannot be
+        // compared against itself: the owner may have approved it mid-window,
+        // which makes the A/B two copies of the same body.
+        let rejected = self
+            .memory
+            .playbook_review(version)
+            .ok()
+            .flatten()
+            .is_some_and(|review| review.status == "rejected");
+        if should_promote && (rejected || version <= current) {
+            tracing::debug!(
+                version,
+                current,
+                rejected,
+                "shadow promotion refused: the owner already decided"
+            );
+            let _ = self.memory.append_journal(
+                "playbook_change",
+                None,
+                &format!(
+                    "shadow skip v{version}: {}",
+                    if rejected {
+                        "the owner rejected it"
+                    } else {
+                        "it is no longer newer than the active playbook"
+                    }
+                ),
+                "auto",
+                None,
+            );
+            should_promote = false;
+        }
 
         if should_promote {
             match self
@@ -1911,6 +2137,12 @@ impl QueenLoop {
             snap.playbook_reason = playbook.reason;
             snap.playbook_body = playbook.body;
         }
+        snap.pending_playbook = self
+            .memory
+            .pending_playbook_review()
+            .ok()
+            .flatten()
+            .map(|pending| crate::snapshot::PlaybookReviewView::from(&pending));
         if let Some(spend) = &self.spend {
             snap.spend_today = spend.spent();
             snap.spend_cap = spend.cap();
@@ -2071,6 +2303,10 @@ impl QueenLoop {
         let guard = self.clone();
         let guard_shutdown = shutdown.clone();
         let mut guard_task = tokio::spawn(guard.guard_loop(guard_shutdown));
+        // Catch up on any proposal left unreviewed by a restart (v8 on the
+        // first boot after this feature ships). After the guard exists, so a
+        // held position is protected while the analyzer thinks.
+        self.review_pending_playbook().await;
         let mut clock = LoopClock::new(Instant::now());
         let mut last_marks: HashMap<String, Decimal> = HashMap::new();
         let mut last_funding: HashMap<String, Decimal> = HashMap::new();
@@ -2393,6 +2629,12 @@ impl LoopClock {
 /// The rotating coin keeps the Queen looking across its watchlist even when
 /// it holds nothing.
 ///
+/// The deterministic diff as stored JSON, scrubbed like every other model-
+/// adjacent string that reaches SQLite.
+fn stored_diff(diff: &PlaybookDiff) -> String {
+    crate::redact::redact(&serde_json::to_string(diff).unwrap_or_else(|_| "{}".to_string()))
+}
+
 /// The spend delta a cycle produced. A cap rollover between the two reads
 /// makes the second reading smaller; clamp to zero rather than record a
 /// negative cost.

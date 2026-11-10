@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -11,6 +12,7 @@ use tokio::sync::RwLock;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
+use crate::agent::memory::{Memory, Playbook, export_playbook};
 use crate::events::EventBus;
 use crate::snapshot::Snapshot;
 
@@ -25,11 +27,22 @@ pub struct Control {
     pub flatten: Arc<tokio::sync::Notify>,
 }
 
+/// The owner's decision surface for a proposed playbook. Activating one and
+/// writing its audit row is SQLite plus file I/O; it never touches the order
+/// path.
+#[derive(Clone)]
+pub struct PlaybookControl {
+    pub memory: Arc<Memory>,
+    pub export_dir: PathBuf,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub snapshot: Arc<RwLock<Snapshot>>,
     pub bus: EventBus,
     pub control: Option<Control>,
+    /// Present only when an engine is running and can activate a version.
+    pub playbooks: Option<PlaybookControl>,
     /// Bearer token for the control routes. `None` disables the surface.
     pub token: Option<String>,
 }
@@ -42,6 +55,8 @@ pub fn router(state: AppState) -> Router {
         .route("/control/pause", post(pause))
         .route("/control/resume", post(resume))
         .route("/control/flatten", post(flatten))
+        .route("/control/playbook/approve", post(approve))
+        .route("/control/playbook/reject", post(reject))
         .with_state(state)
 }
 
@@ -137,6 +152,172 @@ async fn flatten(
     ))
 }
 
+#[derive(serde::Deserialize)]
+struct ApproveBody {
+    version: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct RejectBody {
+    version: i64,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+fn playbook_guard<'a>(
+    state: &'a AppState,
+    headers: &HeaderMap,
+) -> Result<&'a PlaybookControl, (StatusCode, String)> {
+    authorized(state, headers).map_err(|(code, message)| (code, message.to_string()))?;
+    if state.control.is_none() {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "no engine running".into()));
+    }
+    state
+        .playbooks
+        .as_ref()
+        .ok_or((StatusCode::SERVICE_UNAVAILABLE, "no engine running".into()))
+}
+
+/// Only a newer inactive version is actionable, and only while its review has
+/// not already been refused or superseded. A missing review row is allowed:
+/// the analysis is advice, and a failed review must not trap a proposal.
+fn decide_target(
+    control: &PlaybookControl,
+    version: i64,
+) -> Result<Playbook, (StatusCode, String)> {
+    let playbook = control
+        .memory
+        .playbook_versions()
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
+        .into_iter()
+        .find(|playbook| playbook.version == version)
+        .ok_or((StatusCode::NOT_FOUND, format!("no playbook v{version}")))?;
+    let current = control
+        .memory
+        .current_playbook()
+        .map_or(0, |playbook| playbook.version);
+    if playbook.active || version <= current {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("v{version} is not a newer, inactive proposal"),
+        ));
+    }
+    if let Ok(Some(review)) = control.memory.playbook_review(version) {
+        if review.status == "rejected" || review.status == "superseded" {
+            return Err((
+                StatusCode::CONFLICT,
+                format!("v{version} was already {}", review.status),
+            ));
+        }
+    }
+    Ok(playbook)
+}
+
+async fn republish_snapshot(state: &AppState) {
+    let snapshot = state.snapshot.read().await.clone();
+    state.bus.publish(
+        "snapshot",
+        serde_json::to_value(snapshot).unwrap_or_default(),
+    );
+}
+
+async fn approve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ApproveBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let control = playbook_guard(&state, &headers)?;
+    let playbook = decide_target(control, body.version)?;
+
+    control
+        .memory
+        .activate_playbook(body.version, "owner", "owner approved after review")
+        .map_err(|err| (StatusCode::CONFLICT, err.to_string()))?;
+    if let Err(err) = export_playbook(body.version, &playbook.body, &control.export_dir) {
+        // The activation is durable and the audit row is written. A missing
+        // tracked copy is worth a warning, not a rollback.
+        tracing::warn!(version = body.version, error = %err, "playbook export failed");
+    }
+    if let Err(err) = control
+        .memory
+        .set_playbook_review_status(body.version, "approved")
+    {
+        tracing::warn!(version = body.version, error = %err, "review status not updated");
+    }
+    if let Err(err) = control.memory.supersede_playbook_reviews(body.version) {
+        tracing::warn!(version = body.version, error = %err, "stale reviews not superseded");
+    }
+
+    {
+        let mut snapshot = state.snapshot.write().await;
+        if snapshot
+            .pending_playbook
+            .as_ref()
+            .is_some_and(|pending| pending.version == body.version)
+        {
+            snapshot.pending_playbook = None;
+        }
+    }
+    tracing::debug!(version = body.version, "owner approved a playbook");
+    state.bus.publish(
+        "playbook_change",
+        serde_json::json!({
+            "status": "approved",
+            "version": body.version,
+            "actor": "owner",
+        }),
+    );
+    republish_snapshot(&state).await;
+    Ok(Json(serde_json::json!({ "active": body.version })))
+}
+
+async fn reject(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RejectBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let control = playbook_guard(&state, &headers)?;
+    decide_target(control, body.version)?;
+    let reason = body
+        .reason
+        .filter(|reason| !reason.trim().is_empty())
+        .unwrap_or_else(|| "rejected without a reason".to_string());
+
+    control
+        .memory
+        .record_playbook_rejection(body.version, "owner", &reason)
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    if let Err(err) = control
+        .memory
+        .set_playbook_review_status(body.version, "rejected")
+    {
+        tracing::warn!(version = body.version, error = %err, "review status not updated");
+    }
+
+    {
+        let mut snapshot = state.snapshot.write().await;
+        if snapshot
+            .pending_playbook
+            .as_ref()
+            .is_some_and(|pending| pending.version == body.version)
+        {
+            snapshot.pending_playbook = None;
+        }
+    }
+    tracing::debug!(version = body.version, "owner rejected a playbook");
+    state.bus.publish(
+        "playbook_change",
+        serde_json::json!({
+            "status": "rejected",
+            "version": body.version,
+            "actor": "owner",
+            "reason": reason,
+        }),
+    );
+    republish_snapshot(&state).await;
+    Ok(Json(serde_json::json!({ "rejected": body.version })))
+}
+
 async fn events(
     State(state): State<AppState>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<SseEvent, Infallible>>> {
@@ -162,9 +343,13 @@ async fn events(
 
 #[cfg(test)]
 mod tests {
-    use super::{AppState, Control, pause, resume};
+    use super::{
+        AppState, ApproveBody, Control, PlaybookControl, RejectBody, approve, pause, reject, resume,
+    };
+    use crate::agent::memory::{Memory, Playbook, PlaybookReview};
     use crate::events::EventBus;
     use crate::snapshot::Snapshot;
+    use axum::Json;
     use axum::extract::State;
     use axum::http::{HeaderMap, HeaderValue, StatusCode};
     use std::sync::Arc;
@@ -179,7 +364,63 @@ mod tests {
                 paused: Arc::new(AtomicBool::new(false)),
                 flatten: Arc::new(tokio::sync::Notify::new()),
             }),
+            playbooks: None,
             token: token.map(ToString::to_string),
+        }
+    }
+
+    const ACTIVE: &str = include_str!("../docs/playbook/v7.md");
+    const CANDIDATE: &str = include_str!("../data/playbook/v8.md");
+
+    fn book(marker: &str) -> String {
+        format!(
+            "## edge_thesis\n{marker}\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n"
+        )
+    }
+
+    fn seeded(version: i64) -> Arc<Memory> {
+        let memory = Arc::new(Memory::in_memory().unwrap());
+        memory
+            .save_playbook_version(&Playbook {
+                version: 7,
+                body: ACTIVE.into(),
+                reason: "owner seed".into(),
+                created: 0,
+                active: true,
+            })
+            .unwrap();
+        memory
+            .save_playbook_version(&Playbook {
+                version,
+                body: CANDIDATE.into(),
+                reason: "queen proposal at cadence".into(),
+                created: 1_760_000_000,
+                active: false,
+            })
+            .unwrap();
+        memory
+    }
+
+    fn with_playbooks(memory: Arc<Memory>, token: Option<&str>) -> AppState {
+        let mut state = state(token);
+        state.playbooks = Some(PlaybookControl {
+            memory,
+            export_dir: tempfile::tempdir().unwrap().path().to_path_buf(),
+        });
+        state
+    }
+
+    fn review(version: i64, status: &str) -> PlaybookReview {
+        PlaybookReview {
+            version,
+            ts: 1,
+            model: "stub".into(),
+            verdict: "reject".into(),
+            summary: "cuts a guard".into(),
+            diff: "{}".into(),
+            findings: "[]".into(),
+            tape_ts: 0,
+            status: status.into(),
         }
     }
 
@@ -223,5 +464,226 @@ mod tests {
 
         let _ = resume(State(state), bearer("secret")).await.unwrap();
         assert!(!paused.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn approve_needs_the_token() {
+        let memory = seeded(8);
+        let state = with_playbooks(memory, Some("secret"));
+        let error = approve(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(ApproveBody { version: 8 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::UNAUTHORIZED);
+
+        let error = approve(
+            State(state),
+            bearer("wrong"),
+            Json(ApproveBody { version: 8 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn control_is_disabled_without_a_token_or_playbooks() {
+        let memory = seeded(8);
+        let error = approve(
+            State(with_playbooks(memory, None)),
+            HeaderMap::new(),
+            Json(ApproveBody { version: 8 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
+
+        let error = approve(
+            State(state(Some("secret"))),
+            bearer("secret"),
+            Json(ApproveBody { version: 8 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn approving_an_active_or_older_version_is_conflict() {
+        let memory = seeded(8);
+        let state = with_playbooks(memory, Some("secret"));
+
+        let active = approve(
+            State(state.clone()),
+            bearer("secret"),
+            Json(ApproveBody { version: 7 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(active.0, StatusCode::CONFLICT);
+
+        memory_put(&state, 6, book("older"));
+        let older = approve(
+            State(state),
+            bearer("secret"),
+            Json(ApproveBody { version: 6 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(older.0, StatusCode::CONFLICT);
+    }
+
+    fn memory_put(state: &AppState, version: i64, body: String) {
+        state
+            .playbooks
+            .as_ref()
+            .unwrap()
+            .memory
+            .save_playbook_version(&Playbook {
+                version,
+                body,
+                reason: "test".into(),
+                created: 0,
+                active: false,
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn approving_a_rejected_or_superseded_review_is_conflict() {
+        let memory = seeded(8);
+        memory.save_playbook_review(&review(8, "rejected")).unwrap();
+        let state = with_playbooks(memory, Some("secret"));
+        let rejected = approve(
+            State(state.clone()),
+            bearer("secret"),
+            Json(ApproveBody { version: 8 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(rejected.0, StatusCode::CONFLICT);
+
+        state
+            .playbooks
+            .as_ref()
+            .unwrap()
+            .memory
+            .set_playbook_review_status(8, "superseded")
+            .unwrap();
+        let superseded = approve(
+            State(state),
+            bearer("secret"),
+            Json(ApproveBody { version: 8 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(superseded.0, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn approve_activates_exports_and_clears_the_board() {
+        let memory = seeded(8);
+        let dir = tempfile::tempdir().unwrap();
+        let export_dir = dir.path().to_path_buf();
+        std::mem::forget(dir);
+        let control = PlaybookControl {
+            memory: memory.clone(),
+            export_dir: export_dir.clone(),
+        };
+        let mut state = state(Some("secret"));
+        state.playbooks = Some(control);
+        let pending = memory.pending_playbook_review().unwrap();
+        assert!(pending.is_none(), "no review row yet");
+        memory.save_playbook_review(&review(8, "pending")).unwrap();
+        let view = crate::snapshot::PlaybookReviewView::from(
+            &memory.pending_playbook_review().unwrap().unwrap(),
+        );
+        state.snapshot.write().await.pending_playbook = Some(view);
+        let mut events = state.bus.subscribe();
+
+        let response = approve(
+            State(state.clone()),
+            bearer("secret"),
+            Json(ApproveBody { version: 8 }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.0["active"], serde_json::json!(8));
+        assert_eq!(memory.current_playbook().unwrap().version, 8);
+        assert!(export_dir.join("v8.md").exists());
+        assert!(state.snapshot.read().await.pending_playbook.is_none());
+        assert_eq!(
+            memory.playbook_review(8).unwrap().unwrap().status,
+            "approved"
+        );
+
+        let mut change = false;
+        let mut snapshot = false;
+        while let Ok(event) = events.try_recv() {
+            change |= event.kind == "playbook_change";
+            snapshot |= event.kind == "snapshot";
+        }
+        assert!(change && snapshot);
+    }
+
+    #[tokio::test]
+    async fn reject_writes_an_inactive_audit_row_and_clears_the_board() {
+        let memory = seeded(8);
+        memory.save_playbook_review(&review(8, "pending")).unwrap();
+        let state = with_playbooks(memory.clone(), Some("secret"));
+        let view = crate::snapshot::PlaybookReviewView::from(
+            &memory.pending_playbook_review().unwrap().unwrap(),
+        );
+        state.snapshot.write().await.pending_playbook = Some(view);
+        let mut events = state.bus.subscribe();
+
+        let response = reject(
+            State(state.clone()),
+            bearer("secret"),
+            Json(RejectBody {
+                version: 8,
+                reason: Some("the edit cuts a guard".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.0["rejected"], serde_json::json!(8));
+
+        let audit = memory.playbook_audit().unwrap();
+        assert_eq!(audit.len(), 1);
+        assert!(!audit[0].active);
+        assert_eq!(audit[0].actor, "owner");
+        assert_eq!(audit[0].reason, "the edit cuts a guard");
+        assert_eq!(
+            memory.playbook_review(8).unwrap().unwrap().status,
+            "rejected"
+        );
+        assert!(state.snapshot.read().await.pending_playbook.is_none());
+
+        let mut change = false;
+        let mut snapshot = false;
+        while let Ok(event) = events.try_recv() {
+            change |= event.kind == "playbook_change";
+            snapshot |= event.kind == "snapshot";
+        }
+        assert!(change && snapshot);
+    }
+
+    #[tokio::test]
+    async fn a_missing_review_still_lets_the_owner_decide() {
+        let memory = seeded(8);
+        let state = with_playbooks(memory.clone(), Some("secret"));
+        let response = approve(
+            State(state),
+            bearer("secret"),
+            Json(ApproveBody { version: 8 }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.0["active"], serde_json::json!(8));
+        assert_eq!(memory.current_playbook().unwrap().version, 8);
     }
 }

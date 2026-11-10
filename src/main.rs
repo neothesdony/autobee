@@ -15,7 +15,7 @@ use autobees::exchange::binance::{BinanceMarket, BinanceVenue};
 use autobees::exchange::rate_limit::RateLimiter;
 use autobees::exchange::types::MarketApi;
 use autobees::exec::build_executor;
-use autobees::server::{AppState, Control, router};
+use autobees::server::{AppState, Control, PlaybookControl, router};
 use autobees::snapshot::Snapshot;
 use std::sync::atomic::Ordering;
 use tokio::net::TcpListener;
@@ -238,6 +238,10 @@ async fn main() -> anyhow::Result<()> {
             paused: runtime.queen.paused.clone(),
             flatten: runtime.queen.flatten.clone(),
         }),
+        playbooks: Some(PlaybookControl {
+            memory: runtime.queen.memory.clone(),
+            export_dir: runtime.queen.cfg.playbook_export_dir.clone(),
+        }),
         token: cfg.control_token.clone(),
     };
     let port = std::env::var("PORT")
@@ -292,6 +296,7 @@ async fn serve_disabled(cfg: &Config) -> Result<()> {
         snapshot,
         bus: EventBus::default(),
         control: None,
+        playbooks: None,
         token: cfg.control_token.clone(),
     };
     let port = std::env::var("PORT")
