@@ -765,11 +765,12 @@ async fn a_queen_proposal_is_not_active_until_the_shadow_completes() {
             ..LoopConfig::default()
         },
     );
-    let restored = restarted.shadow.lock().await;
-    let restored = restored.as_ref().expect("the window survives a restart");
-    assert_eq!(restored.version, 1);
-    assert_eq!(restored.decisions, 1);
-    drop(restored);
+    {
+        let guard = restarted.shadow.lock().await;
+        let restored = guard.as_ref().expect("the window survives a restart");
+        assert_eq!(restored.version, 1);
+        assert_eq!(restored.decisions, 1);
+    }
 
     queen.marks.write().await.insert("BTCUSDT".into(), Decimal::from(110));
     queen.cycle(&StubVenue, Decimal::from(10_000)).await;
@@ -3469,7 +3470,7 @@ impl autobees::agent::workers::WorkerService for RangeChaseShorts {
     }
 }
 
-async fn range_chase_cycle(
+fn range_chase_cycle(
     range_pos_1h: f64,
 ) -> (Arc<Memory>, Arc<RecordingExec>, QueenLoop) {
     let memory = Arc::new(Memory::in_memory().unwrap());
@@ -3494,7 +3495,7 @@ async fn range_chase_cycle(
 
 #[tokio::test]
 async fn a_short_at_the_range_low_is_vetoed() {
-    let (memory, exec, queen) = range_chase_cycle(0.09).await;
+    let (memory, exec, queen) = range_chase_cycle(0.09);
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
@@ -3511,7 +3512,7 @@ async fn a_short_at_the_range_low_is_vetoed() {
 
 #[tokio::test]
 async fn a_short_mid_range_is_not_vetoed() {
-    let (memory, exec, queen) = range_chase_cycle(0.35).await;
+    let (memory, exec, queen) = range_chase_cycle(0.35);
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 

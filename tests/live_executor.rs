@@ -586,12 +586,12 @@ async fn the_last_fill_is_the_newest_row_not_the_first() {
             {
                 "symbol": "BTCUSDT", "side": "SELL", "qty": "0.0100",
                 "price": "70000.0", "commission": "0.028", "commissionAsset": "USDT",
-                "time": 1794000000000i64
+                "time": 1_794_000_000_000i64
             },
             {
                 "symbol": "BTCUSDT", "side": "SELL", "qty": "0.0361",
                 "price": "75026.1", "commission": "0.1083", "commissionAsset": "USDT",
-                "time": 1794261666817i64
+                "time": 1_794_261_666_817i64
             }
         ]),
     )])
@@ -600,7 +600,7 @@ async fn the_last_fill_is_the_newest_row_not_the_first() {
     let fill = exec.last_fill("BTCUSDT").await.unwrap().expect("a fill");
     assert_eq!(fill.side, Side::Short);
     assert_eq!(fill.ts_ms, 1_794_261_666_817, "the newest row must win");
-    assert_eq!(fill.price, Decimal::new(750261, 1));
+    assert_eq!(fill.price, Decimal::new(750_261, 1));
     assert!(
         stub.requests().iter().any(|r| r.path == "/fapi/v1/userTrades"
             && r.query.contains("symbol=BTCUSDT")

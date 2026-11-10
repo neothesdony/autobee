@@ -127,23 +127,23 @@ mod tests {
 
     /// Deterministic LCG walk, same generator as the indicator tests.
     fn walk(n: usize, vol: f64, seed: u64) -> Vec<Candle> {
-        let mut s = seed;
-        let mut p = 100_000.0_f64;
+        let mut state = seed;
+        let mut price = 100_000.0_f64;
         let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            s = s
+        for index in 0..n {
+            state = state
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            let u = ((s >> 11) as f64) / ((1u64 << 53) as f64);
-            let z = (u - 0.5) * 3.464_101_616_137_663;
-            p *= (vol * z).exp();
-            let d = Decimal::from_f64(p).unwrap();
+            let uniform = ((state >> 11) as f64) / ((1u64 << 53) as f64);
+            let normal = (uniform - 0.5) * 3.464_101_616_137_663;
+            price *= (vol * normal).exp();
+            let decimal = Decimal::from_f64(price).unwrap();
             out.push(Candle {
-                open_time: i as i64,
-                open: d,
-                high: d,
-                low: d,
-                close: d,
+                open_time: i64::try_from(index).unwrap_or(i64::MAX),
+                open: decimal,
+                high: decimal,
+                low: decimal,
+                close: decimal,
                 volume: Decimal::ZERO,
             });
         }

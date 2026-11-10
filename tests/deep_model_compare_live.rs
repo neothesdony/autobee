@@ -114,7 +114,7 @@ impl NewsApi for SnapshotNews {
 }
 
 async fn snapshot() -> SnapshotMarket {
-    let market = BinanceMarket::new(&env_or("BINANCE_BASE", "https://fapi.binance.com"));
+    let market = BinanceMarket::new(env_or("BINANCE_BASE", "https://fapi.binance.com"));
     let volumes = market.quote_volumes().await.unwrap_or_default();
     let raw = market.instruments().await.expect("exchangeInfo");
     let by_symbol: HashMap<String, Instrument> = raw

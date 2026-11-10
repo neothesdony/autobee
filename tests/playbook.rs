@@ -1,10 +1,13 @@
 use autobees::agent::playbook::validate_playbook_body;
 
+use std::fmt::Write as _;
+
 fn body(sections: &[(&str, &str)]) -> String {
-    sections
-        .iter()
-        .map(|(h, b)| format!("## {h}\n{b}\n"))
-        .collect()
+    let mut out = String::new();
+    for (h, b) in sections {
+        let _ = writeln!(out, "## {h}\n{b}");
+    }
+    out
 }
 
 #[test]
