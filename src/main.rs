@@ -58,7 +58,10 @@ async fn main() -> anyhow::Result<()> {
     if let Some(parent) = Path::new(&db_path).parent() {
         std::fs::create_dir_all(parent).ok();
     }
-    let memory = Arc::new(Memory::open_with_mode(Path::new(&db_path), &cfg.mode)?);
+    let memory = Arc::new(
+        Memory::open_with_mode(Path::new(&db_path), &cfg.mode)?
+            .with_paper_weight(cfg.agent_paper_weight),
+    );
 
     let data_dir = std::env::var("AUTOBEES_DATA_DIR").unwrap_or_else(|_| "data".into());
     let archive = if cfg.archive_enabled {

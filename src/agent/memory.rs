@@ -129,6 +129,24 @@ pub struct CalibrationRow {
     pub brier: f64,
 }
 
+/// The calibration record a decision is judged on: the calling mode's own
+/// samples plus, in live, paper's as a permanent weighted prior.
+///
+/// `live_*` is the calling mode. `paper_*` is zero for a paper handle or a
+/// zero weight. `effective_*` is the blend the consumers read.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CalibrationPool {
+    pub live_samples: i64,
+    pub live_hits: i64,
+    pub live_brier: f64,
+    pub paper_samples: i64,
+    pub paper_hits: i64,
+    pub paper_brier: f64,
+    pub effective_samples: f64,
+    pub effective_hits: f64,
+    pub effective_brier: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerRow {
     pub name: String,
@@ -166,6 +184,10 @@ pub struct Memory {
     /// paper thesis, trade or calibration sample never reaches a live
     /// decision or dashboard. Paper keeps the legacy unscoped meta keys.
     mode: String,
+    /// How much of paper's calibration record a live decision keeps hearing.
+    /// Zero by default, so every existing number is unchanged until a caller
+    /// asks for the blend.
+    paper_weight: f64,
 }
 
 impl Memory {
@@ -179,6 +201,7 @@ impl Memory {
         Ok(Self {
             conn: Mutex::new(conn),
             mode: mode.to_string(),
+            paper_weight: 0.0,
         })
     }
 
@@ -192,7 +215,21 @@ impl Memory {
         Ok(Self {
             conn: Mutex::new(conn),
             mode: mode.to_string(),
+            paper_weight: 0.0,
         })
+    }
+
+    /// Give paper's calibration record a permanent minority vote. Clamped to
+    /// `0.0..=1.0`: a weight above one would let the shadow account outweigh
+    /// the live record it is supposed to inform.
+    #[must_use]
+    pub fn with_paper_weight(mut self, weight: f64) -> Self {
+        self.paper_weight = if weight.is_finite() {
+            weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self
     }
 
     #[must_use]
@@ -949,6 +986,60 @@ impl Memory {
     }
 
     /// Mean Brier score over the calibration history, and the sample count.
+    /// Samples, hits and mean Brier for one mode in a single read.
+    fn calibration_stats(&self, mode: &str) -> rusqlite::Result<(i64, i64, f64)> {
+        let conn = self.guard();
+        conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN realised > 0 THEN 1 ELSE 0 END), 0),
+                    COALESCE(AVG(brier), 0)
+             FROM queen_calibration WHERE mode = ?1",
+            params![mode],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+    }
+
+    /// The live record with paper as a permanent weighted prior.
+    ///
+    /// A paper handle, or a weight of zero, returns its own mode alone. A
+    /// paper handle never reads the live rows and never blends itself: the
+    /// weight only means something in the mode that is missing history.
+    pub fn pooled_calibration(&self) -> rusqlite::Result<CalibrationPool> {
+        let (live_samples, live_hits, live_brier) = self.calibration_stats(&self.mode)?;
+        let (paper_samples, paper_hits, paper_brier) = if self.mode == "paper"
+            || self.paper_weight == 0.0
+        {
+            (0, 0, 0.0)
+        } else {
+            self.calibration_stats("paper")?
+        };
+        let w = if self.mode == "paper" {
+            0.0
+        } else {
+            self.paper_weight
+        };
+        let n_live = live_samples as f64;
+        let n_paper = paper_samples as f64;
+        let effective_samples = n_live + w * n_paper;
+        let effective_hits = live_hits as f64 + w * paper_hits as f64;
+        let effective_brier = if effective_samples == 0.0 {
+            0.0
+        } else {
+            (n_live * live_brier + w * n_paper * paper_brier) / effective_samples
+        };
+        Ok(CalibrationPool {
+            live_samples,
+            live_hits,
+            live_brier,
+            paper_samples,
+            paper_hits,
+            paper_brier,
+            effective_samples,
+            effective_hits,
+            effective_brier,
+        })
+    }
+
     pub fn calibration_summary(&self) -> rusqlite::Result<(i64, f64)> {
         let conn = self.guard();
         conn.query_row(
@@ -1246,6 +1337,105 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paper_and_live(dir: &std::path::Path) -> (Memory, Memory) {
+        let path = dir.join("memory.sqlite");
+        (
+            Memory::open_with_mode(&path, "live")
+                .unwrap()
+                .with_paper_weight(0.3),
+            Memory::open_with_mode(&path, "paper").unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_live_handle_blends_paper_at_the_configured_weight() {
+        let dir = tempfile::tempdir().unwrap();
+        let (live, paper) = paper_and_live(dir.path());
+        for _ in 0..3 {
+            live.append_calibration(0.6, 0.0, 0.36).unwrap();
+        }
+        for _ in 0..27 {
+            paper.append_calibration(0.5, 1.0, 0.25).unwrap();
+        }
+        let pool = live.pooled_calibration().unwrap();
+        assert_eq!(pool.live_samples, 3);
+        assert_eq!(pool.paper_samples, 27);
+        assert!(
+            (pool.effective_samples - 11.1).abs() < 1e-9,
+            "{}",
+            pool.effective_samples
+        );
+        assert!(
+            (pool.effective_brier - 0.279_729_729_7).abs() < 1e-6,
+            "{}",
+            pool.effective_brier
+        );
+        assert!(
+            (pool.effective_hits - 8.1).abs() < 1e-9,
+            "{}",
+            pool.effective_hits
+        );
+    }
+
+    #[test]
+    fn weight_zero_is_the_old_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let (live, paper) = paper_and_live(dir.path());
+        for _ in 0..3 {
+            live.append_calibration(0.6, 0.0, 0.36).unwrap();
+        }
+        for _ in 0..27 {
+            paper.append_calibration(0.5, 1.0, 0.25).unwrap();
+        }
+        // The same handle without the weight call is today's behaviour.
+        let plain = Memory::open_with_mode(&dir.path().join("memory.sqlite"), "live").unwrap();
+        let pool = plain.pooled_calibration().unwrap();
+        assert_eq!(pool.live_samples, 3);
+        assert_eq!(pool.paper_samples, 0);
+        assert!((pool.effective_samples - 3.0).abs() < 1e-9);
+        assert!((pool.effective_brier - 0.36).abs() < 1e-9);
+        assert!(pool.effective_hits.abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_paper_handle_does_not_blend_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let (live, paper) = paper_and_live(dir.path());
+        for _ in 0..3 {
+            live.append_calibration(0.6, 0.0, 0.36).unwrap();
+        }
+        for _ in 0..27 {
+            paper.append_calibration(0.5, 1.0, 0.25).unwrap();
+        }
+        let pool = paper.pooled_calibration().unwrap();
+        assert_eq!(pool.live_samples, 27, "the paper handle's own rows");
+        assert_eq!(pool.paper_samples, 0, "it must not blend itself twice");
+        assert!((pool.effective_samples - 27.0).abs() < 1e-9);
+        assert!((pool.effective_brier - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_weight_above_one_is_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.sqlite");
+        let live = Memory::open_with_mode(&path, "live")
+            .unwrap()
+            .with_paper_weight(5.0);
+        let paper = Memory::open_with_mode(&path, "paper").unwrap();
+        for _ in 0..3 {
+            live.append_calibration(0.6, 0.0, 0.36).unwrap();
+        }
+        for _ in 0..27 {
+            paper.append_calibration(0.5, 1.0, 0.25).unwrap();
+        }
+        let pool = live.pooled_calibration().unwrap();
+        assert!(
+            (pool.effective_samples - 30.0).abs() < 1e-9,
+            "a weight above one is one, not five: {}",
+            pool.effective_samples
+        );
+    }
 
     #[test]
     fn a_journal_line_carries_a_timestamp_and_an_age() {

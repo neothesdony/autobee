@@ -164,6 +164,9 @@ pub struct Config {
     /// chase; a new long at or above `agent_range_chase_high` is one too.
     pub agent_range_chase_low: f64,
     pub agent_range_chase_high: f64,
+    /// How much of paper's calibration record a live decision keeps hearing,
+    /// forever. Zero restores the old live-only behaviour exactly.
+    pub agent_paper_weight: f64,
     /// Kept for compatibility. Queen proposals always shadow; this flag no
     /// longer permits activating one without the A/B window.
     pub agent_playbook_auto_approve: bool,
@@ -303,6 +306,14 @@ impl Config {
         }
 
         let start_cash = parse_or("AUTOBEES_START_CASH", Decimal::from(10_000))?;
+        // A weight outside 0..=1 would let the shadow record outweigh the run
+        // it is supposed to inform, so it is clamped rather than refused.
+        let agent_paper_weight: f64 = parse_or("AGENT_PAPER_WEIGHT", 0.3)?;
+        let agent_paper_weight = if agent_paper_weight.is_finite() {
+            agent_paper_weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         // A threshold outside the range, or an inverted pair, would veto every
         // entry or none. Refuse the nonsense and keep the code's own defaults.
         let range_chase_low: f64 = parse_or("AGENT_RANGE_CHASE_LOW", RANGE_CHASE_LOW)?;
@@ -373,6 +384,7 @@ impl Config {
             agent_supersede_min_samples: parse_or("AGENT_SUPERSEDE_MIN_SAMPLES", 5)?,
             agent_range_chase_low,
             agent_range_chase_high,
+            agent_paper_weight,
             agent_playbook_auto_approve: parse_or("AGENT_PLAYBOOK_AUTO_APPROVE", false)?,
             mode,
             start_cash,
