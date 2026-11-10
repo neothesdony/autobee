@@ -34,6 +34,9 @@ services:
       AUTOBEES_DATA_DIR: /data
       AUTOBEES_DB: /data/autobees.sqlite
       AUTOBEES_LOG_DIR: /data/logs
+      # The tracked copy of an approved playbook. /app is root-owned, so the
+      # export must land on a mount the engine's PUID can write.
+      PLAYBOOK_EXPORT_DIR: /playbooks
       ARCHIVE_MARKET: ${ARCHIVE_MARKET:-true}
       ARCHIVE_RETENTION_DAYS: ${ARCHIVE_RETENTION_DAYS:-365}
       # Full redacted model prompts and responses under /data/traces. This is
@@ -133,6 +136,8 @@ services:
       # Self-generated Binance key pair. Create ./keys first and keep it owned
       # by PUID:PGID; Docker would create a missing directory as root.
       - ./keys:/keys:ro
+      # Owner approvals export docs/playbook/vN.md; keep it in the repo.
+      - ./docs/playbook:/playbooks
     expose:
       - "3000"
     logging:
