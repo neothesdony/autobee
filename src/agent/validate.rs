@@ -256,7 +256,10 @@ pub fn physical_validate(
         let side = intent.side.ok_or(RejectReason::BadIntent)?;
         let risk_usd = crate::agent::risk::risk_at_stop(notional, risk.mark, stop, side)
             .ok_or(RejectReason::BadIntent)?;
-        if risk.equity > Decimal::ZERO && risk_usd / risk.equity > risk.max_risk_pct {
+        let existing = risk.position_risk.ok_or(RejectReason::MissingStop)?;
+        if risk.equity > Decimal::ZERO
+            && existing + risk_usd / risk.equity > risk.max_risk_pct
+        {
             return Err(RejectReason::RiskTooHigh);
         }
         // A stop that is too close cannot pay for the round trip. The guard
@@ -387,6 +390,7 @@ mod tests {
             equity: Decimal::from(10_000),
             mark: Decimal::from(100_000),
             max_risk_pct: Decimal::new(1, 2),
+            position_risk: Some(Decimal::ZERO),
             cost_ratio_max: max,
             taker_bps: 5.0,
             slip_bps: 2.0,

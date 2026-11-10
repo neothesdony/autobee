@@ -454,6 +454,81 @@ fn an_add_at_the_position_cap_on_a_held_coin_is_allowed() {
     );
 }
 
+fn held(risk_pct: Option<Decimal>) -> autobees::agent::risk::RiskContext {
+    autobees::agent::risk::RiskContext {
+        position_risk: risk_pct,
+        ..tight_risk()
+    }
+}
+
+#[test]
+fn an_add_that_takes_the_position_past_the_cap_is_refused() {
+    let mut i = intent(Action::Add, Decimal::from(10), 5.0);
+    i.stop_px = Some(Decimal::from(90));
+    // existing 1% + this add's 0.1% = 1.1% > 1%
+    let err = physical_validate(
+        i,
+        &venue(),
+        1,
+        10,
+        &StubMargin(Decimal::from(10_000)),
+        &held(Some(Decimal::new(1, 2))),
+    )
+    .unwrap_err();
+    assert_eq!(err, RejectReason::RiskTooHigh);
+}
+
+#[test]
+fn an_add_inside_the_cap_is_allowed() {
+    let mut i = intent(Action::Add, Decimal::from(50), 5.0);
+    i.stop_px = Some(Decimal::from(90));
+    // existing 0.4% + this add's 0.5% = 0.9%
+    assert!(
+        physical_validate(
+            i,
+            &venue(),
+            1,
+            10,
+            &StubMargin(Decimal::from(10_000)),
+            &held(Some(Decimal::new(4, 3))),
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn an_add_to_an_unprotected_position_is_refused() {
+    let mut i = intent(Action::Add, Decimal::from(10), 5.0);
+    i.stop_px = Some(Decimal::from(90));
+    let err = physical_validate(
+        i,
+        &venue(),
+        1,
+        10,
+        &StubMargin(Decimal::from(10_000)),
+        &held(None),
+    )
+    .unwrap_err();
+    assert_eq!(err, RejectReason::MissingStop);
+}
+
+#[test]
+fn a_flat_coin_adds_no_existing_risk() {
+    let mut i = intent(Action::Open, Decimal::from(100), 5.0);
+    i.stop_px = Some(Decimal::from(90)); // 10 USD = exactly 1% of 1000
+    assert!(
+        physical_validate(
+            i,
+            &venue(),
+            0,
+            10,
+            &StubMargin(Decimal::from(1000)),
+            &held(Some(Decimal::ZERO)),
+        )
+        .is_ok()
+    );
+}
+
 fn risk() -> autobees::agent::risk::RiskContext {
     // Permissive by default: the existing venue/position tests are not about
     // risk. The risk tests below use tight_risk().
@@ -461,6 +536,7 @@ fn risk() -> autobees::agent::risk::RiskContext {
         equity: Decimal::from(1000),
         mark: Decimal::from(100),
         max_risk_pct: Decimal::ONE, // 100%
+        position_risk: Some(Decimal::ZERO),
         // Cost guard off: these tests are about the risk cap, not costs.
         cost_ratio_max: Decimal::from(1000),
         taker_bps: 5.0,

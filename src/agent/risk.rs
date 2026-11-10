@@ -20,6 +20,10 @@ pub struct RiskContext {
     pub mark: Decimal,
     /// The maximum loss from entry to stop, as a fraction of equity.
     pub max_risk_pct: Decimal,
+    /// The coin's existing risk at its resting stop, as a fraction of equity.
+    /// `Some(0)` for a coin not held; `None` when it is held without a stop,
+    /// which refuses new risk on it rather than treating unknown loss as zero.
+    pub position_risk: Option<Decimal>,
     /// The largest round-trip cost the engine will pay as a fraction of the
     /// distance to the stop.
     pub cost_ratio_max: Decimal,

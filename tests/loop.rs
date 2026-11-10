@@ -3783,6 +3783,39 @@ async fn paper_losses_cannot_halve_a_cap_with_no_live_record() {
     );
 }
 
+#[tokio::test]
+async fn a_second_add_cannot_exceed_one_percent_on_one_coin() {
+    // Open 60 notional at mark 100 with stop 90: 6 USD risk = 0.6% of 1,000.
+    // The add of 60 at the same stop is another 0.6%, so 1.2% must be refused.
+    let mut add = open(60);
+    add.action = Action::Add;
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(60), add],
+            rationale: "stack".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "only the open may land"
+    );
+}
+
 /// The live record alone would not trigger a playbook rewrite: five trades at
 /// Brier 0.30 against a 0.35 threshold, below the ten-trade cadence. Pooled
 /// with paper's 27 rows at 0.45 the Brier crosses the threshold, and the
