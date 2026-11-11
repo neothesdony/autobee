@@ -25,7 +25,7 @@ The exit asymmetry is the first-order defect. The quorum is the second. The thir
 
 ## Global Constraints
 
-- The short gate becomes **v9 as written**: a short at `range_pos_1h < 0.25` is refused unless `breakdown_confirmed` (completed 1h close below the prior 20-bar low, volume >= 1.5x the ten-bar mean). `RANGE_CHASE_HIGH = 0.80` for longs is unchanged.
+- The short gate ships **behind `AGENT_V9_BREAKDOWN` (default false)**. When on, a short at `range_pos_1h < 0.25` is refused unless `breakdown_confirmed` (completed 1h close below the prior 20-bar low, volume >= 1.5x the ten-bar mean). When off, the existing 0.20 gate is unchanged. `RANGE_CHASE_HIGH = 0.80` for longs is unchanged.
 - New trading behaviour is behind a config flag, default **off**; telemetry is on by default.
 - Schema changes are additive and nullable, applied through `add_column_if_missing` **after** `migrate_queen_thesis` in `src/db.rs`.
 - No new LLM call for any indicator Rust can compute.
@@ -47,19 +47,20 @@ The exit asymmetry is the first-order defect. The quorum is the second. The thir
 
 **Files:**
 - Modify: `src/db.rs` (three `add_column_if_missing` calls for `queen_thesis`, one for `queen_trades`, **after** `migrate_queen_thesis`)
-- Modify: `src/agent/memory.rs` (`Thesis`, `ClosedTrade`, `upsert_thesis`, `row_to_thesis`, the three thesis `SELECT`s, `record_trade`, `closed_trades`, new `gate_summary`)
+- Modify: `src/agent/memory.rs` (`Thesis`, `upsert_thesis`, `row_to_thesis`, the three thesis `SELECT`s, `record_trade`, `closed_trades`, new `gate_summary`)
+- Modify: `src/agent/metrics.rs` (`ClosedTrade.r_multiple`)
 - Modify: `src/agent/execute.rs` (store entry/stop/size on the thesis at open)
 - Modify: `src/agent/booking.rs` (compute R at close)
 - Modify: `src/snapshot.rs` (new `GateSummary`, `Snapshot.gate`)
 - Modify: `src/agent/loop.rs` (`refresh_snapshot` fills `gate`)
 - Modify: `dashboard/src/useFeed.ts`, `dashboard/src/components/QueenColumn.tsx`
-- Test: `tests/memory.rs`, plus the call-site updates listed below
+- Test: `tests/memory.rs`, `tests/loop.rs`, `tests/cards.rs`, plus the call-site updates listed below
 
 **Interfaces:**
 - Produces: `record_trade(&self, coin: &str, edge_class: &str, pnl: Decimal, r_multiple: Option<Decimal>)`
 - Produces: `Thesis { entry_px: Option<Decimal>, stop_px: Option<Decimal>, size_usd: Option<Decimal> }`
 - Produces: `ClosedTrade { r_multiple: Option<Decimal>, .. }`
-- Produces: `pub struct GateSummary { pub proposed: i64, pub range_veto: i64, pub quorum_veto: i64, pub exit_veto: i64, pub missing_range: i64, pub other_veto: i64, pub window_secs: i64 }`
+- Produces: `#[derive(Default)] pub struct GateSummary { pub proposed: i64, pub range_veto: i64, pub quorum_veto: i64, pub exit_veto: i64, pub missing_range: i64, pub other_veto: i64, pub window_secs: i64 }`
 - Produces: `Memory::gate_summary(&self, window_secs: i64) -> rusqlite::Result<GateSummary>`
 
 - [ ] **Step 1: Write failing tests**
@@ -157,7 +158,7 @@ Expected: PASS.
 
 - [ ] **Step 7: Update the blast radius**
 
-`record_trade`'s signature changes at `booking.rs:80` and `tests/memory.rs:1809`; `Thesis { .. }` literals change in `tests/loop.rs`, `tests/cards.rs`, and the tests inside `memory.rs`. Update every one. Do not add `rust_decimal_macros`; use `Decimal::from`.
+`record_trade`'s signature changes at `booking.rs:80` and `tests/memory.rs:1809`; `Thesis { .. }` literals change in `tests/loop.rs`, `tests/cards.rs`, and `tests/memory.rs:79,156,315,344`. Update every one. Do not add `rust_decimal_macros`; use `Decimal::from`.
 
 - [ ] **Step 8: Snapshot and dashboard**
 
@@ -185,7 +186,7 @@ git commit -m "feat(telemetry): record realized R and the binding exit gate"
 - Modify: `src/agent/runtime.rs` (wire the TP flag; pass the two numbers into `LoopConfig`)
 - Modify: `src/agent/sizing.rs` (`profit_r`, `would_veto_close`)
 - Modify: `src/agent/execute.rs` (apply the floor immediately before the `Close` sizing block)
-- Test: `tests/guard.rs`, `tests/gate.rs`
+- Test: `tests/guard.rs`, `tests/exit_gate.rs` (new), `tests/common/mod.rs` (shared `position_*` helpers)
 
 **Interfaces:**
 - Consumes: `Guard::with_take_profit(bool)` (already exists, `src/agent/guard.rs:106`).
@@ -206,7 +207,7 @@ fn take_profit_closes_only_on_the_profit_side() {
 }
 ```
 
-`tests/gate.rs`:
+`tests/exit_gate.rs`:
 
 ```rust
 #[test]
@@ -230,7 +231,7 @@ Expected: FAIL — `profit_r` not found.
 
 `profit_r` is `(mark - entry) / (entry - stop)` for a long and `(entry - mark) / (stop - entry)` for a short; `None` when `stop` is missing, on the wrong side, or risk is zero.
 
-`would_veto_close` is `action == Action::Close && r > 0 && r < min_profit_r && bars_held < stale_bars`. Losses (`r <= 0`), `Trim`, and stale positions always pass. A position with no open thesis passes (there is nothing to judge it against).
+`would_veto_close` is `action == Action::Close && r > 0 && r < min_profit_r && bars_held < stale_bars`. Losses (`r <= 0`), partial trims, and stale positions always pass. A position with no open thesis passes (there is nothing to judge it against). A `Trim` whose clamped quantity equals the whole position is a full close: the caller evaluates it as `Action::Close` before this call, because `to_order` clamps a trim up to the position size.
 
 In `execute.rs`, apply the check immediately before the `Close` sizing block (`src/agent/execute.rs:355`), not in the `Open|Add` gate at `:203`. Look up the open thesis for `bars_held`; if none, do not veto. Record `code_veto` with `"exit veto: profit below min R ({r:.2} < {min:.2})"`.
 
@@ -240,11 +241,11 @@ Config defaults: `AGENT_ENFORCE_TAKE_PROFIT=false`, `AGENT_MIN_PROFIT_R=0`, `AGE
 
 - [ ] **Step 4: Run to pass and commit**
 
-Run: `cargo test --test guard --test gate && cargo test`
+Run: `cargo test --test guard --test exit_gate && cargo test`
 Expected: PASS.
 
 ```bash
-git add src/config.rs src/agent/runtime.rs src/agent/sizing.rs src/agent/execute.rs tests/guard.rs tests/gate.rs
+git add src/config.rs src/agent/runtime.rs src/agent/sizing.rs src/agent/execute.rs tests/guard.rs tests/exit_gate.rs tests/common/mod.rs
 git commit -m "feat(exits): enforce take profit and floor discretionary profit-taking"
 ```
 
@@ -256,7 +257,7 @@ git commit -m "feat(exits): enforce take profit and floor discretionary profit-t
 - Modify: `src/agent/sizing.rs` (`range_reading`, `missing_range_veto`)
 - Modify: `src/agent/execute.rs` (veto when absent)
 - Modify: `src/config.rs`, `src/agent/loop.rs` (`LoopConfig.require_range_reading`), `src/agent/runtime.rs` (wire it)
-- Test: `tests/gate.rs`
+- Test: `tests/range_gate.rs` (new), `tests/common/mod.rs` (memo helpers)
 
 **Interfaces:**
 - Produces: `pub fn range_reading(coin: &str, memos: &[WorkerMemo]) -> Option<f64>`
@@ -278,7 +279,7 @@ fn a_short_without_a_range_reading_is_refused() {
 
 - [ ] **Step 2: Run to fail**
 
-Run: `cargo test --test gate a_short_without_a_range_reading_is_refused`
+Run: `cargo test --test range_gate a_short_without_a_range_reading_is_refused`
 Expected: FAIL — `range_reading` not found.
 
 - [ ] **Step 3: Implement**
@@ -287,13 +288,15 @@ Extract the loop in `chase_into_range` into `range_reading`. In `execute.rs`, im
 
 Add the field to `LoopConfig` and its `Default`, and to the runtime literal at `runtime.rs:578-619`. Default `false`, so G0 remains a true baseline; the rollout turns it on.
 
+When the flag is on, `tests/loop.rs:3590` (`a_missing_range_reading_does_not_veto_a_short`) must be split: the flag-off case keeps the old no-veto expectation, and a flag-on case expects the new veto.
+
 - [ ] **Step 4: Run to pass and commit**
 
-Run: `cargo test --test gate && cargo test`
+Run: `cargo test --test range_gate && cargo test`
 Expected: PASS.
 
 ```bash
-git add src/agent/sizing.rs src/agent/execute.rs src/config.rs src/agent/loop.rs src/agent/runtime.rs tests/gate.rs
+git add src/agent/sizing.rs src/agent/execute.rs src/config.rs src/agent/loop.rs src/agent/runtime.rs tests/range_gate.rs tests/common/mod.rs tests/loop.rs
 git commit -m "fix(gate): refuse new risk when the range reading is missing"
 ```
 
@@ -306,10 +309,10 @@ git commit -m "fix(gate): refuse new risk when the range reading is missing"
 - Modify: `src/agent/channels.rs` (positioning question marked telemetry)
 - Modify: `src/agent/workers.rs` (`prompt_line` META tag for positioning)
 - Modify: `src/agent/runtime.rs` (core rule 3/4 text, `:695` test)
-- Test: `tests/sizing.rs` (rewrite the seven affected tests)
+- Test: `tests/sizing.rs`, `tests/workers.rs`, `tests/loop.rs` (rewrite the affected fixtures)
 
 **Interfaces:**
-- `CHANNEL_KEYS: [(&str, &[&str]); 1] = [("flow", &["news_sentiment"])]` for this task; Task 6 replaces the key.
+- `CHANNEL_KEYS: [(&str, &[&str]); 1] = [("flow", &["news_sentiment"])]` for this task; Task 6 replaces the const with a `flow_key` parameter.
 - `balanced()` becomes unreachable with two channels; keep it (it still guards a future third channel) and say so in a comment.
 
 - [ ] **Step 1: Write the failing test**
@@ -338,7 +341,7 @@ Delete the positioning entry from `CHANNEL_KEYS`. Keep the positioning worker fo
 
 Update `runtime.rs` core rules 3/4 from "three channels" to "price structure and flow; both must agree" and update the assertion at `:695`.
 
-Tests in `tests/sizing.rs` that assume positioning votes must be rewritten: `opposing_channels_are_both_reported`, `side_opposes_score`, `bearish_evidence_supports_a_short`, `an_opposing_channel_does_not_destroy_an_agreeing_one`, `a_quorum_with_two_agreeing_and_one_opposing_is_allowed`, `a_channel_that_reports_nothing_is_not_a_vote`, `a_coin_that_supports_both_sides_is_balanced`. Change their fixtures to use price-structure + flow, and keep one explicit test that an OI memo is ignored.
+Tests in `tests/sizing.rs` that assume positioning votes must be rewritten: `opposing_channels_are_both_reported`, `side_opposes_score`, `bearish_evidence_supports_a_short`, `an_opposing_channel_does_not_destroy_an_agreeing_one`, `a_quorum_with_two_agreeing_and_one_opposing_is_allowed`, `a_channel_that_reports_nothing_is_not_a_vote`, `a_coin_that_supports_both_sides_is_balanced`, and the three-to-two agreement test at `:215`. Also update `tests/workers.rs:294` (the positioning META tag) and the four `tests/loop.rs` tests at `:1763`, `:2188`, `:3555`, `:3572`. Change the fixtures to price-structure + flow, and keep one explicit test that an OI memo is ignored.
 
 - [ ] **Step 4: Run to pass and commit**
 
@@ -346,7 +349,7 @@ Run: `cargo test --test sizing && cargo test`
 Expected: PASS.
 
 ```bash
-git add src/agent/sizing.rs src/agent/channels.rs src/agent/workers.rs src/agent/runtime.rs tests/sizing.rs
+git add src/agent/sizing.rs src/agent/channels.rs src/agent/workers.rs src/agent/runtime.rs tests/sizing.rs tests/workers.rs tests/loop.rs
 git commit -m "fix(quorum): stop counting a seconds-apart OI tick as evidence"
 ```
 
@@ -355,10 +358,10 @@ git commit -m "fix(quorum): stop counting a seconds-apart OI tick as evidence"
 ### Task 5: News mention floor
 
 **Files:**
-- Modify: `src/agent/channels.rs` (flow question requires `"mentions": 3`)
+- Modify: `src/agent/channels.rs` (flow question requires `"mentions": 2`)
 - Modify: `src/agent/workers.rs` (`PROMPT_KEYS` includes `mentions`)
 - Modify: `src/agent/sizing.rs` (`NEWS_MIN_MENTIONS`, abstain below it)
-- Test: `tests/sizing.rs`
+- Test: `tests/sizing.rs`, `tests/loop.rs`, `tests/workers.rs`
 
 **Interfaces:**
 - Produces: `pub const NEWS_MIN_MENTIONS: usize = 2;`
@@ -383,7 +386,7 @@ Expected: FAIL — the thin memo casts a vote.
 
 - [ ] **Step 3: Implement**
 
-Add `mentions` to the flow worker's required `metrics` in `channels.rs` and to `PROMPT_KEYS` in `workers.rs`. In `evidence_report`, for the `flow` key only, require `mentions >= NEWS_MIN_MENTIONS`; an absent count abstains. Note in the task: the news tool returns no mention count (`src/agent/tools.rs:622`), so the model must supply it; a non-compliant model makes every open refuse. That is the fail-closed direction G2 must expect.
+Add `mentions` to the flow worker's required `metrics` in `channels.rs` and to `PROMPT_KEYS` in `workers.rs`. In `evidence_report`, for the `flow` key only, require `mentions >= NEWS_MIN_MENTIONS`; an absent count abstains. Note in the task: the news tool returns no mention count (`src/agent/tools.rs:622`), so the model must supply it; a non-compliant model makes every open refuse. That is the fail-closed direction G2 must expect. Update the flow fixtures in `tests/loop.rs` and the `tests/sizing.rs` flow test at `:433` to carry a `mentions` value.
 
 - [ ] **Step 4: Run to pass and commit**
 
@@ -391,7 +394,7 @@ Run: `cargo test --test sizing`
 Expected: PASS.
 
 ```bash
-git add src/agent/channels.rs src/agent/workers.rs src/agent/sizing.rs tests/sizing.rs
+git add src/agent/channels.rs src/agent/workers.rs src/agent/sizing.rs tests/sizing.rs tests/loop.rs tests/workers.rs
 git commit -m "fix(quorum): require coin-specific mention volume for a news vote"
 ```
 
@@ -402,13 +405,21 @@ git commit -m "fix(quorum): require coin-specific mention volume for a news vote
 **Files:**
 - Modify: `src/exchange/types.rs` (`Candle.quote_volume`, `Candle.taker_buy_quote_volume`)
 - Modify: `src/exchange/binance/parse.rs` (kline indices 7 and 10)
+- Create: `src/market/candles.rs` (`completed`, shared with Task 7)
 - Create: `src/agent/flow.rs` (`taker_flow`)
 - Create: `src/bin/flow_study.rs` (offline hit-rate study)
-- Modify: `src/agent/sizing.rs` (`flow` votes on `flow_delta` when enabled)
+- Modify: `src/agent/sizing.rs` (`evidence_report` takes the flow key)
+- Modify: `src/agent/channels.rs` (`evidence_block` takes the flow key)
+- Modify: `src/agent/loop.rs` (build the synthetic flow memo after `channels::collect`; pass the key)
+- Modify: `src/config.rs` (`agent_flow_channel: bool`)
 - Test: `tests/flow.rs`, `tests/parity.rs`
 
 **Interfaces:**
-- Produces: `pub fn taker_flow(candles: &[Candle]) -> Option<f64>` in `-1.0..=1.0`: `(buy - sell) / (buy + sell)` over the last 24 completed 1h bars. Returns `None` when fewer than 24 bars have a non-zero total.
+- Produces: `pub fn completed(candles: &[Candle], now_ms: i64) -> Option<&Candle>` in `src/market/candles.rs` — drops a last bar whose `open_time + 3_600_000 > now_ms`, then returns the last remaining bar.
+- Produces: `pub fn taker_flow(candles: &[Candle], now_ms: i64) -> Option<f64>` in `-1.0..=1.0`: `(buy - sell) / (buy + sell)` over the last 24 completed 1h bars, using `candles::completed` so the in-progress bar never counts. Returns `None` when fewer than 24 completed bars have a non-zero total.
+- Produces: `pub fn evidence_report(coin: &str, memos: &[WorkerMemo], flow_key: &str) -> EvidenceReport` (Task 4's const is replaced).
+- Produces: `pub fn evidence_block(memos: &[WorkerMemo], flow_key: &str) -> String`.
+- Produces: `LoopConfig.flow_channel: bool`, from `AGENT_FLOW_CHANNEL`, default `false`.
 - Produces: `flow_study` printing `n`, hit rate, and mean forward 4h return by sign bucket.
 
 - [ ] **Step 1: Research gate first**
@@ -420,9 +431,10 @@ Implement `src/bin/flow_study.rs` and run it against 30 days of 1h klines for th
 ```rust
 #[test]
 fn taker_flow_is_positive_when_buyers_dominate() {
-    let bars = vec![bar(100.0, 70.0), bar(100.0, 30.0)];
-    assert!(taker_flow(&bars).unwrap() > 0.0);
-    assert_eq!(taker_flow(&[]), None);
+    let now = 30 * 3_600_000;
+    let bars: Vec<Candle> = (0..24).map(|i| bar(i, 100.0, 70.0)).collect();
+    assert!(taker_flow(&bars, now).unwrap() > 0.0);
+    assert_eq!(taker_flow(&[], now), None);
 }
 
 #[test]
@@ -438,14 +450,14 @@ fn kline_parse_reads_the_taker_buy_quote_column() {
 
 - [ ] **Step 4: Wire only if the gate passed**
 
-If the study passed, replace the flow channel key with `flow_delta`; keep news as a non-voting regime memo in `channels.rs`. If it did not pass, stop after Step 3 and commit only the parser plus the study, with the channel unchanged.
+If the study passed, add `LoopConfig.flow_channel`. In `cycle_with`, after `channels::collect`, compute `taker_flow` for each sensed coin's 1h candles and append a synthetic `WorkerMemo { name: "flow", coin, numbers: {"flow_delta": x}, .. }`. Rename the news worker's memo to `name: "news"` when the flag is on, so it stays telemetry and cannot vote. `execute.rs` and `channels::evidence_block` pass `"flow_delta"` when the flag is on and `"news_sentiment"` otherwise. If the study did not pass, stop after Step 3 and commit only the parser plus the study, with the channel unchanged.
 
 - [ ] **Step 5: Verify and commit**
 
 Run: `cargo test --test flow --test parity && cargo clippy --all-targets -- -D warnings`
 
 ```bash
-git add src/exchange/types.rs src/exchange/binance/parse.rs src/agent/flow.rs src/bin/flow_study.rs src/agent/sizing.rs tests/flow.rs tests/parity.rs
+git add src/exchange/types.rs src/exchange/binance/parse.rs src/market/candles.rs src/agent/flow.rs src/bin/flow_study.rs src/agent/sizing.rs src/agent/loop.rs src/config.rs tests/flow.rs tests/parity.rs
 git commit -m "feat(flow): compute taker flow from klines behind a hit-rate gate"
 ```
 
@@ -456,16 +468,17 @@ git commit -m "feat(flow): compute taker flow from klines behind a hit-rate gate
 This replaces the earlier armed-level design. It needs no new action, no new table, and no prompt block; it makes the approved playbook text executable.
 
 **Files:**
-- Create: `src/agent/levels.rs` (`completed_1h`, `prior_low`, `breakdown_confirmed`)
-- Modify: `src/agent/sizing.rs` (`RANGE_CHASE_LOW` becomes `0.25`; `chase_into_range` is used for the long side at 0.80)
+- Create: `src/agent/levels.rs` (`prior_low`, `breakdown_confirmed`; consumes `market::candles::completed`)
+- Modify: `src/agent/sizing.rs` (`V9_SHORT_FLOOR = 0.25`; `RANGE_CHASE_LOW` stays `0.20`; `chase_into_range` keeps the long side at 0.80)
 - Modify: `src/agent/execute.rs` (evaluate the short floor with the exception before the veto)
-- Test: `tests/levels.rs`, `tests/gate.rs`
+- Modify: `src/config.rs`, `src/agent/loop.rs` (`LoopConfig.v9_breakdown: bool`), `src/agent/runtime.rs` (wire it)
+- Test: `tests/levels.rs`, `tests/range_gate.rs`
 
 **Interfaces:**
-- Produces: `pub fn completed_1h(candles: &[Candle], now_ms: i64) -> Option<&Candle>` — drops a last bar whose `open_time + 3_600_000 > now_ms`, then returns the last remaining bar.
-- Produces: `pub fn prior_low(candles: &[Candle], bars: usize) -> Option<Decimal>` — the minimum `low` of the `bars` completed bars before the trigger bar.
-- Produces: `pub fn breakdown_confirmed(candles: &[Candle], now_ms: i64, min_volume_ratio: f64) -> bool` — the trigger bar's close is below `prior_low(20)` and its volume is `>= min_volume_ratio * mean(volume of the ten bars before the trigger)`.
-- Produces: `pub const RANGE_CHASE_LOW: f64 = 0.25;` (changed from 0.20) and `pub const BREAKDOWN_VOLUME_RATIO: f64 = 1.5;`.
+- Consumes: `market::candles::completed(candles, now_ms)` from Task 6.
+- Produces: `pub fn prior_low(candles: &[Candle], now_ms: i64, bars: usize) -> Option<Decimal>` — the minimum `low` of the `bars` completed bars before the trigger bar.
+- Produces: `pub fn breakdown_confirmed(candles: &[Candle], now_ms: i64, min_volume_ratio: f64) -> bool` — the trigger bar's close is below `prior_low(..., 20)` and its volume is `>= min_volume_ratio * mean(volume of the ten bars before the trigger)`.
+- Produces: `pub const V9_SHORT_FLOOR: f64 = 0.25;`, `pub const BREAKDOWN_VOLUME_RATIO: f64 = 1.5;`, and `LoopConfig.v9_breakdown: bool` from `AGENT_V9_BREAKDOWN`, default `false`.
 
 - [ ] **Step 1: Replay the five live losers**
 
@@ -505,15 +518,17 @@ fn the_in_progress_bar_is_ignored() {
 
 - [ ] **Step 3: Wire the short floor**
 
-In `execute.rs`, for a short: if `range_pos < RANGE_CHASE_LOW` and `!breakdown_confirmed(fresh_1h_klines, now_ms, BREAKDOWN_VOLUME_RATIO)`, record `"evidence veto: short at the range extreme ({pos:.2})"` and continue. The klines are fetched at execution time (`self.market.candles(coin, "1h", 200)`); a failed fetch vetoes (fail closed). Longs branch to `chase_into_range` with `low = 0.0` and `high = RANGE_CHASE_HIGH`; the short branch never calls it.
+In `execute.rs`, when `self.cfg.v9_breakdown` is **on**, a short goes through the new floor: if `range_pos < V9_SHORT_FLOOR` and `!breakdown_confirmed(fresh_1h_klines, now_ms, BREAKDOWN_VOLUME_RATIO)`, record `"evidence veto: short at the range extreme ({pos:.2})"` and continue. When the flag is **off**, the short keeps today's `chase_into_range` at `RANGE_CHASE_LOW` exactly. Longs always branch to `chase_into_range` with `low = 0.0` and `high = RANGE_CHASE_HIGH`; they never take the new path.
+
+Edge cases, all fail-closed when the flag is on: `self.market` is `None` -> veto; the candle fetch fails -> veto; `range_pos` is `None` -> veto (Task 3's `require_range_reading` may already have caught it). The fetch holds `exec_lock` for up to ~30.5 s worst case (3 x 10 s timeout + backoff, `src/exchange/binance/public.rs:22,58-80`); it fires only for a short that already passed the quorum below 0.25, and the plan accepts that bounded stall.
 
 - [ ] **Step 4: Run to pass and commit**
 
-Run: `cargo test --test levels --test gate && cargo test`
+Run: `cargo test --test levels --test range_gate && cargo test`
 Expected: PASS.
 
 ```bash
-git add src/agent/levels.rs src/agent/sizing.rs src/agent/execute.rs tests/levels.rs tests/gate.rs
+git add src/agent/levels.rs src/agent/sizing.rs src/agent/execute.rs src/config.rs src/agent/loop.rs src/agent/runtime.rs tests/levels.rs tests/range_gate.rs
 git commit -m "feat(gate): implement v9's volume-confirmed breakdown exception"
 ```
 
@@ -524,15 +539,15 @@ git commit -m "feat(gate): implement v9's volume-confirmed breakdown exception"
 **Files:**
 - Create: `src/agent/scan.rs`
 - Modify: `src/agent/loop.rs` (`fanout_specs` takes `Option<&[String]>`)
-- Modify: `src/config.rs` (`agent_scan_enabled: bool`, `agent_scan_coins: usize`)
-- Test: `tests/scan.rs`, `tests/loop.rs`
+- Modify: `src/config.rs` (`agent_scan_enabled: bool`, default false; `agent_scan_coins: usize`, default 3)
+- Test: `tests/scan.rs`; the fanout tests stay in `src/agent/loop.rs`'s `#[cfg(test)]` module because `fanout_specs` is private
 
 **Interfaces:**
 - Produces: `pub struct ScanRow { pub coin: String, pub score: f64, pub range_pos_1h: Option<f64>, pub hl_run: usize, pub volume_ratio: f64, pub rsi_1h: Option<f64> }`
 - Produces: `pub async fn scan(market: &dyn MarketApi, coins: &[String]) -> Vec<ScanRow>`
 - Produces: `pub fn shortlist(rows: &[ScanRow], n: usize) -> Vec<String>`
 - Score: `volume_ratio + 0.5 * hl_run as f64 + (rsi_1h.map_or(0.0, |r| (r - 50.0).abs() / 50.0))`; descending, symbol tie-break.
-- Reuse `playbook_review::build_tape` for the indicators; do not re-derive them.
+- Reuse `market::indicators::{ema, rsi, range_position}` and make `playbook_review::{higher_lows, volume_ratio}` `pub(crate)`. Do **not** call `build_tape`: it fetches 1h x100, exposes 15m names, and has no 20-bar-low math.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -546,7 +561,8 @@ fn the_shortlist_ranks_by_the_documented_score() {
 
 #[test]
 fn fanout_rotates_when_the_shortlist_is_empty() {
-    let specs = fanout_specs(&Ledger::default(), &["A".into(), "B".into()], 1, None);
+    // Lives in src/agent/loop.rs's test module; round 0 selects index 0.
+    let specs = fanout_specs(&Ledger::default(), &["A".into(), "B".into()], 0, None);
     assert_eq!(sensed_coin(&specs), "A");
 }
 ```
@@ -558,7 +574,7 @@ Expected: FAIL — no `src/agent/scan.rs`.
 
 - [ ] **Step 3: Implement**
 
-`scan` fetches 1h (200) and 15m (50) candles and reuses `build_tape`'s math. `fanout_specs` gains a `Option<&[String]>` shortlist: `Some` emits `coin_channels()` for each shortlisted coin; `None` keeps the existing `watchlist[round % len]` rotation exactly. `agent_scan_enabled` defaults `false`; when false the loop passes `None`.
+`scan` fetches 1h (200) and 15m (50) candles and mirrors `build_tape`'s indicator math through the shared helpers. `fanout_specs` gains an `Option<&[String]>` shortlist: `Some` emits `coin_channels()` for each shortlisted coin; `None` keeps the existing `watchlist[round % len]` rotation exactly. The self-review spec is appended in **both** branches. `agent_scan_enabled` defaults `false`; when false the loop passes `None`.
 
 - [ ] **Step 4: Run to pass and commit**
 
@@ -580,14 +596,14 @@ Do not flip a trading flag on the strength of one good day. Each gate is a relea
 - **G1 — exits (Task 2):** enable `AGENT_ENFORCE_TAKE_PROFIT=true` and `AGENT_MIN_PROFIT_R=1.0` in paper, then demo. After **30 closed trades**, require mean R > 0 and average win / average loss >= 1.5. If not, revert both flags and keep the telemetry.
 - **G2 — quorum (Tasks 3–5):** after 30 closed trades, compare the veto mix and mean R with G0. Expect fewer opens: absent `mentions` makes the flow channel abstain, and missing range now refuses. Fail-closed must not reduce mean R.
 - **G3 — flow (Task 6):** ship only if the study's hit rate >= 0.55 on n >= 200. Otherwise leave news as telemetry and keep 2-of-2 on structure + mention-filtered news.
-- **G4 — v9 exception (Task 7):** report the five-loser replay first. Then 30 shadow trades with mean R > 0 before enabling the short floor at 0.25.
-- **G5 — scan (Task 8):** enable `AGENT_SCAN_COINS=3` only if the daily spend stays under the cap. Three coins at 3 workers + self-review is 10 specs vs 4 today (2.5x). At $0.0209/cycle and 195 cycles/day that is ~$10.2/day, at the `.env` cap of $10 (the code default is $2). Pair it with fewer cycles or a cheaper worker model before enabling.
+- **G4 — v9 exception (Task 7):** report the five-loser replay first. Then 30 shadow trades with mean R > 0 before setting `AGENT_V9_BREAKDOWN=true`. Until then the 0.20 gate is unchanged.
+- **G5 — scan (Task 8):** set `AGENT_SCAN_ENABLED=true` and `AGENT_SCAN_COINS=3` only if the daily spend stays under the cap. Three coins at 3 workers + self-review is 10 specs vs 4 today (2.5x). At $0.0209/cycle and 195 cycles/day that is ~$10.2/day, at the `.env` cap of $10 (the code default is $2). Pair it with fewer cycles or a cheaper worker model before enabling.
 
 **Kill criteria.** If after 100 shadow trades the mean R is <= 0, disable the new exit policy and stay flat. If the flow study misses 0.55, do not wire it. If the v9 replay admits a known loser, report it and let the owner decide; do not quietly widen the exception. A flat book is a valid outcome; a loosened range veto is not.
 
 ## Self-Review
 
-- **Spec coverage:** exits (Task 2), missing-range bypass (Task 3), noise channel (Task 4), mention floor (Task 5), real flow (Task 6), v9's exception (Task 7), scan (Task 8), telemetry (Task 1). Cost and kill criteria are in Rollout.
+- **Spec coverage:** exits (Task 2), missing-range bypass (Task 3), noise channel (Task 4), mention floor (Task 5), real flow (Task 6), v9's exception behind `AGENT_V9_BREAKDOWN` (Task 7), scan behind `AGENT_SCAN_ENABLED` (Task 8), telemetry (Task 1). Cost and kill criteria are in Rollout.
 - **Step scan:** each step names a file, a signature, and a checkable result.
 - **Type consistency:** `GateSummary`, `profit_r`, `would_veto_close`, `range_reading`, `missing_range_veto`, `taker_flow`, `breakdown_confirmed`, `ScanRow` are defined once and referenced by the same names.
 - **Review Focus:** each of the five failure modes has a test in the task that owns the code (Tasks 2, 3, 4, 7).
