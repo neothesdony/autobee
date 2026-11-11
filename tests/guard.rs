@@ -220,3 +220,18 @@ async fn paper_guard_close_leaves_no_dust() {
         "a guard close must flatten the position, not leave dust"
     );
 }
+
+#[test]
+fn take_profit_closes_only_on_the_profit_side() {
+    let short = Position {
+        symbol: "BTCUSDT".into(),
+        side: Side::Short,
+        qty: -Decimal::ONE,
+        entry: Decimal::from(100),
+        leverage: 5.0,
+        stop_px: Some(Decimal::from(102)),
+        take_profit_px: Some(Decimal::from(90)),
+    };
+    assert!(!take_profit_reached(&short, Decimal::from(91)));
+    assert!(take_profit_reached(&short, Decimal::from(90)));
+}

@@ -105,6 +105,12 @@ pub struct LoopConfig {
     /// new long at or above the high one.
     pub range_chase_low: f64,
     pub range_chase_high: f64,
+    /// A discretionary close below this many R is refused. `0` disables the
+    /// floor.
+    pub min_profit_r: f64,
+    /// Hours after which the floor stops applying, so a stale thesis can
+    /// leave. `0` disables the escape.
+    pub stale_bars: u64,
     /// Kept for compatibility. Queen proposals always shadow; this flag does
     /// not permit activating one without the A/B window.
     pub playbook_auto_approve: bool,
@@ -160,6 +166,8 @@ impl Default for LoopConfig {
             degraded_min_samples: 3,
             range_chase_low: crate::agent::sizing::RANGE_CHASE_LOW,
             range_chase_high: crate::agent::sizing::RANGE_CHASE_HIGH,
+            min_profit_r: 0.0,
+            stale_bars: 8,
             playbook_auto_approve: false,
             playbook_review: true,
             playbook_review_coins: 10,

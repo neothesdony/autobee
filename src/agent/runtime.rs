@@ -569,7 +569,10 @@ pub fn init(
 
     let guard = cfg
         .agent_enabled
-        .then(|| crate::agent::guard::Guard::new(exec.clone()));
+        .then(|| {
+            crate::agent::guard::Guard::new(exec.clone())
+                .with_take_profit(cfg.agent_enforce_take_profit)
+        });
     let trend_cal = Arc::new(crate::market::trend_cal::TrendCalCache::new());
     let mut queen = QueenLoop::new(
         memory,
@@ -600,6 +603,8 @@ pub fn init(
             degraded_min_samples: cfg.agent_degraded_min_samples,
             range_chase_low: cfg.agent_range_chase_low,
             range_chase_high: cfg.agent_range_chase_high,
+            min_profit_r: cfg.agent_min_profit_r,
+            stale_bars: cfg.agent_stale_bars,
             playbook_auto_approve: cfg.agent_playbook_auto_approve,
             playbook_review: cfg.agent_playbook_review,
             playbook_review_coins: cfg.agent_playbook_review_coins,

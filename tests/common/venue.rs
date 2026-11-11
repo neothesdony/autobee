@@ -9,6 +9,7 @@
 //! Overrides are per-path queues: a request pops the front of its path's
 //! queue, and the last entry repeats. That is what lets a test script
 //! "503 then 200" on one path or "500 forever" on another.
+#![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;

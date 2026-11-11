@@ -170,6 +170,15 @@ pub struct Config {
     /// chase; a new long at or above `agent_range_chase_high` is one too.
     pub agent_range_chase_low: f64,
     pub agent_range_chase_high: f64,
+    /// Enforce the take-profit level in the exit guard. Off, the Queen owns
+    /// the exit entirely and a position can sit past its target.
+    pub agent_enforce_take_profit: bool,
+    /// A discretionary close is refused below this many R of profit. `0`
+    /// turns the floor off.
+    pub agent_min_profit_r: f64,
+    /// How many hours a position may sit before the profit floor stops
+    /// applying, so an invalidated thesis can still leave. `0` = no escape.
+    pub agent_stale_bars: u64,
     /// How much of paper's calibration record a live decision keeps hearing,
     /// forever. Zero restores the old live-only behaviour exactly.
     pub agent_paper_weight: f64,
@@ -440,6 +449,9 @@ impl Config {
             agent_degraded_min_samples,
             agent_range_chase_low,
             agent_range_chase_high,
+            agent_enforce_take_profit: parse_or("AGENT_ENFORCE_TAKE_PROFIT", false)?,
+            agent_min_profit_r: parse_or("AGENT_MIN_PROFIT_R", 0.0)?,
+            agent_stale_bars: parse_or("AGENT_STALE_BARS", 8)?,
             agent_paper_weight,
             agent_playbook_auto_approve: parse_or("AGENT_PLAYBOOK_AUTO_APPROVE", false)?,
             agent_playbook_review: parse_or("AGENT_PLAYBOOK_REVIEW", true)?,
