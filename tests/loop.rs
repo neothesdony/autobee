@@ -3539,6 +3539,117 @@ impl autobees::agent::workers::WorkerService for RangeChaseShorts {
     }
 }
 
+/// A 1h tape with a volume-confirmed breakdown (or a wick, when `confirmed`
+/// is false) on its last completed bar.
+struct BreakdownMarket {
+    confirmed: bool,
+}
+
+#[async_trait]
+impl MarketApi for BreakdownMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        _interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let flat = || Candle {
+            open_time: now - 48 * 3_600_000,
+            open: Decimal::from(100),
+            high: Decimal::from(100),
+            low: Decimal::from(100),
+            close: Decimal::from(100),
+            volume: Decimal::from(100),
+            quote_volume: Decimal::from(100),
+            taker_buy_quote_volume: Decimal::from(50),
+        };
+        let mut bars = vec![flat(); 21];
+        let mut trigger = flat();
+        trigger.open_time = now - 2 * 3_600_000;
+        trigger.low = Decimal::from(98);
+        trigger.close = if self.confirmed {
+            Decimal::from(98)
+        } else {
+            Decimal::from(100)
+        };
+        trigger.volume = Decimal::from(200);
+        bars.push(trigger);
+        Ok(bars)
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Err(ExchangeError::Other("unused".into()))
+    }
+
+    async fn quote_volumes(&self) -> Result<HashMap<String, Decimal>, ExchangeError> {
+        Ok(HashMap::new())
+    }
+}
+
+fn v9_cycle(
+    range_pos_1h: f64,
+    confirmed: bool,
+) -> (Arc<Memory>, Arc<RecordingExec>, QueenLoop) {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let mut queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open_short(50)],
+            rationale: "short".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(RangeChaseShorts { range_pos_1h }))
+    .with_market(Arc::new(BreakdownMarket { confirmed }));
+    queen.cfg.v9_breakdown = true;
+    (memory, exec, queen)
+}
+
+#[tokio::test]
+async fn a_v9_breakdown_admits_a_short_under_the_floor() {
+    let (_memory, exec, queen) = v9_cycle(0.09, true);
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "a confirmed breakdown is the playbook's exception"
+    );
+}
+
+#[tokio::test]
+async fn a_v9_short_without_a_breakdown_is_refused() {
+    let (memory, exec, queen) = v9_cycle(0.09, false);
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    assert!(exec.orders.lock().unwrap().is_empty());
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes.iter().any(|e| e.text.contains("range extreme")),
+        "{vetoes:?}"
+    );
+}
+
 fn range_chase_cycle(
     range_pos_1h: f64,
 ) -> (Arc<Memory>, Arc<RecordingExec>, QueenLoop) {

@@ -300,13 +300,57 @@ impl QueenLoop {
                             continue;
                         }
                         let side = intent.side.unwrap_or(Side::Long);
-                        if let Some(pos) = sizing::chase_into_range(
-                            &coin,
-                            memos,
-                            side,
-                            self.cfg.range_chase_low,
-                            self.cfg.range_chase_high,
-                        ) {
+                        // v9 as written: a short under 0.25 needs a completed
+                        // 1h close below the prior 20-bar low on 1.5x volume.
+                        // Above the floor the old chase gate does not apply to
+                        // shorts; longs keep it at 0.80.
+                        let extreme = if self.cfg.v9_breakdown && side == Side::Short {
+                            match sizing::range_reading(&coin, memos) {
+                                Some(pos) if pos < crate::agent::levels::V9_SHORT_FLOOR => {
+                                    let now_ms = chrono::Utc::now().timestamp_millis();
+                                    let confirmed = match &self.market {
+                                        Some(market) => match market
+                                            .candles(&coin, "1h", 200)
+                                            .await
+                                        {
+                                            Ok(candles) => {
+                                                crate::agent::levels::breakdown_confirmed(
+                                                    &candles,
+                                                    now_ms,
+                                                    crate::agent::levels::BREAKDOWN_VOLUME_RATIO,
+                                                )
+                                            }
+                                            Err(err) => {
+                                                tracing::warn!(
+                                                    coin = %coin,
+                                                    %err,
+                                                    "breakdown check: candle fetch failed; refusing the short"
+                                                );
+                                                false
+                                            }
+                                        },
+                                        None => false,
+                                    };
+                                    (!confirmed).then_some(pos)
+                                }
+                                // No reading is not "not a chase"; refuse.
+                                None => Some(0.0),
+                                Some(_) => None,
+                            }
+                        } else {
+                            sizing::chase_into_range(
+                                &coin,
+                                memos,
+                                side,
+                                if side == Side::Long {
+                                    0.0
+                                } else {
+                                    self.cfg.range_chase_low
+                                },
+                                self.cfg.range_chase_high,
+                            )
+                        };
+                        if let Some(pos) = extreme {
                             let label = if side == Side::Short { "short" } else { "long" };
                             self.record_code_veto(
                                 &coin,

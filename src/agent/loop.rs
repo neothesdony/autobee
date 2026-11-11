@@ -114,6 +114,8 @@ pub struct LoopConfig {
     /// Refuse new risk when the price-structure worker reported no 1h range
     /// reading. Off for the G0 baseline; the rollout turns it on.
     pub require_range_reading: bool,
+    /// Apply v9's 0.25 short floor with its breakdown exception.
+    pub v9_breakdown: bool,
     /// Kept for compatibility. Queen proposals always shadow; this flag does
     /// not permit activating one without the A/B window.
     pub playbook_auto_approve: bool,
@@ -172,6 +174,7 @@ impl Default for LoopConfig {
             min_profit_r: 0.0,
             stale_bars: 8,
             require_range_reading: false,
+            v9_breakdown: false,
             playbook_auto_approve: false,
             playbook_review: true,
             playbook_review_coins: 10,
