@@ -3624,6 +3624,36 @@ async fn a_missing_range_reading_does_not_veto_a_short() {
     );
 }
 
+#[tokio::test]
+async fn a_missing_range_reading_vetoes_a_short_when_the_flag_is_on() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let mut queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open_short(50)],
+            rationale: "short".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(MissingRangeWorkers));
+    queen.cfg.require_range_reading = true;
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        0,
+        "absent range evidence must refuse new risk"
+    );
+}
+
 /// Two channels support a short; the price-structure worker reports no range.
 struct MissingRangeWorkers;
 

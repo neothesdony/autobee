@@ -605,6 +605,7 @@ pub fn init(
             range_chase_high: cfg.agent_range_chase_high,
             min_profit_r: cfg.agent_min_profit_r,
             stale_bars: cfg.agent_stale_bars,
+            require_range_reading: cfg.agent_require_range_reading,
             playbook_auto_approve: cfg.agent_playbook_auto_approve,
             playbook_review: cfg.agent_playbook_review,
             playbook_review_coins: cfg.agent_playbook_review_coins,

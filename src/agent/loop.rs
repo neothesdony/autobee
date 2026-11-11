@@ -111,6 +111,9 @@ pub struct LoopConfig {
     /// Hours after which the floor stops applying, so a stale thesis can
     /// leave. `0` disables the escape.
     pub stale_bars: u64,
+    /// Refuse new risk when the price-structure worker reported no 1h range
+    /// reading. Off for the G0 baseline; the rollout turns it on.
+    pub require_range_reading: bool,
     /// Kept for compatibility. Queen proposals always shadow; this flag does
     /// not permit activating one without the A/B window.
     pub playbook_auto_approve: bool,
@@ -168,6 +171,7 @@ impl Default for LoopConfig {
             range_chase_high: crate::agent::sizing::RANGE_CHASE_HIGH,
             min_profit_r: 0.0,
             stale_bars: 8,
+            require_range_reading: false,
             playbook_auto_approve: false,
             playbook_review: true,
             playbook_review_coins: 10,

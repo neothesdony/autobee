@@ -179,6 +179,9 @@ pub struct Config {
     /// How many hours a position may sit before the profit floor stops
     /// applying, so an invalidated thesis can still leave. `0` = no escape.
     pub agent_stale_bars: u64,
+    /// Refuse a new entry when the 1h range reading is missing, instead of
+    /// treating absent evidence as "not a chase".
+    pub agent_require_range_reading: bool,
     /// How much of paper's calibration record a live decision keeps hearing,
     /// forever. Zero restores the old live-only behaviour exactly.
     pub agent_paper_weight: f64,
@@ -452,6 +455,7 @@ impl Config {
             agent_enforce_take_profit: parse_or("AGENT_ENFORCE_TAKE_PROFIT", false)?,
             agent_min_profit_r: parse_or("AGENT_MIN_PROFIT_R", 0.0)?,
             agent_stale_bars: parse_or("AGENT_STALE_BARS", 8)?,
+            agent_require_range_reading: parse_or("AGENT_REQUIRE_RANGE_READING", false)?,
             agent_paper_weight,
             agent_playbook_auto_approve: parse_or("AGENT_PLAYBOOK_AUTO_APPROVE", false)?,
             agent_playbook_review: parse_or("AGENT_PLAYBOOK_REVIEW", true)?,

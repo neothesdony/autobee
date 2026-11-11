@@ -2,3 +2,4 @@
 //! as its own integration-test binary.
 pub mod venue;
 pub mod positions;
+pub mod memos;

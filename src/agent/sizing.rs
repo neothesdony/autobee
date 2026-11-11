@@ -311,20 +311,10 @@ pub const RANGE_CHASE_LOW: f64 = 0.20;
 /// See [`RANGE_CHASE_LOW`].
 pub const RANGE_CHASE_HIGH: f64 = 0.80;
 
-/// The 1h range position when a new entry on `side` is a chase into the
-/// extreme of that range, else `None`.
-///
-/// The reading is the price-structure worker's `range_pos_1h`: 0 at the 1h
-/// range low, 1 at the high. A memo that did not report it is not a chase —
-/// missing evidence does not veto a trade the Queen is otherwise entitled to.
+/// The price-structure worker's 1h range position for `coin`, when it
+/// reported a finite one. 0 is the range low, 1 the high.
 #[must_use]
-pub fn chase_into_range(
-    coin: &str,
-    memos: &[WorkerMemo],
-    side: Side,
-    low: f64,
-    high: f64,
-) -> Option<f64> {
+pub fn range_reading(coin: &str, memos: &[WorkerMemo]) -> Option<f64> {
     let mut reading: Option<f64> = None;
     for memo in memos {
         if memo.coin != coin {
@@ -336,7 +326,33 @@ pub fn chase_into_range(
             }
         }
     }
-    let pos = reading?;
+    reading
+}
+
+/// True when the gate is configured to require a range reading and this coin
+/// has none. A missing reading used to mean "not a chase" and let the entry
+/// through; fail-closed is the opposite: no reading, no new risk.
+#[must_use]
+pub fn missing_range_veto(memos: &[WorkerMemo], coin: &str, required: bool) -> bool {
+    required && range_reading(coin, memos).is_none()
+}
+
+/// The 1h range position when a new entry on `side` is a chase into the
+/// extreme of that range, else `None`.
+///
+/// The reading is the price-structure worker's `range_pos_1h`: 0 at the 1h
+/// range low, 1 at the high. A memo that did not report it is not a chase —
+/// missing evidence does not veto a trade the Queen is otherwise entitled to
+/// unless [`missing_range_veto`] is enabled.
+#[must_use]
+pub fn chase_into_range(
+    coin: &str,
+    memos: &[WorkerMemo],
+    side: Side,
+    low: f64,
+    high: f64,
+) -> Option<f64> {
+    let pos = range_reading(coin, memos)?;
     let extreme = match side {
         Side::Short => pos <= low,
         Side::Long => pos >= high,

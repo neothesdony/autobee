@@ -285,6 +285,20 @@ impl QueenLoop {
                         // which is the losing shape in the live record:
                         // every 1h downtrend at the range bottom cleared
                         // the quorum while the market rallied.
+                        // No range reading is not "not a chase". It is
+                        // absent evidence on the one dimension that decides
+                        // whether the entry is priced sanely, so the gate
+                        // refuses new risk instead of waving it through.
+                        if self.cfg.require_range_reading
+                            && sizing::missing_range_veto(memos, &coin, true)
+                        {
+                            self.record_code_veto(
+                                &coin,
+                                "evidence veto: range reading missing",
+                                decision_id,
+                            );
+                            continue;
+                        }
                         let side = intent.side.unwrap_or(Side::Long);
                         if let Some(pos) = sizing::chase_into_range(
                             &coin,
