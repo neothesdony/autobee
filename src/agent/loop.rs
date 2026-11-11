@@ -116,6 +116,10 @@ pub struct LoopConfig {
     pub require_range_reading: bool,
     /// Apply v9's 0.25 short floor with its breakdown exception.
     pub v9_breakdown: bool,
+    /// Rank the universe in Rust and sense the top N, instead of rotating one
+    /// watchlist coin per cycle.
+    pub scan_enabled: bool,
+    pub scan_coins: usize,
     /// Kept for compatibility. Queen proposals always shadow; this flag does
     /// not permit activating one without the A/B window.
     pub playbook_auto_approve: bool,
@@ -175,6 +179,8 @@ impl Default for LoopConfig {
             stale_bars: 8,
             require_range_reading: false,
             v9_breakdown: false,
+            scan_enabled: false,
+            scan_coins: 3,
             playbook_auto_approve: false,
             playbook_review: true,
             playbook_review_coins: 10,
@@ -1167,7 +1173,27 @@ impl QueenLoop {
                 judge: self.judge.as_deref(),
                 playbook_auto_approve: self.cfg.playbook_auto_approve,
             };
-            let specs = fanout_specs(&ledger_snapshot, &self.cfg.watchlist, round as usize);
+            let shortlist = if self.cfg.scan_enabled {
+                match &self.market {
+                    Some(market) => {
+                        let rows = crate::agent::scan::scan(
+                            market.as_ref(),
+                            &self.cfg.watchlist,
+                        )
+                        .await;
+                        Some(crate::agent::scan::shortlist(&rows, self.cfg.scan_coins))
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let specs = fanout_specs(
+                &ledger_snapshot,
+                &self.cfg.watchlist,
+                round as usize,
+                shortlist.as_deref(),
+            );
             tracing::debug!(
                 cycle = round,
                 specs = specs.len(),
@@ -2678,7 +2704,12 @@ fn cycle_cost(
 
 /// A coin with no memos is uncovered, not neutral. The stop-breach guard
 /// protects every held position each tick, independent of this rotation.
-fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<WorkerSpec> {
+fn fanout_specs(
+    ledger: &Ledger,
+    watchlist: &[String],
+    round: usize,
+    shortlist: Option<&[String]>,
+) -> Vec<WorkerSpec> {
     let mut rotation: Vec<String> = watchlist.to_vec();
     for pos in ledger.positions.values() {
         if !rotation.contains(&pos.symbol) {
@@ -2686,14 +2717,20 @@ fn fanout_specs(ledger: &Ledger, watchlist: &[String], round: usize) -> Vec<Work
         }
     }
 
-    let coin = if rotation.is_empty() {
-        None
-    } else {
-        Some(rotation[round % rotation.len()].clone())
+    let coins: Vec<String> = match shortlist {
+        Some(list) if !list.is_empty() => list.to_vec(),
+        // No shortlist keeps the one-coin rotation exactly as before.
+        _ => {
+            if rotation.is_empty() {
+                Vec::new()
+            } else {
+                vec![rotation[round % rotation.len()].clone()]
+            }
+        }
     };
 
     let mut specs = Vec::new();
-    if let Some(coin) = coin {
+    for coin in coins {
         for channel in channels::coin_channels() {
             specs.push(channels::spec_for(channel, &coin));
         }
@@ -3188,18 +3225,56 @@ mod tests {
             "ETHUSDT".to_string(),
             "XRPUSDT".to_string(),
         ];
-        let specs = fanout_specs(&ledger, &watchlist, 0);
+        let specs = fanout_specs(&ledger, &watchlist, 0, None);
         assert_eq!(sensed_coin(&specs), "BTCUSDT");
 
-        let specs = fanout_specs(&ledger, &watchlist, 1);
+        let specs = fanout_specs(&ledger, &watchlist, 1, None);
         assert_eq!(sensed_coin(&specs), "ETHUSDT");
 
-        let specs = fanout_specs(&ledger, &watchlist, 2);
+        let specs = fanout_specs(&ledger, &watchlist, 2, None);
         assert_eq!(sensed_coin(&specs), "XRPUSDT");
 
         // Wraps around rather than pinning to the first symbol.
-        let specs = fanout_specs(&ledger, &watchlist, 3);
+        let specs = fanout_specs(&ledger, &watchlist, 3, None);
         assert_eq!(sensed_coin(&specs), "BTCUSDT");
+    }
+
+    #[test]
+    fn fanout_rotates_when_the_shortlist_is_empty() {
+        // Round 0 selects index 0.
+        let specs = fanout_specs(
+            &Ledger::default(),
+            &["BTCUSDT".into(), "ETHUSDT".into()],
+            0,
+            None,
+        );
+        assert_eq!(sensed_coin(&specs), "BTCUSDT");
+    }
+
+    #[test]
+    fn fanout_senses_every_shortlisted_coin() {
+        let shortlist = vec!["XRPUSDT".to_string(), "DOGEUSDT".to_string()];
+        let specs = fanout_specs(
+            &Ledger::default(),
+            &["BTCUSDT".into()],
+            0,
+            Some(&shortlist),
+        );
+        let coins: Vec<&str> = specs
+            .iter()
+            .map(|spec| spec.coin.as_str())
+            .filter(|coin| !coin.is_empty())
+            .collect();
+        assert!(coins.contains(&"XRPUSDT"), "{coins:?}");
+        assert!(coins.contains(&"DOGEUSDT"), "{coins:?}");
+        // The watchlist rotation is not used when a shortlist exists.
+        assert!(!coins.contains(&"BTCUSDT"), "{coins:?}");
+        // The self-review spec is account-level and present in both branches.
+        assert!(
+            specs
+                .iter()
+                .any(|spec| spec.name == channels::Channel::SelfReview.name())
+        );
     }
 
     #[test]
@@ -3219,7 +3294,7 @@ mod tests {
         );
         let watchlist = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
         // The held coin is appended to the rotation, so it is sensed in turn.
-        let specs = fanout_specs(&ledger, &watchlist, 2);
+        let specs = fanout_specs(&ledger, &watchlist, 2, None);
         assert_eq!(sensed_coin(&specs), "SOLUSDT");
     }
 

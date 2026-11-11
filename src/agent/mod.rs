@@ -21,6 +21,7 @@ pub mod position_view;
 pub mod protection;
 pub mod risk;
 pub mod runtime;
+pub mod scan;
 pub mod sizing;
 pub mod spend;
 pub mod tools;

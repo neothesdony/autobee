@@ -266,7 +266,7 @@ fn pct_change(now: Decimal, previous: Decimal) -> Option<f64> {
 }
 
 /// The trailing run of strictly rising completed-bar lows.
-fn higher_lows(candles: &[Candle]) -> usize {
+pub(crate) fn higher_lows(candles: &[Candle]) -> usize {
     let mut run = 0;
     for pair in candles.windows(2).rev() {
         if pair[1].low > pair[0].low {
@@ -279,7 +279,7 @@ fn higher_lows(candles: &[Candle]) -> usize {
 }
 
 /// The last completed bar's volume over the mean of the ten before it.
-fn volume_ratio(candles: &[Candle]) -> f64 {
+pub(crate) fn volume_ratio(candles: &[Candle]) -> f64 {
     let Some(last) = candles.last() else {
         return 0.0;
     };

@@ -607,6 +607,8 @@ pub fn init(
             stale_bars: cfg.agent_stale_bars,
             require_range_reading: cfg.agent_require_range_reading,
             v9_breakdown: cfg.agent_v9_breakdown,
+            scan_enabled: cfg.agent_scan_enabled,
+            scan_coins: cfg.agent_scan_coins,
             playbook_auto_approve: cfg.agent_playbook_auto_approve,
             playbook_review: cfg.agent_playbook_review,
             playbook_review_coins: cfg.agent_playbook_review_coins,

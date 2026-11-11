@@ -185,6 +185,10 @@ pub struct Config {
     /// Apply v9's short floor of 0.25 with its volume-confirmed breakdown
     /// exception. Off keeps the old 0.20 chase gate.
     pub agent_v9_breakdown: bool,
+    /// Rank the universe in Rust and sense the top N instead of rotating one
+    /// watchlist coin per cycle.
+    pub agent_scan_enabled: bool,
+    pub agent_scan_coins: usize,
     /// How much of paper's calibration record a live decision keeps hearing,
     /// forever. Zero restores the old live-only behaviour exactly.
     pub agent_paper_weight: f64,
@@ -460,6 +464,8 @@ impl Config {
             agent_stale_bars: parse_or("AGENT_STALE_BARS", 8)?,
             agent_require_range_reading: parse_or("AGENT_REQUIRE_RANGE_READING", false)?,
             agent_v9_breakdown: parse_or("AGENT_V9_BREAKDOWN", false)?,
+            agent_scan_enabled: parse_or("AGENT_SCAN_ENABLED", false)?,
+            agent_scan_coins: parse_or("AGENT_SCAN_COINS", 3)?,
             agent_paper_weight,
             agent_playbook_auto_approve: parse_or("AGENT_PLAYBOOK_AUTO_APPROVE", false)?,
             agent_playbook_review: parse_or("AGENT_PLAYBOOK_REVIEW", true)?,
