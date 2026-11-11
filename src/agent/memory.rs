@@ -517,6 +517,13 @@ impl Memory {
             "INSERT INTO queen_thesis (mode, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(coin, mode) DO UPDATE SET
+                -- A closed row is history. Reopening the coin is a new edge,
+                -- so its clock starts now; an add on an open row keeps the
+                -- original open time.
+                created = CASE
+                    WHEN queen_thesis.closed != 0 THEN excluded.created
+                    ELSE queen_thesis.created
+                END,
                 side = excluded.side,
                 thesis = excluded.thesis,
                 invalidation = excluded.invalidation,

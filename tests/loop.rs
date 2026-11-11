@@ -327,18 +327,18 @@ fn close(size: i64) -> QueenIntent {
     }
 }
 
-fn unpriced_close() -> QueenIntent {
-    QueenIntent {
-        size_usd: None,
-        ..close(0)
-    }
-}
-
 fn trim(size: i64) -> QueenIntent {
     QueenIntent {
         action: Action::Trim,
         size_usd: Some(Decimal::from(size)),
         ..close(size)
+    }
+}
+
+fn unpriced_close() -> QueenIntent {
+    QueenIntent {
+        size_usd: None,
+        ..close(0)
     }
 }
 
@@ -4315,4 +4315,108 @@ async fn a_generic_close_failure_does_not_book_an_old_fill() {
         "a 503 is not evidence that the close filled"
     );
     assert_eq!(memory.closed_count().unwrap(), 0);
+}
+
+/// Drive one open then one exit at a chosen mark, and report what the second
+/// cycle did. The exit floor is the whole point of Task 2, so it is tested
+/// through `execute_actions`, not only through the predicate.
+async fn exit_cycle(
+    mark: Decimal,
+    intent: QueenIntent,
+    stale: bool,
+) -> (Arc<Memory>, Arc<RecordingExec>) {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let maker = QueueMaker(Mutex::new(VecDeque::from([
+        QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        },
+        QueenDecision {
+            actions: vec![intent],
+            rationale: "exit".into(),
+        },
+    ])));
+    let mut queen = build(memory.clone(), Box::new(maker), exec.clone(), true);
+    queen.cfg.min_profit_r = 1.0;
+    queen.cfg.stale_bars = 8;
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    if stale {
+        // Reopening a closed row restarts its clock; that is how a position
+        // that has sat for hours looks to the exit floor.
+        let mut thesis = memory.open_thesis_by_coin("BTCUSDT").unwrap().unwrap();
+        memory.close_thesis("BTCUSDT").unwrap();
+        thesis.closed = false;
+        thesis.created = chrono::Utc::now().timestamp() - 9 * 3_600;
+        memory.upsert_thesis(&thesis).unwrap();
+    }
+
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), mark);
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    (memory, exec)
+}
+
+#[tokio::test]
+async fn a_small_profit_close_is_vetoed_but_a_loss_cut_executes() {
+    // Entry 100, stop 90: 100.2 is +0.02R, not a trade worth taking.
+    let (memory, exec) = exit_cycle(Decimal::new(10002, 2), close(50), false).await;
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "the +0.02R close must not execute"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes.iter().any(|e| e.text.contains("profit below min R")),
+        "{vetoes:?}"
+    );
+
+    // 95 is -0.5R: a loss cut is always allowed to leave.
+    let (_memory, exec) = exit_cycle(Decimal::from(95), close(50), false).await;
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        2,
+        "a loss cut must not be trapped"
+    );
+}
+
+#[tokio::test]
+async fn a_stale_position_may_leave_even_in_small_profit() {
+    let (_memory, exec) = exit_cycle(Decimal::new(10020, 2), close(50), true).await;
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        2,
+        "a stale thesis must be able to leave"
+    );
+}
+
+#[tokio::test]
+async fn a_full_trim_is_a_close_and_is_held_to_the_floor() {
+    // The position is 0.5 at 100, so a 50 notional trim is the whole thing.
+    let (_memory, exec) = exit_cycle(Decimal::new(10002, 2), trim(51), false).await;
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "a full-size trim is a close and must respect the floor"
+    );
+}
+
+#[tokio::test]
+async fn a_partial_trim_still_executes() {
+    let (_memory, exec) = exit_cycle(Decimal::new(10002, 2), trim(25), false).await;
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        2,
+        "a genuine partial trim is not a close"
+    );
 }

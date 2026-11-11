@@ -235,3 +235,29 @@ fn take_profit_closes_only_on_the_profit_side() {
     assert!(!take_profit_reached(&short, Decimal::from(91)));
     assert!(take_profit_reached(&short, Decimal::from(90)));
 }
+
+#[test]
+fn a_take_profit_on_the_wrong_side_never_closes_the_position() {
+    let mut long = pos("BTCUSDT", Side::Long, "1", "100", Some("90"));
+    // A long "take profit" below entry is really a stop at a profit the market
+    // has not made; honouring it would close the position at the next scan.
+    long.take_profit_px = Some(Decimal::from(90));
+    assert!(!take_profit_reached(&long, Decimal::from(89)));
+    assert!(!take_profit_reached(&long, Decimal::from(101)));
+
+    let mut short = pos("BTCUSDT", Side::Short, "-1", "100", Some("110"));
+    short.take_profit_px = Some(Decimal::from(110));
+    assert!(!take_profit_reached(&short, Decimal::from(111)));
+    assert!(!take_profit_reached(&short, Decimal::from(99)));
+}
+
+#[test]
+fn a_take_profit_on_the_profit_side_still_closes() {
+    let mut long = pos("BTCUSDT", Side::Long, "1", "100", Some("110"));
+    long.take_profit_px = Some(Decimal::from(110));
+    assert!(take_profit_reached(&long, Decimal::from(110)));
+
+    let mut short = pos("BTCUSDT", Side::Short, "-1", "100", Some("90"));
+    short.take_profit_px = Some(Decimal::from(90));
+    assert!(take_profit_reached(&short, Decimal::from(90)));
+}

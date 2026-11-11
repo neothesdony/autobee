@@ -274,9 +274,7 @@ function RiskCard({ snapshot }: { snapshot: Snapshot | null }) {
           ["review every", `${s?.review_min ?? 0}m`],
           [
             "gate 24h",
-            s?.gate
-              ? `${s.gate.proposed} proposed · ${s.gate.range_veto} range · ${s.gate.quorum_veto} quorum · ${s.gate.exit_veto} exit · ${s.gate.missing_range} no-range`
-              : "—"
+            `${s?.gate?.proposed ?? 0} proposed · ${s?.gate?.range_veto ?? 0} range · ${s?.gate?.quorum_veto ?? 0} quorum · ${s?.gate?.exit_veto ?? 0} exit · ${s?.gate?.missing_range ?? 0} no-range · ${s?.gate?.other_veto ?? 0} other`
           ]
         ]}
       />

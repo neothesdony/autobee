@@ -36,10 +36,15 @@ pub fn take_profit_reached(pos: &Position, mark: Decimal) -> bool {
     if pos.qty.is_zero() {
         return false;
     }
+    // A take profit on the wrong side of entry is not a target, it is a second
+    // stop: with `mark >= take_profit` a long TP below entry would trip on the
+    // very next scan and close the position at a loss. `physical_validate`
+    // checks stops but not take profits on the open path, so the guard is the
+    // last line and must check the side itself.
     if pos.qty.is_sign_positive() {
-        mark >= take_profit
+        take_profit > pos.entry && mark >= take_profit
     } else {
-        mark <= take_profit
+        take_profit < pos.entry && mark <= take_profit
     }
 }
 

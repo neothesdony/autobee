@@ -1176,11 +1176,38 @@ impl QueenLoop {
             let shortlist = if self.cfg.scan_enabled {
                 match &self.market {
                     Some(market) => {
-                        let rows = crate::agent::scan::scan(
-                            market.as_ref(),
+                        // The scan is over a universe, not over the rotation:
+                        // the watchlist and the book always qualify, and
+                        // `AGENT_UNIVERSE_MAX` widens it to the most-traded
+                        // names so a shortlist can be larger than the
+                        // watchlist. Zero keeps the universe closed.
+                        let held: Vec<String> = ledger_snapshot
+                            .positions
+                            .values()
+                            .map(|p| p.symbol.clone())
+                            .collect();
+                        let ranked: Vec<(String, Decimal)> = if self.cfg.universe_max > 0 {
+                            match market.quote_volumes().await {
+                                Ok(volumes) => volumes
+                                    .into_iter()
+                                    .filter(|(symbol, _)| symbol.ends_with("USDT"))
+                                    .collect(),
+                                Err(err) => {
+                                    tracing::warn!(%err, "scan: quote volumes failed");
+                                    Vec::new()
+                                }
+                            }
+                        } else {
+                            Vec::new()
+                        };
+                        let universe = crate::agent::scan::universe(
                             &self.cfg.watchlist,
-                        )
-                        .await;
+                            &held,
+                            &ranked,
+                            self.cfg.universe_max,
+                        );
+                        let rows =
+                            crate::agent::scan::scan(market.as_ref(), &universe).await;
                         Some(crate::agent::scan::shortlist(&rows, self.cfg.scan_coins))
                     }
                     None => None,

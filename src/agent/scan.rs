@@ -29,6 +29,34 @@ pub fn score_of(volume_ratio: f64, hl_run: usize, rsi_1h: Option<f64>) -> f64 {
         + rsi_1h.map_or(0.0, |r| (r - 50.0).abs() / 50.0)
 }
 
+/// The coins a scan may look at: the watchlist and the book always qualify,
+/// and `cap` of the most-traded names widen it so a shortlist can be larger
+/// than the watchlist. Zero keeps the universe closed.
+#[must_use]
+pub fn universe(
+    watchlist: &[String],
+    held: &[String],
+    ranked: &[(String, rust_decimal::Decimal)],
+    cap: usize,
+) -> Vec<String> {
+    let mut coins = watchlist.to_vec();
+    for coin in held {
+        if !coins.contains(coin) {
+            coins.push(coin.clone());
+        }
+    }
+    if cap > 0 {
+        let mut ranked: Vec<&(String, rust_decimal::Decimal)> = ranked.iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (coin, _) in ranked.into_iter().take(cap) {
+            if !coins.contains(coin) {
+                coins.push(coin.clone());
+            }
+        }
+    }
+    coins
+}
+
 /// The `n` highest-scoring coins, ties broken by symbol so the choice is
 /// deterministic across runs.
 #[must_use]

@@ -334,7 +334,17 @@ impl QueenLoop {
                                     (!confirmed).then_some(pos)
                                 }
                                 // No reading is not "not a chase"; refuse.
-                                None => Some(0.0),
+                                // It is recorded under its own text so the gate
+                                // summary counts a missing reading, not a range
+                                // extreme the market never printed.
+                                None => {
+                                    self.record_code_veto(
+                                        &coin,
+                                        "evidence veto: range reading missing (v9 short floor)",
+                                        decision_id,
+                                    );
+                                    continue;
+                                }
                                 Some(_) => None,
                             }
                         } else {
@@ -730,6 +740,30 @@ impl QueenLoop {
                                         Side::Long => "long",
                                         Side::Short => "short",
                                     };
+                                    // An add must not shrink the denominator:
+                                    // the risk that backs the whole position is
+                                    // the ledger's weighted entry times the
+                                    // total size, not this order's notional.
+                                    let position = self
+                                        .ledger
+                                        .read()
+                                        .await
+                                        .positions
+                                        .get(coin)
+                                        .cloned();
+                                    let prior_stop = self
+                                        .memory
+                                        .open_thesis_by_coin(coin)
+                                        .ok()
+                                        .flatten()
+                                        .and_then(|t| t.stop_px);
+                                    let entry_px = position
+                                        .as_ref()
+                                        .map_or(fill.price, |p| p.entry);
+                                    let size_usd = position
+                                        .as_ref()
+                                        .map(|p| p.qty.abs() * p.entry)
+                                        .or(clamped.size_usd);
                                     let _ = self.memory.upsert_thesis(&Thesis {
                                         id: 0,
                                         coin: coin.to_string(),
@@ -750,8 +784,8 @@ impl QueenLoop {
                                         // fill price is the truth; the clamped
                                         // stop is the one protection actually
                                         // got.
-                                        entry_px: Some(if fill.price > Decimal::ZERO {
-                                            fill.price
+                                        entry_px: Some(if entry_px > Decimal::ZERO {
+                                            entry_px
                                         } else {
                                             self.marks
                                                 .read()
@@ -760,8 +794,8 @@ impl QueenLoop {
                                                 .copied()
                                                 .unwrap_or(Decimal::ZERO)
                                         }),
-                                        stop_px: clamped.stop_px,
-                                        size_usd: clamped.size_usd,
+                                        stop_px: clamped.stop_px.or(prior_stop),
+                                        size_usd,
                                     });
                                 }
                             }
