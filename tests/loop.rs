@@ -1742,11 +1742,11 @@ impl autobees::agent::workers::WorkerService for TwoAgreeOneOpposes {
     ) -> autobees::agent::workers::WorkerMemo {
         let numbers = match spec.name.as_str() {
             "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
-            // Open interest rising supports a long.
+            // Positioning says no, but it is telemetry and does not vote.
             "positioning" => {
-                std::collections::HashMap::from([("oi_delta_sign".to_string(), 1.0)])
+                std::collections::HashMap::from([("oi_delta_sign".to_string(), -1.0)])
             }
-            _ => std::collections::HashMap::from([("news_sentiment".to_string(), -1.0)]),
+            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0)]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -2140,11 +2140,11 @@ impl autobees::agent::workers::WorkerService for ConflictedWorkers {
     ) -> autobees::agent::workers::WorkerMemo {
         let numbers = match spec.name.as_str() {
             "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
-            // Open interest rising supports a long.
+            // Open interest rising supports a long, but it is telemetry.
             "positioning" => {
                 std::collections::HashMap::from([("oi_delta_sign".to_string(), 1.0)])
             }
-            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 0.0)]),
+            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0)]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -2212,8 +2212,8 @@ async fn a_conflicted_quorum_still_trades() {
     let orders = exec.orders.lock().unwrap();
     assert_eq!(orders.len(), 1, "a conflicted quorum must still trade");
     assert!(!orders[0].reduce_only, "this is an open, not a reduction");
-    // trend +1 and open interest +1 -> two agreeing channels. The Queen's
-    // 100 is final; there is no multiplier.
+    // price structure and flow both support the long. The Queen's 100 is
+    // final; there is no multiplier.
     assert_eq!(orders[0].notional, Decimal::from(100));
 }
 
@@ -3524,7 +3524,7 @@ impl autobees::agent::workers::WorkerService for RangeChaseShorts {
                 ("range_pos_1h".to_string(), self.range_pos_1h),
             ]),
             "positioning" => HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
-            _ => HashMap::from([("news_sentiment".to_string(), 0.0)]),
+            _ => HashMap::from([("news_sentiment".to_string(), -1.0)]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -3667,7 +3667,7 @@ impl autobees::agent::workers::WorkerService for MissingRangeWorkers {
         let numbers = match spec.name.as_str() {
             "price-structure" => HashMap::from([("trend".to_string(), -1.0)]),
             "positioning" => HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
-            _ => HashMap::from([("news_sentiment".to_string(), 0.0)]),
+            _ => HashMap::from([("news_sentiment".to_string(), -1.0)]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,

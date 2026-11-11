@@ -55,11 +55,10 @@ fn evidence_is_scoped_to_its_own_coin() {
 
 #[test]
 fn opposing_channels_are_both_reported() {
-    // The channels disagree: price structure is up, open interest is falling.
-    // No funding key here, so the funding inversion cannot affect this pair.
+    // The two voting channels disagree: price structure is up, flow is down.
     let memos = [
         memo("price-structure", &[("trend", 1.0)]),
-        memo("positioning", &[("oi_delta_sign", -1.0)]),
+        memo("flow", &[("news_sentiment", -1.0)]),
     ];
 
     let report = evidence_report("BTCUSDT", &memos);
@@ -97,10 +96,10 @@ fn the_price_structure_channel_votes_once_per_side() {
 
 #[test]
 fn side_opposes_score() {
-    // Two bearish signals: trend down, and open interest falling.
+    // Both voting channels are bearish.
     let memos = [
         memo("price-structure", &[("trend", -1.0)]),
-        memo("positioning", &[("oi_delta_sign", -1.0)]),
+        memo("flow", &[("news_sentiment", -1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
 
@@ -122,16 +121,15 @@ fn neutral_evidence_is_covered_but_zero() {
 /// A bearish quorum on a short must not be vetoed as a conflict.
 #[test]
 fn bearish_evidence_supports_a_short() {
-    // Two bearish signals: trend down and open interest falling.
+    // Both voting channels are bearish.
     let memos = [
         memo("price-structure", &[("trend", -1.0)]),
-        memo("positioning", &[("oi_delta_sign", -1.0)]),
+        memo("flow", &[("news_sentiment", -1.0)]),
     ];
 
     let report = evidence_report("BTCUSDT", &memos);
 
-    // price-structure supports a short (falling trend). open interest
-    // falling supports a short too.
+    // price-structure supports a short (falling trend); flow supports it too.
     assert_eq!(report.agreements(Side::Short), 2);
     assert_eq!(report.agreements(Side::Long), 0);
     assert_eq!(verdict(&report, Side::Short), Verdict::Allow);
@@ -149,38 +147,28 @@ fn funding_sign_uses_the_sign_not_the_value() {
     assert_eq!(longs_favourable_funding_sign(0.0), 0);
 }
 
-/// Two channels for the side and one against it is two-channel agreement.
-/// The opposing channel does not destroy an agreeing one.
-///
-/// The sign convention matters here: `news_sentiment` is signed directly, so
-/// -1 is BEARISH and supports a SHORT. A flow channel of -1 is therefore the
-/// one that opposes this long.
+/// An opposing channel is opposition, not a veto. With two voting channels it
+/// turns a quorum into no quorum (`TooWeak`) rather than into a refusal.
 #[test]
 fn an_opposing_channel_does_not_destroy_an_agreeing_one() {
-    let bullish = [
+    let agreeing = [
         memo("price-structure", &[("trend", 1.0)]),
-        // open interest rising supports a long.
-        memo("positioning", &[("oi_delta_sign", 1.0)]),
-        memo("flow", &[("news_sentiment", -1.0)]),
-    ];
-    let bearish = [
-        memo("price-structure", &[("trend", -1.0)]),
-        memo("positioning", &[("oi_delta_sign", -1.0)]),
         memo("flow", &[("news_sentiment", 1.0)]),
     ];
-    let up = evidence_report("BTCUSDT", &bullish);
-    let down = evidence_report("BTCUSDT", &bearish);
+    let opposed = [
+        memo("price-structure", &[("trend", 1.0)]),
+        memo("flow", &[("news_sentiment", -1.0)]),
+    ];
+    let up = evidence_report("BTCUSDT", &agreeing);
+    let split = evidence_report("BTCUSDT", &opposed);
 
     assert_eq!(up.agreements(Side::Long), 2);
-    assert_eq!(up.oppositions(Side::Long), 1);
     assert_eq!(verdict(&up, Side::Long), Verdict::Allow);
-    // The short side has one agreement and two oppositions: not a quorum,
-    // and not "nothing agrees" either, so it is too weak.
-    assert_eq!(verdict(&up, Side::Short), Verdict::TooWeak);
-
-    // The mirror symmetry the plan demands.
-    assert_eq!(verdict(&up, Side::Long), verdict(&down, Side::Short));
-    assert_eq!(verdict(&up, Side::Short), verdict(&down, Side::Long));
+    // One agreement and one opposition is not a quorum, but the opposition is
+    // reported rather than silently subtracting the agreement.
+    assert_eq!(split.agreements(Side::Long), 1);
+    assert_eq!(split.oppositions(Side::Long), 1);
+    assert_eq!(verdict(&split, Side::Long), Verdict::TooWeak);
 }
 
 /// A memo with no funding key contributes nothing — it is not a default +1.
@@ -195,19 +183,17 @@ fn a_memo_without_funding_contributes_nothing() {
     );
 }
 
-/// A quorum with two agreeing channels and one opposing channel is allowed,
-/// and the opposing channel is reported as an opposition rather than a veto.
+/// Two agreeing channels are the whole quorum: both voting channels.
 #[test]
-fn a_quorum_with_two_agreeing_and_one_opposing_is_allowed() {
+fn two_agreeing_channels_are_allowed() {
     let memos = [
         memo("price-structure", &[("trend", 1.0)]),
-        memo("positioning", &[("oi_delta_sign", 1.0)]),
-        memo("flow", &[("news_sentiment", -1.0)]),
+        memo("flow", &[("news_sentiment", 1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
 
+    assert_eq!(report.long_votes, vec!["flow", "price-structure"]);
     assert_eq!(report.agreements(Side::Long), 2);
-    assert_eq!(report.oppositions(Side::Long), 1);
     assert_eq!(verdict(&report, Side::Long), Verdict::Allow);
 }
 
@@ -215,11 +201,10 @@ fn a_quorum_with_two_agreeing_and_one_opposing_is_allowed() {
 fn a_quorum_whose_channels_oppose_the_side_is_refused() {
     let memos = [
         memo("price-structure", &[("trend", 1.0)]),
-        memo("positioning", &[("oi_delta_sign", 1.0)]),
         memo("flow", &[("news_sentiment", 1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
-    assert_eq!(report.agreements(Side::Long), 3);
+    assert_eq!(report.agreements(Side::Long), 2);
     assert_eq!(verdict(&report, Side::Short), Verdict::OpposesSide);
 }
 
@@ -317,18 +302,18 @@ fn a_channel_that_reports_zero_contributes_nothing() {
 fn a_channel_that_reports_nothing_is_not_a_vote() {
     let memos = [
         memo("price-structure", &[("trend", 1.0)]),
-        memo("positioning", &[("oi_delta_sign", 1.0)]),
         // flow says nothing at all
         memo("flow", &[("news_sentiment", 0.0)]),
     ];
 
     let report = evidence_report("BTCUSDT", &memos);
 
-    // price-structure and positioning support a long; flow is silent. The
-    // silent channel must not dilute the agreement, and must not count as
-    // a vote.
-    assert_eq!(report.long_votes, vec!["positioning", "price-structure"]);
+    // price-structure supports a long; flow is silent. The silent channel must
+    // not dilute the agreement, and must not count as a vote — which with two
+    // channels means there is no quorum.
+    assert_eq!(report.long_votes, vec!["price-structure"]);
     assert_eq!(report.short_votes, Vec::<&str>::new());
+    assert_eq!(verdict(&report, Side::Long), Verdict::TooWeak);
 }
 
 /// One channel is not a quorum. A coin where only one channel spoke must be
@@ -374,24 +359,26 @@ fn a_coin_that_is_falling_and_overbought_supports_the_short() {
     assert_eq!(report.agreements(Side::Long), 0);
 }
 
-/// A coin whose evidence supports a long AND a short cannot pick a side, so
-/// it is not balanced and the gate refuses it.
+/// A coin whose readings support both sides cannot be "balanced" any more:
+/// with two voting channels, each side can hold at most two votes and the
+/// price-structure wash gives one each. The side with the single vote is too
+/// weak, and the check that must hold when a third channel arrives is pinned
+/// here by construction.
 #[test]
-fn a_coin_that_supports_both_sides_is_balanced() {
+fn a_coin_that_supports_both_sides_is_not_balanced_with_two_channels() {
     let memos = [
         memo("price-structure", &[("trend", 1.0), ("setup", -1.0)]),
-        memo("positioning", &[("oi_delta_sign", 1.0)]),
-        memo("flow", &[("news_sentiment", -1.0)]),
+        memo("flow", &[("news_sentiment", 1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
 
     // The price-structure channel supports BOTH sides (a rising trend
-    // supports a long, an overbought setup supports a short), positioning
-    // supports a long, and flow supports a short: two channels each way.
-    assert!(report.balanced(), "the evidence cannot pick a side");
+    // supports a long, an overbought setup supports a short); flow supports a
+    // long.
+    assert!(!report.balanced(), "two channels cannot fill both sides");
     assert_eq!(report.agreements(Side::Long), 2);
-    assert_eq!(report.agreements(Side::Short), 2);
-    assert_eq!(verdict(&report, Side::Long), Verdict::TooWeak);
+    assert_eq!(report.agreements(Side::Short), 1);
+    assert_eq!(verdict(&report, Side::Long), Verdict::Allow);
     assert_eq!(verdict(&report, Side::Short), Verdict::TooWeak);
 }
 
@@ -438,4 +425,28 @@ fn price_structure_and_flow_complete_a_quorum() {
     let report = evidence_report("BTCUSDT", &memos);
     assert_eq!(report.agreements(Side::Short), 2);
     assert_eq!(verdict(&report, Side::Short), Verdict::Allow);
+}
+
+#[test]
+fn a_noisy_oi_vote_does_not_change_the_verdict() {
+    let base = vec![
+        memo("price-structure", &[("trend", -1.0), ("setup", 0.0)]),
+        memo("flow", &[("news_sentiment", -1.0)]),
+    ];
+    let with_oi = {
+        let mut m = base.clone();
+        m.push(memo("positioning", &[("oi_delta_sign", 1.0)]));
+        m
+    };
+    assert_eq!(
+        verdict(&evidence_report("BTCUSDT", &base), Side::Short),
+        Verdict::Allow
+    );
+    assert_eq!(
+        verdict(&evidence_report("BTCUSDT", &with_oi), Side::Short),
+        Verdict::Allow
+    );
+    let report = evidence_report("BTCUSDT", &with_oi);
+    assert!(report.long_votes.is_empty(), "no long vote");
+    assert_eq!(report.short_votes, vec!["flow", "price-structure"]);
 }

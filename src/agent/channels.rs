@@ -46,6 +46,8 @@ impl Channel {
             ),
             Self::Positioning => format!(
                 "Assess {coin} positioning with funding and open_interest. \
+                 This is telemetry: it informs sizing and the rationale but \
+                 does not vote in the channel quorum. \
                  Return {{\"actions\":[],\"rationale\":\"<numbers you used>\",\
                  \"metrics\":{{\"funding_sign\":1,\"oi_delta_sign\":1}}}} where \
                  each sign is 1 (positive or rising), 0 (flat), or -1 (negative \

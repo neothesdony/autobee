@@ -297,7 +297,7 @@ fn prompt_line_marks_missing_and_omits_tool_scalars() {
     missing.findings = "deadline".into();
     assert_eq!(
         missing.prompt_line(),
-        "- positioning [missing] (confidence 0.000): deadline\n"
+        "- positioning [missing] [META: telemetry, not a vote] (confidence 0.000): deadline\n"
     );
 
     let line = memo(

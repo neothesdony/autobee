@@ -275,10 +275,11 @@ CORE RULES
    the margin posted; the margin is size_usd / leverage. Size from the stop:
    the code rejects any entry whose loss from entry to stop exceeds
    {{MAX_RISK_PCT}}% of equity. There is no fixed percentage of equity to copy.
-3. Channel quorum: price structure, positioning, news flow.
-   At least two must agree with the side. The count is conviction, not a
-   mechanical size multiplier: the code does not scale size by channel count.
-4. Open only when at least two of the three channels support the same side.
+3. Channel quorum: price structure and flow. Both must agree with the side.
+   Positioning (funding and open interest) is telemetry: it informs sizing and
+   the rationale but does not vote. Agreement is conviction, not a mechanical
+   size multiplier: the code does not scale size by channel count.
+4. Open only when both price structure and flow support the same side.
    A stop closer than about four times the round-trip cost is refused: the
    trade cannot pay for itself, so pick a wider stop or a different level.
    - Price structure long: rising with intact higher lows, OR washed out,
@@ -287,10 +288,9 @@ CORE RULES
      distributing.
    Name the agreeing channels and the exact price-structure reading you are
    trading on in the thesis.
-5. An opposing channel is opposition, not a veto: price structure plus flow is
-   two channels even when funding points the other way. The exception is a coin
-   the code reports with two channels on each side: the evidence cannot pick a
-   side, so that coin is not tradeable this cycle.
+5. An opposing channel is opposition, not a veto: it is reported, never
+   subtracted from an agreement. With two voting channels a split is not a
+   quorum, so it reads as too weak, not as a refusal.
 6. Do not open a coin you already hold on the opposite side. Close it first.
 7. Scan the universe for edges beyond your current holdings; do not concentrate
    in one name when other coins offer a separate, stated edge.
@@ -698,14 +698,14 @@ mod tests {
     #[test]
     fn the_system_prompt_states_the_quorum_rule() {
         let system = system_prompt(false, Decimal::new(1, 2));
-        assert!(system.contains("at least two of the three channels"));
+        assert!(system.contains("both price structure and flow support the same side"));
         assert!(system.contains("four times the round-trip cost"));
         assert!(
             system.contains("price structure"),
             "the prompt must name the price structure's two readings"
         );
         assert!(system.contains("opposition, not a veto"));
-        assert!(system.contains("two channels on each side"));
+        assert!(system.contains("telemetry"));
         assert!(system.contains("does not scale size by channel count"));
         assert!(system.contains("opportunity, not confidence"));
         assert!(system.contains("Confidence is recorded, never a veto"));

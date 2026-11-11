@@ -66,13 +66,12 @@ pub fn would_veto_close(
 /// but it casts ONE vote: the keys are added and the SIGN of that sum is
 /// the channel's vote.
 ///
-/// Funding is deliberately not a channel key. It is a sizing and telemetry
-/// input; letting it vote let one worker supply two channels of agreement
-/// when open interest was a singleton snapshot.
-const CHANNEL_KEYS: [(&str, &[&str]); 2] = [
-    ("positioning", &["oi_delta_sign"]),
-    ("flow", &["news_sentiment"]),
-];
+/// Positioning is deliberately not a channel. In 461 of 495 live reports its
+/// `oi_delta_sign` was 0, and the 34 non-zero readings came from two
+/// `/openInterest` calls seconds apart. Counting that as a vote let a
+/// seconds-apart tick supply the second agreement. Funding and open interest
+/// stay as sizing and telemetry inputs; they do not vote.
+const CHANNEL_KEYS: [(&str, &[&str]); 1] = [("flow", &["news_sentiment"])];
 
 /// The price-structure channel reports two readings, and they are
 /// complementary per side rather than competing: a long is supported by a
@@ -132,6 +131,10 @@ impl EvidenceReport {
     /// position would close without the Queen asking and without any
     /// protection. The quorum refuses the coin rather than let it be traded
     /// on both sides.
+    ///
+    /// With only two voting channels this is unreachable, but it is kept: it
+    /// is the guard that must hold the day a third channel is added, and the
+    /// cost of keeping it is one comparison.
     pub fn balanced(&self) -> bool {
         self.long_votes.len() >= MIN_AGREEMENTS && self.short_votes.len() >= MIN_AGREEMENTS
     }
@@ -145,8 +148,8 @@ impl EvidenceReport {
 /// Only memos about this coin count. Pooling every memo into every report
 /// would let one coin's evidence gate a different coin's trade.
 ///
-/// Each channel votes once per side. The positioning channel votes on open
-/// interest; funding is a sizing and telemetry input, not a quorum channel.
+/// Each channel votes once per side. Funding and open interest are sizing and
+/// telemetry inputs, not quorum channels.
 /// The price-structure channel is handled apart from the others because its
 /// two readings are complementary per side, not two numbers to add: a long is
 /// supported by a rising trend OR by a washed-out setup, and a short by a

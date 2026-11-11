@@ -72,6 +72,8 @@ impl WorkerMemo {
         let status = if self.missing { " [missing]" } else { "" };
         let meta = if self.name == "self-review" {
             " [META: not a trade channel]"
+        } else if self.name == "positioning" {
+            " [META: telemetry, not a vote]"
         } else {
             ""
         };
