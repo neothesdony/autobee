@@ -12,6 +12,8 @@ fn candles(closes: &[i64]) -> Vec<Candle> {
             low: Decimal::from(*c - 1),
             close: Decimal::from(*c),
             volume: Decimal::ONE,
+            quote_volume: Decimal::ONE,
+            taker_buy_quote_volume: Decimal::ZERO,
         })
         .collect()
 }

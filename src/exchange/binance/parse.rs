@@ -32,6 +32,8 @@ pub fn parse_klines(value: &Value) -> Result<Vec<Candle>, String> {
                 low: dec(&row[3])?,
                 close: dec(&row[4])?,
                 volume: dec(&row[5])?,
+                quote_volume: dec(&row[7])?,
+                taker_buy_quote_volume: dec(&row[10])?,
             })
         })
         .collect()

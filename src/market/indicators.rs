@@ -308,6 +308,8 @@ mod tests {
                 low: decimal,
                 close: decimal,
                 volume: Decimal::ZERO,
+                quote_volume: Decimal::ZERO,
+                taker_buy_quote_volume: Decimal::ZERO,
             });
         }
         out
@@ -324,6 +326,8 @@ mod tests {
                     low: d,
                     close: d,
                     volume: Decimal::ZERO,
+                    quote_volume: Decimal::ZERO,
+                    taker_buy_quote_volume: Decimal::ZERO,
                 }
             })
             .collect()

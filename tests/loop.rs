@@ -226,6 +226,8 @@ impl MarketApi for CycleMarket {
             low: Decimal::from(101),
             close: Decimal::from(101),
             volume: Decimal::ONE,
+            quote_volume: Decimal::ONE,
+            taker_buy_quote_volume: Decimal::ZERO,
         }])
     }
 

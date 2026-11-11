@@ -106,6 +106,8 @@ impl MarketApi for StubMarket {
                 low: Decimal::ONE,
                 close: Decimal::ONE,
                 volume: Decimal::ONE,
+                quote_volume: Decimal::ONE,
+                taker_buy_quote_volume: Decimal::ZERO,
             })
             .collect())
     }
@@ -230,6 +232,8 @@ impl MarketApi for VolumeMarket {
                 low: Decimal::ONE,
                 close: Decimal::ONE,
                 volume: Decimal::ONE,
+                quote_volume: Decimal::ONE,
+                taker_buy_quote_volume: Decimal::ZERO,
             })
             .collect())
     }

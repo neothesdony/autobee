@@ -43,6 +43,12 @@ pub struct Candle {
     pub low: Decimal,
     pub close: Decimal,
     pub volume: Decimal,
+    /// Traded value in the quote asset over the bar.
+    pub quote_volume: Decimal,
+    /// The part of `quote_volume` that was taker buys. `None` would be
+    /// indistinguishable from "no buying" at the type level, so an exchange
+    /// that does not report it uses zero and the flow reading abstains.
+    pub taker_buy_quote_volume: Decimal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

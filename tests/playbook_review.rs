@@ -151,6 +151,8 @@ fn candle(low: i64, close: i64, volume: i64, open_time: i64) -> Candle {
         low: Decimal::from(low),
         close: Decimal::from(close),
         volume: Decimal::from(volume),
+        quote_volume: Decimal::from(volume) * Decimal::from(close),
+        taker_buy_quote_volume: Decimal::ZERO,
     }
 }
 

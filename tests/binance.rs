@@ -18,12 +18,19 @@ fn klines_parse() {
         "99.5",
         "100.8",
         "12.25",
-        1700000059999i64
+        1700000059999i64,
+        "1234.8",
+        42,
+        "6.1",
+        "700.25",
+        "0"
     ]]);
     let candles = parse_klines(&value).unwrap();
     assert_eq!(candles.len(), 1);
     assert_eq!(candles[0].close, Decimal::new(1008, 1));
     assert_eq!(candles[0].volume, Decimal::new(1225, 2));
+    assert_eq!(candles[0].quote_volume, Decimal::new(12348, 1));
+    assert_eq!(candles[0].taker_buy_quote_volume, Decimal::new(70025, 2));
 }
 
 #[test]

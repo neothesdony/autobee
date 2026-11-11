@@ -10,6 +10,8 @@ fn candle(high: i64, low: i64, close: i64) -> Candle {
         low: Decimal::from(low),
         close: Decimal::from(close),
         volume: Decimal::ONE,
+        quote_volume: Decimal::ONE,
+        taker_buy_quote_volume: Decimal::ZERO,
     }
 }
 

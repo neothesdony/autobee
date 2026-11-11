@@ -8,6 +8,7 @@ pub mod channels;
 pub mod diagnose;
 pub mod evolution;
 pub mod execute;
+pub mod flow;
 pub mod guard;
 pub mod r#loop;
 pub mod memory;
