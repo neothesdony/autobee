@@ -51,9 +51,18 @@ pub fn validate_playbook_body(body: &str) -> Result<(), Vec<String>> {
         }
     }
 
-    let words = body.split_whitespace().count();
+    let words = crate::agent::levels::strip_gate_block(body)
+        .split_whitespace()
+        .count();
     if words > MAX_WORDS {
         reasons.push(format!("body is {words} words; the cap is {MAX_WORDS}"));
+    }
+
+    // The parameter block drives the live gate, so a typo in it would silently
+    // fall back to code defaults while the prose claims otherwise. Refuse the
+    // body instead.
+    if let Err(param_reasons) = crate::agent::levels::parse_gate_params(body) {
+        reasons.extend(param_reasons);
     }
 
     let lower = body.to_lowercase();

@@ -322,16 +322,6 @@ fn sign(value: f64) -> i32 {
     }
 }
 
-/// A new short at or below this 1h range position is a chase into the range
-/// low; a new long at or above `RANGE_CHASE_HIGH` is a chase into the range
-/// high. Five entries in the live record sat between 0.088 and 0.130 while
-/// the market rallied, because a 1h downtrend at the bottom of its range
-/// cleared the quorum as a "channel".
-pub const RANGE_CHASE_LOW: f64 = 0.20;
-
-/// See [`RANGE_CHASE_LOW`].
-pub const RANGE_CHASE_HIGH: f64 = 0.80;
-
 /// The price-structure worker's 1h range position for `coin`, when it
 /// reported a finite one. 0 is the range low, 1 the high.
 #[must_use]

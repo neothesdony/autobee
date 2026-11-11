@@ -4,7 +4,6 @@ use std::str::FromStr;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
-use crate::agent::sizing::{RANGE_CHASE_HIGH, RANGE_CHASE_LOW};
 use crate::exchange::binance::sign::ApiKeyType;
 use crate::exchange::types::is_usdt_pair;
 
@@ -166,10 +165,6 @@ pub struct Config {
     pub agent_degraded_hit_rate: f64,
     /// How many own-mode calibration samples the degradation brake needs.
     pub agent_degraded_min_samples: i64,
-    /// A new short at or below this 1h range position (0 = range low) is a
-    /// chase; a new long at or above `agent_range_chase_high` is one too.
-    pub agent_range_chase_low: f64,
-    pub agent_range_chase_high: f64,
     /// Enforce the take-profit level in the exit guard. Off, the Queen owns
     /// the exit entirely and a position can sit past its target.
     pub agent_enforce_take_profit: bool,
@@ -179,12 +174,6 @@ pub struct Config {
     /// How many hours a position may sit before the profit floor stops
     /// applying, so an invalidated thesis can still leave. `0` = no escape.
     pub agent_stale_bars: u64,
-    /// Refuse a new entry when the 1h range reading is missing, instead of
-    /// treating absent evidence as "not a chase".
-    pub agent_require_range_reading: bool,
-    /// Apply v9's short floor of 0.25 with its volume-confirmed breakdown
-    /// exception. Off keeps the old 0.20 chase gate.
-    pub agent_v9_breakdown: bool,
     /// Rank the universe in Rust and sense the top N instead of rotating one
     /// watchlist coin per cycle.
     pub agent_scan_enabled: bool,
@@ -367,25 +356,6 @@ impl Config {
         } else {
             0.0
         };
-        // A threshold outside the range, or an inverted pair, would veto every
-        // entry or none. Fall back to the code's own defaults rather than
-        // refusing to boot on a typo.
-        let range_chase_low: f64 = parse_or("AGENT_RANGE_CHASE_LOW", RANGE_CHASE_LOW)?;
-        let range_chase_high: f64 = parse_or("AGENT_RANGE_CHASE_HIGH", RANGE_CHASE_HIGH)?;
-        let (agent_range_chase_low, agent_range_chase_high) =
-            if (0.0..=1.0).contains(&range_chase_low)
-                && (0.0..=1.0).contains(&range_chase_high)
-                && range_chase_low < range_chase_high
-            {
-                (range_chase_low, range_chase_high)
-            } else {
-                tracing::warn!(
-                    low = range_chase_low,
-                    high = range_chase_high,
-                    "range-chase thresholds are not a valid pair; using the defaults"
-                );
-                (RANGE_CHASE_LOW, RANGE_CHASE_HIGH)
-            };
         let deep_provider = get_or("AGENT_DEEP_PROVIDER", "ollama");
         let deep_api_base =
             get("AGENT_DEEP_API_BASE").unwrap_or_else(|| deep_preset(&deep_provider).to_string());
@@ -457,13 +427,9 @@ impl Config {
             agent_supersede_min_samples: parse_or("AGENT_SUPERSEDE_MIN_SAMPLES", 5)?,
             agent_degraded_hit_rate,
             agent_degraded_min_samples,
-            agent_range_chase_low,
-            agent_range_chase_high,
             agent_enforce_take_profit: parse_or("AGENT_ENFORCE_TAKE_PROFIT", false)?,
             agent_min_profit_r: parse_or("AGENT_MIN_PROFIT_R", 0.0)?,
             agent_stale_bars: parse_or("AGENT_STALE_BARS", 8)?,
-            agent_require_range_reading: parse_or("AGENT_REQUIRE_RANGE_READING", false)?,
-            agent_v9_breakdown: parse_or("AGENT_V9_BREAKDOWN", false)?,
             agent_scan_enabled: parse_or("AGENT_SCAN_ENABLED", false)?,
             agent_scan_coins: parse_or("AGENT_SCAN_COINS", 3)?,
             agent_paper_weight,

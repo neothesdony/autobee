@@ -164,7 +164,7 @@ impl ToolName {
             Self::PlaybookWrite => json!({
                 "type": "object",
                 "properties": {
-                    "body": { "type": "string", "description": "Full Markdown body of the proposed playbook" },
+                    "body": { "type": "string", "description": "Full Markdown body of the proposed playbook. It must start with the `---` parameter block (selection.short_floor, selection.chase_high, selection.prior_low_bars, selection.volume_bars, selection.volume_ratio, selection.require_range_reading) because the code reads those numbers from the approved body." },
                     "reason": { "type": "string" },
                     "evidence": { "type": "array", "items": { "type": "string" } }
                 },

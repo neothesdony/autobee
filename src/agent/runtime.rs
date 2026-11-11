@@ -244,9 +244,22 @@ impl BrainMaker {
 }
 
 const PROPOSE_SYSTEM: &str = r"You maintain the Queen's trading playbook.
-Return ONLY a Markdown playbook body, no prose before or after, with these sections:
-edge_thesis, risk_model, selection, invalidation, tool_preferences.
-Keep it under 400 words. Change only what the journal and calibration evidence supports.";
+Return ONLY a Markdown playbook body, no prose before or after.
+Start with the parameter block the code reads. Every key is required; use the
+current values unless the evidence moved them:
+---
+selection.short_floor: <0..1>
+selection.chase_high: <0..1>
+selection.prior_low_bars: <1..500>
+selection.volume_bars: <1..500>
+selection.volume_ratio: <1..10>
+selection.require_range_reading: <true|false>
+---
+Then these sections: edge_thesis, risk_model, selection, invalidation,
+tool_preferences. Keep the prose under 400 words; the block does not count.
+The numbers in the block are what the gate enforces from the next decision on,
+so the selection prose must agree with them. Change only what the journal and
+calibration evidence supports.";
 
 const SYSTEM_TEMPLATE: &str = r#"You are the Queen, an autonomous trader on Binance USDⓈ-M perpetuals.
 
@@ -601,12 +614,8 @@ pub fn init(
             supersede_min_samples: cfg.agent_supersede_min_samples,
             degraded_hit_rate: cfg.agent_degraded_hit_rate,
             degraded_min_samples: cfg.agent_degraded_min_samples,
-            range_chase_low: cfg.agent_range_chase_low,
-            range_chase_high: cfg.agent_range_chase_high,
             min_profit_r: cfg.agent_min_profit_r,
             stale_bars: cfg.agent_stale_bars,
-            require_range_reading: cfg.agent_require_range_reading,
-            v9_breakdown: cfg.agent_v9_breakdown,
             scan_enabled: cfg.agent_scan_enabled,
             scan_coins: cfg.agent_scan_coins,
             playbook_auto_approve: cfg.agent_playbook_auto_approve,

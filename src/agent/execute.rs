@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 
 use rust_decimal::Decimal;
 
+use crate::agent::levels;
 use crate::agent::r#loop::{QueenLoop, client_order_id, to_order};
 use crate::agent::memory::Thesis;
 use crate::agent::risk::RiskContext;
@@ -125,6 +126,26 @@ impl QueenLoop {
         // The record cannot change inside one decision. Read it once so
         // every action in this cycle is judged against the same cap.
         let risk_cap = self.effective_risk_cap();
+        // Gate numbers ride the active playbook. Reading them here means an
+        // approved version takes effect on the next decision, with no restart
+        // and no env switch. A body without the block keeps the defaults; a
+        // block that cannot be parsed is loud, because silent fallback to the
+        // defaults while the prose claims otherwise is the drift this replaced.
+        let gate = match self.memory.current_playbook() {
+            Ok(book) => match levels::parse_gate_params(&book.body) {
+                Ok(Some(params)) => params,
+                Ok(None) => levels::GateParams::default(),
+                Err(reasons) => {
+                    tracing::warn!(
+                        version = book.version,
+                        ?reasons,
+                        "playbook parameter block is invalid; the gate uses defaults"
+                    );
+                    levels::GateParams::default()
+                }
+            },
+            Err(_) => levels::GateParams::default(),
+        };
         for (index, planned) in decision.actions.iter().enumerate() {
             tracing::debug!(
                 cycle = round,
@@ -289,7 +310,7 @@ impl QueenLoop {
                         // absent evidence on the one dimension that decides
                         // whether the entry is priced sanely, so the gate
                         // refuses new risk instead of waving it through.
-                        if self.cfg.require_range_reading
+                        if gate.require_range_reading
                             && sizing::missing_range_veto(memos, &coin, true)
                         {
                             self.record_code_veto(
@@ -300,13 +321,14 @@ impl QueenLoop {
                             continue;
                         }
                         let side = intent.side.unwrap_or(Side::Long);
-                        // v9 as written: a short under 0.25 needs a completed
-                        // 1h close below the prior 20-bar low on 1.5x volume.
-                        // Above the floor the old chase gate does not apply to
-                        // shorts; longs keep it at 0.80.
-                        let extreme = if self.cfg.v9_breakdown && side == Side::Short {
+                        // v9 as written, enforced: a short under 0.25 needs a
+                        // completed 1h close below the prior 20-bar low on 1.5x
+                        // volume. Above the floor there is no short-side chase
+                        // gate; longs keep it at 0.80. The approved playbook is
+                        // the authority here, not an env switch.
+                        let extreme = if side == Side::Short {
                             match sizing::range_reading(&coin, memos) {
-                                Some(pos) if pos < crate::agent::levels::V9_SHORT_FLOOR => {
+                                Some(pos) if pos < gate.short_floor => {
                                     let now_ms = chrono::Utc::now().timestamp_millis();
                                     let confirmed = match &self.market {
                                         Some(market) => match market
@@ -314,10 +336,10 @@ impl QueenLoop {
                                             .await
                                         {
                                             Ok(candles) => {
-                                                crate::agent::levels::breakdown_confirmed(
+                                                levels::breakdown_confirmed(
                                                     &candles,
                                                     now_ms,
-                                                    crate::agent::levels::BREAKDOWN_VOLUME_RATIO,
+                                                    &gate,
                                                 )
                                             }
                                             Err(err) => {
@@ -351,13 +373,9 @@ impl QueenLoop {
                             sizing::chase_into_range(
                                 &coin,
                                 memos,
-                                side,
-                                if side == Side::Long {
-                                    0.0
-                                } else {
-                                    self.cfg.range_chase_low
-                                },
-                                self.cfg.range_chase_high,
+                                Side::Long,
+                                0.0,
+                                gate.chase_high,
                             )
                         };
                         if let Some(pos) = extreme {

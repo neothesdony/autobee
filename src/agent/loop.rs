@@ -101,21 +101,12 @@ pub struct LoopConfig {
     pub degraded_hit_rate: f64,
     /// Own-mode calibration samples needed before that brake applies.
     pub degraded_min_samples: i64,
-    /// A new short at or below this 1h range position is refused; so is a
-    /// new long at or above the high one.
-    pub range_chase_low: f64,
-    pub range_chase_high: f64,
     /// A discretionary close below this many R is refused. `0` disables the
     /// floor.
     pub min_profit_r: f64,
     /// Hours after which the floor stops applying, so a stale thesis can
     /// leave. `0` disables the escape.
     pub stale_bars: u64,
-    /// Refuse new risk when the price-structure worker reported no 1h range
-    /// reading. Off for the G0 baseline; the rollout turns it on.
-    pub require_range_reading: bool,
-    /// Apply v9's 0.25 short floor with its breakdown exception.
-    pub v9_breakdown: bool,
     /// Rank the universe in Rust and sense the top N, instead of rotating one
     /// watchlist coin per cycle.
     pub scan_enabled: bool,
@@ -173,12 +164,8 @@ impl Default for LoopConfig {
             supersede_min_samples: 5,
             degraded_hit_rate: 0.5,
             degraded_min_samples: 3,
-            range_chase_low: crate::agent::sizing::RANGE_CHASE_LOW,
-            range_chase_high: crate::agent::sizing::RANGE_CHASE_HIGH,
             min_profit_r: 0.0,
             stale_bars: 8,
-            require_range_reading: false,
-            v9_breakdown: false,
             scan_enabled: false,
             scan_coins: 3,
             playbook_auto_approve: false,

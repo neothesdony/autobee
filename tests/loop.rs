@@ -7,7 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use autobees::agent::guard::Guard;
 use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
-use autobees::agent::memory::{Memory, Thesis};
+use autobees::agent::memory::{Memory, Playbook, Thesis};
 use autobees::agent::perception::{ChoiceOutcome, FakeJudge};
 use autobees::agent::tools::ToolCtx;
 use autobees::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
@@ -3612,7 +3612,7 @@ fn v9_cycle(
         memory: memory.clone(),
         price: Decimal::from(100),
     });
-    let mut queen = build(
+    let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
             actions: vec![open_short(50)],
@@ -3623,7 +3623,6 @@ fn v9_cycle(
     )
     .with_workers(Arc::new(RangeChaseShorts { range_pos_1h }))
     .with_market(Arc::new(BreakdownMarket { confirmed }));
-    queen.cfg.v9_breakdown = true;
     (memory, exec, queen)
 }
 
@@ -3647,6 +3646,36 @@ async fn a_v9_short_without_a_breakdown_is_refused() {
     assert!(
         vetoes.iter().any(|e| e.text.contains("range extreme")),
         "{vetoes:?}"
+    );
+}
+
+fn playbook_with_floor(floor: f64) -> Playbook {
+    Playbook {
+        version: 10,
+        body: format!(
+            "---\nselection.short_floor: {floor}\n---\n\
+             ## edge_thesis\nx\n## risk_model\nx\n## selection\nx\n\
+             ## invalidation\nx\n## tool_preferences\nx\n"
+        ),
+        reason: "owner approved".into(),
+        created: 1,
+        active: true,
+    }
+}
+
+#[tokio::test]
+async fn an_approved_playbook_changes_the_gate_without_a_flag() {
+    let (memory, exec, queen) = v9_cycle(0.09, false);
+    memory
+        .save_playbook_version(&playbook_with_floor(0.05))
+        .unwrap();
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "0.09 sits above the approved 0.05 floor, so the short belongs in the book"
     );
 }
 
@@ -3709,7 +3738,7 @@ async fn a_short_mid_range_is_not_vetoed() {
 }
 
 #[tokio::test]
-async fn a_missing_range_reading_does_not_veto_a_short() {
+async fn a_missing_range_reading_vetoes_a_short() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -3727,36 +3756,6 @@ async fn a_missing_range_reading_does_not_veto_a_short() {
         true,
     )
     .with_workers(Arc::new(MissingRangeWorkers));
-
-    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-
-    assert_eq!(
-        exec.orders.lock().unwrap().len(),
-        1,
-        "missing evidence is not a chase"
-    );
-}
-
-#[tokio::test]
-async fn a_missing_range_reading_vetoes_a_short_when_the_flag_is_on() {
-    let memory = Arc::new(Memory::in_memory().unwrap());
-    let exec = Arc::new(RecordingExec {
-        orders: Mutex::new(Vec::new()),
-        decisions_at_call: Mutex::new(Vec::new()),
-        memory: memory.clone(),
-        price: Decimal::from(100),
-    });
-    let mut queen = build(
-        memory.clone(),
-        Box::new(FakeMaker(QueenDecision {
-            actions: vec![open_short(50)],
-            rationale: "short".into(),
-        })),
-        exec.clone(),
-        true,
-    )
-    .with_workers(Arc::new(MissingRangeWorkers));
-    queen.cfg.require_range_reading = true;
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
