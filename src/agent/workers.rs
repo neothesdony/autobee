@@ -42,13 +42,14 @@ pub struct WorkerMemo {
     pub coin: String,
 }
 
-const PROMPT_KEYS: [&str; 9] = [
+const PROMPT_KEYS: [&str; 10] = [
     "trend",
     "setup",
     "range_pos_1h",
     "funding_sign",
     "oi_delta_sign",
     "news_sentiment",
+    "mentions",
     "samples",
     "mean_brier",
     "calibration_ok",

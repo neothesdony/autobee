@@ -1746,7 +1746,7 @@ impl autobees::agent::workers::WorkerService for TwoAgreeOneOpposes {
             "positioning" => {
                 std::collections::HashMap::from([("oi_delta_sign".to_string(), -1.0)])
             }
-            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0)]),
+            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0), ("mentions".to_string(), 3.0)]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -2144,7 +2144,7 @@ impl autobees::agent::workers::WorkerService for ConflictedWorkers {
             "positioning" => {
                 std::collections::HashMap::from([("oi_delta_sign".to_string(), 1.0)])
             }
-            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0)]),
+            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0), ("mentions".to_string(), 3.0)]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -2170,7 +2170,7 @@ impl autobees::agent::workers::WorkerService for NetBullishButConflictedWorkers 
             "positioning" => {
                 std::collections::HashMap::from([("oi_delta_sign".to_string(), -1.0)])
             }
-            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0)]),
+            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0), ("mentions".to_string(), 3.0)]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -2378,7 +2378,7 @@ impl autobees::agent::workers::WorkerService for OversoldWithDowntrendWorkers {
                 ("funding_sign".to_string(), -1.0),
                 ("oi_delta_sign".to_string(), 0.0),
             ]),
-            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0)]),
+            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0), ("mentions".to_string(), 3.0)]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -3524,7 +3524,7 @@ impl autobees::agent::workers::WorkerService for RangeChaseShorts {
                 ("range_pos_1h".to_string(), self.range_pos_1h),
             ]),
             "positioning" => HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
-            _ => HashMap::from([("news_sentiment".to_string(), -1.0)]),
+            _ => HashMap::from([("news_sentiment".to_string(), -1.0), ("mentions".to_string(), 3.0)]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -3667,7 +3667,7 @@ impl autobees::agent::workers::WorkerService for MissingRangeWorkers {
         let numbers = match spec.name.as_str() {
             "price-structure" => HashMap::from([("trend".to_string(), -1.0)]),
             "positioning" => HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
-            _ => HashMap::from([("news_sentiment".to_string(), -1.0)]),
+            _ => HashMap::from([("news_sentiment".to_string(), -1.0), ("mentions".to_string(), 3.0)]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,

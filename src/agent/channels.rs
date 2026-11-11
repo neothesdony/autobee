@@ -56,8 +56,11 @@ impl Channel {
             Self::Flow => format!(
                 "Scan recent news for {coin}. Return \
                  {{\"actions\":[],\"rationale\":\"<headlines and numbers>\",\
-                 \"metrics\":{{\"news_sentiment\":1}}}} where news_sentiment is \
-                 1 (bullish), 0 (neutral), or -1 (bearish) for {coin}."
+                 \"metrics\":{{\"news_sentiment\":1,\"mentions\":2}}}} where \
+                 news_sentiment is 1 (bullish), 0 (neutral), or -1 (bearish) for \
+                 {coin}, and mentions is the number of separate recent items \
+                 that mention {coin} specifically. A macro or sector story that \
+                 does not name {coin} is not a mention."
             ),
             Self::SelfReview => "Review the calibration record only. Return \
                  {\"actions\":[],\"rationale\":\"<Brier, sample count, hit rate, \

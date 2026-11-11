@@ -948,7 +948,7 @@ mod tests {
             WorkerMemo {
                 name: "flow".into(),
                 coin: "ETHUSDT".into(),
-                numbers: HashMap::from([("news_sentiment".into(), 1.0)]),
+                numbers: HashMap::from([("news_sentiment".into(), 1.0), ("mentions".into(), 3.0)]),
                 ..Default::default()
             },
         ];

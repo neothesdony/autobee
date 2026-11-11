@@ -89,6 +89,12 @@ pub const SETUP_KEY: &str = "setup";
 /// How many channels must support a side before new risk is allowed.
 pub const MIN_AGREEMENTS: usize = 2;
 
+/// How many coin-specific mentions a flow memo needs before it votes. A macro
+/// headline that merely names the sector is not evidence about this coin, and
+/// in the live record `news_sentiment` was -1 in 335 of 487 reports: a regime
+/// proxy, not a coin signal. Two independent mentions is the floor.
+pub const NEWS_MIN_MENTIONS: usize = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceReport {
     pub coin: String,
@@ -170,6 +176,18 @@ pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
     }
 
     for (channel, keys) in CHANNEL_KEYS {
+        // A flow vote must be about this coin, not the regime. Absent count
+        // abstains: the fail-closed direction.
+        if channel == "flow" {
+            let mentions = memos
+                .iter()
+                .filter(|m| m.coin == coin)
+                .filter_map(|m| m.numbers.get("mentions").copied())
+                .fold(0.0_f64, f64::max);
+            if mentions < NEWS_MIN_MENTIONS as f64 {
+                continue;
+            }
+        }
         let mut total = 0i32;
         let mut spoke = false;
         for memo in memos {

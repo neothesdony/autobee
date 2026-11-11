@@ -218,14 +218,20 @@ async fn collect_covers_more_than_four_specs() {
 }
 
 fn memo(name: &str, coin: &str, numbers: &[(&str, f64)]) -> WorkerMemo {
+    let mut numbers = numbers
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), *value))
+        .collect::<HashMap<_, _>>();
+    // A flow memo carries a mention count that clears the vote floor; a test
+    // about the floor sets its own.
+    if name == "flow" {
+        numbers.entry("mentions".into()).or_insert(3.0);
+    }
     WorkerMemo {
         name: name.into(),
         coin: coin.into(),
         findings: String::new(),
-        numbers: numbers
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), *value))
-            .collect::<HashMap<_, _>>(),
+        numbers,
         confidence: 1.0,
         ..Default::default()
     }

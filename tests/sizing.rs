@@ -7,13 +7,20 @@ use autobees::agent::workers::WorkerMemo;
 use autobees::exchange::types::Side;
 
 fn memo(name: &str, numbers: &[(&str, f64)]) -> WorkerMemo {
+    let mut numbers = numbers
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), *value))
+        .collect::<HashMap<_, _>>();
+    // A flow memo carries a mention count. Most fixtures are about something
+    // else, so the default here is a count that clears the floor; the tests
+    // that are about the floor set their own.
+    if name == "flow" {
+        numbers.entry("mentions".into()).or_insert(3.0);
+    }
     WorkerMemo {
         name: name.into(),
         findings: String::new(),
-        numbers: numbers
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), *value))
-            .collect::<HashMap<_, _>>(),
+        numbers,
         confidence: 0.8,
         coin: "BTCUSDT".into(),
         ..Default::default()
@@ -449,4 +456,43 @@ fn a_noisy_oi_vote_does_not_change_the_verdict() {
     let report = evidence_report("BTCUSDT", &with_oi);
     assert!(report.long_votes.is_empty(), "no long vote");
     assert_eq!(report.short_votes, vec!["flow", "price-structure"]);
+}
+
+#[test]
+fn one_headline_does_not_make_a_flow_vote() {
+    let thin = vec![
+        memo("price-structure", &[("trend", -1.0), ("setup", 1.0)]),
+        memo("flow", &[("news_sentiment", 1.0), ("mentions", 1.0)]),
+    ];
+    let thick = vec![
+        memo("price-structure", &[("trend", -1.0), ("setup", 1.0)]),
+        memo("flow", &[("news_sentiment", 1.0), ("mentions", 3.0)]),
+    ];
+    assert_eq!(
+        evidence_report("BTCUSDT", &thin).long_votes,
+        vec!["price-structure"]
+    );
+    assert!(
+        evidence_report("BTCUSDT", &thick)
+            .long_votes
+            .contains(&"flow")
+    );
+}
+
+#[test]
+fn a_flow_memo_without_a_mention_count_abstains() {
+    let memos = vec![
+        memo("price-structure", &[("trend", -1.0), ("setup", 1.0)]),
+        WorkerMemo {
+            name: "flow".into(),
+            numbers: HashMap::from([("news_sentiment".to_string(), 1.0)]),
+            confidence: 0.8,
+            coin: "BTCUSDT".into(),
+            ..Default::default()
+        },
+    ];
+    assert_eq!(
+        evidence_report("BTCUSDT", &memos).long_votes,
+        vec!["price-structure"]
+    );
 }
