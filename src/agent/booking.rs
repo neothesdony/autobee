@@ -77,7 +77,20 @@ impl QueenLoop {
             "exit fill booked"
         );
         if flat {
-            let _ = self.memory.record_trade(&fill.symbol, edge.as_str(), pnl);
+            // The R multiple is realised PnL over the cash risked at open:
+            // notional times the entry-to-stop distance as a fraction of
+            // entry. Without a recorded entry, stop and size there is no
+            // denominator, and `None` is the honest answer.
+            let risk = thesis.as_ref().and_then(|t| match (t.entry_px, t.stop_px, t.size_usd) {
+                (Some(e), Some(s), Some(n)) if !e.is_zero() => {
+                    Some(n * (e - s).abs() / e)
+                }
+                _ => None,
+            });
+            let r = risk.filter(|r| !r.is_zero()).map(|r| pnl / r);
+            let _ = self
+                .memory
+                .record_trade(&fill.symbol, edge.as_str(), pnl, r);
             // A stop exit is a closed trade, so it must be scored like one.
             // The Queen said how confident she was when she opened the edge,
             // and that number is the only thing this exit can be measured

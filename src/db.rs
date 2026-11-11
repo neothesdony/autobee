@@ -180,6 +180,13 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
     // this column existed. The thesis table also needs a composite key so the
     // same coin can carry one paper thesis and one live thesis.
     migrate_queen_thesis(conn)?;
+    // The thesis row now carries the numbers the exit is scored against. The
+    // rebuild above copies a fixed column list, so these must be added after
+    // it or a pre-mode database would silently drop them.
+    add_column_if_missing(conn, "queen_thesis", "entry_px", "TEXT")?;
+    add_column_if_missing(conn, "queen_thesis", "stop_px", "TEXT")?;
+    add_column_if_missing(conn, "queen_thesis", "size_usd", "TEXT")?;
+    add_column_if_missing(conn, "queen_trades", "r_multiple", "TEXT")?;
     migrate_queen_tool_stats(conn)?;
     for (table, column, definition) in [
         ("queen_journal", "mode", "TEXT NOT NULL DEFAULT 'paper'"),

@@ -636,6 +636,23 @@ impl QueenLoop {
                                         // the only number it can be scored
                                         // against.
                                         confidence: clamped.confidence,
+                                        // The entry, stop and notional are the
+                                        // risk the close is scored against. The
+                                        // fill price is the truth; the clamped
+                                        // stop is the one protection actually
+                                        // got.
+                                        entry_px: Some(if fill.price > Decimal::ZERO {
+                                            fill.price
+                                        } else {
+                                            self.marks
+                                                .read()
+                                                .await
+                                                .get(coin)
+                                                .copied()
+                                                .unwrap_or(Decimal::ZERO)
+                                        }),
+                                        stop_px: clamped.stop_px,
+                                        size_usd: clamped.size_usd,
                                     });
                                 }
                             }

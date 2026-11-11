@@ -15,6 +15,10 @@ pub struct ClosedTrade {
     /// attribution; it is not a closed trade, and the board has to say so.
     #[serde(default)]
     pub partial: bool,
+    /// Realised PnL divided by the cash risked at open. `None` when the entry,
+    /// stop or notional was never recorded, or on a trim.
+    #[serde(default)]
+    pub r_multiple: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Default)]

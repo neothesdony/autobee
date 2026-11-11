@@ -651,7 +651,7 @@ async fn close_without_position_is_rejected_and_not_recorded() {
 async fn evolution_promotes_a_better_candidate() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     memory
-        .record_trade("BTCUSDT", "trend", Decimal::from(1))
+        .record_trade("BTCUSDT", "trend", Decimal::from(1), None)
         .unwrap();
     memory.append_calibration(0.9, 0.0, 0.9).unwrap();
     let maker = EvolvingMaker {
@@ -710,7 +710,7 @@ async fn evolution_promotes_a_better_candidate() {
 #[tokio::test]
 async fn a_queen_proposal_is_not_active_until_the_shadow_completes() {
     let memory = Arc::new(Memory::in_memory().unwrap());
-    memory.record_trade("BTCUSDT", "trend", Decimal::from(1)).unwrap();
+    memory.record_trade("BTCUSDT", "trend", Decimal::from(1), None).unwrap();
     memory.append_calibration(0.9, 0.0, 0.9).unwrap();
     let maker = EvolvingMaker {
         cand: Mutex::new(VecDeque::from([
@@ -785,7 +785,7 @@ async fn a_queen_proposal_is_not_active_until_the_shadow_completes() {
 async fn a_degraded_calibration_still_reaches_the_proposal() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     memory
-        .record_trade("BTCUSDT", "trend", Decimal::from(1))
+        .record_trade("BTCUSDT", "trend", Decimal::from(1), None)
         .unwrap();
     // A degraded calibration is the supersedure trigger.
     memory.append_calibration(0.9, 0.0, 0.9).unwrap();
@@ -833,7 +833,7 @@ async fn a_degraded_calibration_still_reaches_the_proposal() {
 async fn evolution_does_not_repropose_after_restart() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     memory
-        .record_trade("BTCUSDT", "trend", Decimal::from(1))
+        .record_trade("BTCUSDT", "trend", Decimal::from(1), None)
         .unwrap();
     memory.append_calibration(0.9, 0.0, 0.9).unwrap();
     let config = || LoopConfig {
@@ -890,7 +890,7 @@ async fn evolution_does_not_repropose_after_restart() {
 async fn evolution_discards_candidate_that_never_trades() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     memory
-        .record_trade("BTCUSDT", "trend", Decimal::from(1))
+        .record_trade("BTCUSDT", "trend", Decimal::from(1), None)
         .unwrap();
     memory.append_calibration(0.9, 0.0, 0.9).unwrap();
     let maker = EvolvingMaker {
@@ -979,7 +979,7 @@ async fn a_flat_cycle_does_not_advance_the_shadow() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     for _ in 0..10 {
         memory
-            .record_trade("BTCUSDT", "trend", Decimal::from(1))
+            .record_trade("BTCUSDT", "trend", Decimal::from(1), None)
             .unwrap();
     }
     let proposals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1285,6 +1285,9 @@ async fn a_trim_records_partial_pnl_and_keeps_the_thesis() {
             created: 0,
             closed: false,
             confidence: 0.5,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
         })
         .unwrap();
     let exec = Arc::new(RecordingExec {
@@ -2968,6 +2971,9 @@ async fn book_exit_books_a_guard_close_once() {
             created: 0,
             closed: false,
             confidence: 0.6,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
         })
         .unwrap();
     let exec = Arc::new(NoopExec);
@@ -3070,6 +3076,9 @@ async fn close_fixture(fill: Option<VenueFill>) -> (Arc<Memory>, QueenLoop, Arc<
             created: 0,
             closed: false,
             confidence: 0.6,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
         })
         .unwrap();
     let exec = Arc::new(FailingCloseExec {
@@ -3647,7 +3656,7 @@ async fn a_zero_hit_record_halves_the_risk_cap() {
     for _ in 0..3 {
         memory.append_calibration(0.6, 0.0, 0.36).unwrap();
         memory
-            .record_trade("BTCUSDT", "trend", Decimal::from(-10))
+            .record_trade("BTCUSDT", "trend", Decimal::from(-10), None)
             .unwrap();
     }
     let exec = Arc::new(RecordingExec {
@@ -3690,7 +3699,7 @@ async fn a_winning_record_keeps_the_full_risk_cap() {
     for _ in 0..3 {
         memory.append_calibration(0.6, 1.0, 0.16).unwrap();
         memory
-            .record_trade("BTCUSDT", "trend", Decimal::from(10))
+            .record_trade("BTCUSDT", "trend", Decimal::from(10), None)
             .unwrap();
     }
     let exec = Arc::new(RecordingExec {
@@ -3891,6 +3900,9 @@ async fn an_invalid_open_does_not_block_a_risk_reducing_close() {
             created: 0,
             closed: false,
             confidence: 0.6,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
         })
         .unwrap();
     let exec = Arc::new(RecordingExec {
@@ -4031,7 +4043,7 @@ async fn paper_degradation_can_force_a_live_playbook_proposal() {
     for _ in 0..5 {
         memory.append_calibration(0.6, 0.0, 0.30).unwrap();
         memory
-            .record_trade("BTCUSDT", "trend", Decimal::from(-10))
+            .record_trade("BTCUSDT", "trend", Decimal::from(-10), None)
             .unwrap();
     }
     for _ in 0..27 {
@@ -4078,7 +4090,7 @@ async fn a_live_only_record_does_not_force_a_playbook_proposal() {
     for _ in 0..5 {
         memory.append_calibration(0.6, 0.0, 0.30).unwrap();
         memory
-            .record_trade("BTCUSDT", "trend", Decimal::from(-10))
+            .record_trade("BTCUSDT", "trend", Decimal::from(-10), None)
             .unwrap();
     }
     let proposals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -4128,6 +4140,9 @@ async fn a_generic_close_failure_does_not_book_an_old_fill() {
             created: 0,
             closed: false,
             confidence: 0.6,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
         })
         .unwrap();
     let exec = Arc::new(FailingCloseExec {

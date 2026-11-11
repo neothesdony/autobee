@@ -86,6 +86,9 @@ fn a_thesis_gains_the_confidence_column_on_open() {
         created: 0,
         closed: false,
         confidence: 0.66,
+    entry_px: None,
+    stop_px: None,
+    size_usd: None,
     })
     .unwrap();
     drop(m);
@@ -163,6 +166,9 @@ fn the_open_thesis_lookup_ignores_a_closed_row() {
         created: 0,
         closed: false,
         confidence: 0.6,
+    entry_px: None,
+    stop_px: None,
+    size_usd: None,
     })
     .expect("upsert");
     assert!(m.open_thesis_by_coin("ATOMUSDT").unwrap().is_some());
@@ -322,6 +328,9 @@ fn thesis_upsert_open() {
         created: 0,
         closed: false,
         confidence: 0.6,
+    entry_px: None,
+    stop_px: None,
+    size_usd: None,
     })
     .unwrap();
     assert_eq!(m.open_theses().unwrap().len(), 1);
@@ -351,6 +360,9 @@ fn context_pack_includes_memory_and_respects_budget() {
         created: 0,
         closed: false,
         confidence: 0.6,
+    entry_px: None,
+    stop_px: None,
+    size_usd: None,
     })
     .unwrap();
     m.append_journal("thought", Some("BTCUSDT"), "looked at funding", "", None)
@@ -422,9 +434,9 @@ fn closed_count_reflects_recorded_trades() {
 
     let m = mem();
     assert_eq!(m.closed_count().unwrap(), 0);
-    m.record_trade("BTCUSDT", "trend", Decimal::from(5))
+    m.record_trade("BTCUSDT", "trend", Decimal::from(5), None)
         .unwrap();
-    m.record_trade("ETHUSDT", "funding", Decimal::from(-2))
+    m.record_trade("ETHUSDT", "funding", Decimal::from(-2), None)
         .unwrap();
     assert_eq!(m.closed_count().unwrap(), 2);
 }
@@ -437,7 +449,7 @@ fn partial_trades_do_not_count_as_closed() {
     use rust_decimal::Decimal;
 
     let m = mem();
-    m.record_trade("BTCUSDT", "trend", Decimal::from(5))
+    m.record_trade("BTCUSDT", "trend", Decimal::from(5), None)
         .unwrap();
     m.record_partial_trade("ETHUSDT", "funding", Decimal::from(1))
         .unwrap();
@@ -736,9 +748,9 @@ fn a_cycle_cost_row_round_trips() {
 #[test]
 fn context_pack_includes_edge_attribution() {
     let m = mem();
-    m.record_trade("BTCUSDT", "trend", rust_decimal::Decimal::from(25))
+    m.record_trade("BTCUSDT", "trend", rust_decimal::Decimal::from(25), None)
         .unwrap();
-    m.record_trade("BTCUSDT", "funding", rust_decimal::Decimal::from(-10))
+    m.record_trade("BTCUSDT", "funding", rust_decimal::Decimal::from(-10), None)
         .unwrap();
 
     let pack = m.context_pack(None, 2000, 0).unwrap();
@@ -780,9 +792,9 @@ fn attribution_does_not_evict_the_current_memos() {
     )
     .unwrap();
     // Realised history is what makes the attribution block render.
-    m.record_trade("BTCUSDT", "trend", rust_decimal::Decimal::from(25))
+    m.record_trade("BTCUSDT", "trend", rust_decimal::Decimal::from(25), None)
         .unwrap();
-    m.record_trade("BTCUSDT", "funding", rust_decimal::Decimal::from(-10))
+    m.record_trade("BTCUSDT", "funding", rust_decimal::Decimal::from(-10), None)
         .unwrap();
 
     // A budget this tight fits calibration and the memos, but not the
@@ -1077,4 +1089,81 @@ fn a_superseded_review_is_not_pending() {
 
     m.supersede_playbook_reviews(0).unwrap();
     assert!(m.pending_playbook_review().unwrap().is_none());
+}
+
+fn local_thesis(coin: &str, side: &str) -> Thesis {
+    Thesis {
+        id: 0,
+        coin: coin.into(),
+        side: side.into(),
+        thesis: "x".into(),
+        invalidation: "x".into(),
+        edge_class: "trend".into(),
+        created: 0,
+        closed: false,
+        confidence: 0.5,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
+    }
+}
+
+#[test]
+fn a_thesis_round_trips_its_entry_stop_and_size() {
+    let memory = Memory::in_memory().unwrap();
+    memory
+        .upsert_thesis(&Thesis {
+            entry_px: Some(Decimal::from(74886)),
+            stop_px: Some(Decimal::from(75130)),
+            size_usd: Some(Decimal::from(2700)),
+            ..local_thesis("BTCUSDT", "short")
+        })
+        .unwrap();
+    let got = memory.open_thesis_by_coin("BTCUSDT").unwrap().unwrap();
+    assert_eq!(got.entry_px, Some(Decimal::from(74886)));
+    assert_eq!(got.stop_px, Some(Decimal::from(75130)));
+    assert_eq!(got.size_usd, Some(Decimal::from(2700)));
+}
+
+#[test]
+fn a_closed_trade_keeps_its_r_multiple() {
+    let memory = Memory::in_memory().unwrap();
+    memory
+        .record_trade(
+            "BTCUSDT",
+            "trend",
+            Decimal::from(40),
+            Some(Decimal::from(2)),
+        )
+        .unwrap();
+    assert_eq!(
+        memory.closed_trades(1).unwrap()[0].r_multiple,
+        Some(Decimal::from(2))
+    );
+}
+
+#[test]
+fn the_gate_summary_counts_veto_kinds_and_filters_mode() {
+    let memory = Memory::in_memory().unwrap();
+    memory
+        .append_journal(
+            "code_veto",
+            Some("BTCUSDT"),
+            "evidence veto: short at the range extreme (0.10)",
+            "auto",
+            None,
+        )
+        .unwrap();
+    memory
+        .append_journal(
+            "code_veto",
+            Some("BCHUSDT"),
+            "evidence veto: fewer than two channels agree",
+            "auto",
+            None,
+        )
+        .unwrap();
+    let gate = memory.gate_summary(86_400).unwrap();
+    assert_eq!(gate.range_veto, 1);
+    assert_eq!(gate.quorum_veto, 1);
 }

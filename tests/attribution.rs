@@ -10,6 +10,7 @@ fn trade(edge: EdgeClass, pnl: i64) -> ClosedTrade {
         pnl: Decimal::from(pnl),
         ts: 0,
         partial: false,
+        r_multiple: None,
     }
 }
 

@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::agent::metrics::ClosedTrade;
-use crate::agent::types::EdgeClass;
+use crate::agent::types::{Action, EdgeClass, QueenIntent};
 use crate::agent::workers::WorkerMemo;
 use crate::ledger::Ledger;
+use crate::snapshot::GateSummary;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JournalEntry {
@@ -37,6 +38,11 @@ pub struct Thesis {
     /// exit has no decision of its own, so this is the only number the exit
     /// can be scored against.
     pub confidence: f64,
+    /// Entry price, stop and notional as clamped at open. Together they give
+    /// the risk in cash, which is what turns a PnL into an R multiple.
+    pub entry_px: Option<Decimal>,
+    pub stop_px: Option<Decimal>,
+    pub size_usd: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -508,15 +514,18 @@ impl Memory {
     pub fn upsert_thesis(&self, t: &Thesis) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_thesis (mode, coin, side, thesis, invalidation, edge_class, created, closed, confidence)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO queen_thesis (mode, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(coin, mode) DO UPDATE SET
                 side = excluded.side,
                 thesis = excluded.thesis,
                 invalidation = excluded.invalidation,
                 edge_class = excluded.edge_class,
                 closed = excluded.closed,
-                confidence = excluded.confidence",
+                confidence = excluded.confidence,
+                entry_px = excluded.entry_px,
+                stop_px = excluded.stop_px,
+                size_usd = excluded.size_usd",
             params![
                 self.mode,
                 t.coin,
@@ -526,7 +535,10 @@ impl Memory {
                 t.edge_class,
                 if t.created == 0 { now() } else { t.created },
                 i64::from(t.closed),
-                t.confidence
+                t.confidence,
+                t.entry_px.map(|d| d.to_string()),
+                t.stop_px.map(|d| d.to_string()),
+                t.size_usd.map(|d| d.to_string())
             ],
         )?;
         Ok(())
@@ -535,7 +547,7 @@ impl Memory {
     pub fn open_theses(&self) -> rusqlite::Result<Vec<Thesis>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence
+            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd
              FROM queen_thesis WHERE closed = 0 AND mode = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map(params![self.mode], row_to_thesis)?;
@@ -545,7 +557,7 @@ impl Memory {
     pub fn thesis_by_coin(&self, coin: &str) -> rusqlite::Result<Option<Thesis>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence
+            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd
              FROM queen_thesis WHERE coin = ?1 AND mode = ?2",
         )?;
         let mut rows = stmt.query_map(params![coin, self.mode], row_to_thesis)?;
@@ -557,7 +569,7 @@ impl Memory {
     pub fn open_thesis_by_coin(&self, coin: &str) -> rusqlite::Result<Option<Thesis>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence
+            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd
              FROM queen_thesis WHERE coin = ?1 AND closed = 0 AND mode = ?2
              ORDER BY id DESC LIMIT 1",
         )?;
@@ -1117,6 +1129,15 @@ fn row_to_thesis(row: &rusqlite::Row<'_>) -> rusqlite::Result<Thesis> {
         created: row.get(6)?,
         closed: row.get::<_, i64>(7)? != 0,
         confidence: row.get(8)?,
+        entry_px: row
+            .get::<_, Option<String>>(9)?
+            .and_then(|s| s.parse().ok()),
+        stop_px: row
+            .get::<_, Option<String>>(10)?
+            .and_then(|s| s.parse().ok()),
+        size_usd: row
+            .get::<_, Option<String>>(11)?
+            .and_then(|s| s.parse().ok()),
     })
 }
 
@@ -1416,12 +1437,25 @@ impl Memory {
 
 impl Memory {
     /// Record one realised closed trade, for edge attribution.
-    pub fn record_trade(&self, coin: &str, edge_class: &str, pnl: Decimal) -> rusqlite::Result<()> {
+    pub fn record_trade(
+        &self,
+        coin: &str,
+        edge_class: &str,
+        pnl: Decimal,
+        r_multiple: Option<Decimal>,
+    ) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_trades (mode, ts, coin, edge_class, pnl)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![self.mode, now(), coin, edge_class, pnl.to_string()],
+            "INSERT INTO queen_trades (mode, ts, coin, edge_class, pnl, r_multiple)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                self.mode,
+                now(),
+                coin,
+                edge_class,
+                pnl.to_string(),
+                r_multiple.map(|d| d.to_string())
+            ],
         )?;
         tracing::debug!(coin, edge_class, pnl = %pnl, "closed trade recorded");
         Ok(())
@@ -1429,6 +1463,8 @@ impl Memory {
 
     /// Record the realised PnL of a partial exit. The row participates in
     /// edge attribution but not in `closed_count`, which drives evolution.
+    /// It carries no R multiple: a trim has no single entry-to-stop risk
+    /// denominator, and inventing one would corrupt the exit statistics.
     pub fn record_partial_trade(
         &self,
         coin: &str,
@@ -1456,7 +1492,7 @@ impl Memory {
     pub fn closed_trades(&self, limit: usize) -> rusqlite::Result<Vec<ClosedTrade>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT coin, edge_class, pnl, ts, partial
+            "SELECT coin, edge_class, pnl, ts, partial, r_multiple
              FROM queen_trades WHERE mode = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(
@@ -1471,10 +1507,62 @@ impl Memory {
                     pnl: pnl.parse().unwrap_or(Decimal::ZERO),
                     ts: row.get(3)?,
                     partial: row.get::<_, i64>(4)? != 0,
+                    r_multiple: row
+                        .get::<_, Option<String>>(5)?
+                        .and_then(|s| s.parse().ok()),
                 })
             },
         )?;
         rows.collect()
+    }
+
+    /// Count what the gate did in the last `window_secs`: how many opens the
+    /// Queen proposed and which refusal was binding. This is the only way to
+    /// tell "no edge" from "the code is refusing everything".
+    pub fn gate_summary(&self, window_secs: i64) -> rusqlite::Result<GateSummary> {
+        let conn = self.guard();
+        let since = now() - window_secs;
+        let mut summary = GateSummary {
+            window_secs,
+            ..GateSummary::default()
+        };
+
+        let mut stmt = conn.prepare(
+            "SELECT actions FROM decisions WHERE mode = ?1 AND ts >= ?2",
+        )?;
+        let mut rows = stmt.query(params![self.mode, since])?;
+        while let Some(row) = rows.next()? {
+            let actions: String = row.get(0)?;
+            if let Ok(intents) = serde_json::from_str::<Vec<QueenIntent>>(&actions) {
+                summary.proposed += i64::try_from(
+                    intents
+                        .iter()
+                        .filter(|i| matches!(i.action, Action::Open))
+                        .count(),
+                )
+                .unwrap_or(i64::MAX);
+            }
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT text FROM queen_journal WHERE mode = ?1 AND kind = 'code_veto' AND ts >= ?2",
+        )?;
+        let mut rows = stmt.query(params![self.mode, since])?;
+        while let Some(row) = rows.next()? {
+            let text: String = row.get(0)?;
+            if text.contains("range extreme") {
+                summary.range_veto += 1;
+            } else if text.contains("fewer than two") || text.contains("channels") {
+                summary.quorum_veto += 1;
+            } else if text.contains("profit below min R") {
+                summary.exit_veto += 1;
+            } else if text.contains("range reading missing") {
+                summary.missing_range += 1;
+            } else {
+                summary.other_veto += 1;
+            }
+        }
+        Ok(summary)
     }
 }
 
@@ -1593,6 +1681,9 @@ mod tests {
                 created: 0,
                 closed: false,
                 confidence: 0.6,
+            entry_px: None,
+            stop_px: None,
+            size_usd: None,
             })
             .unwrap();
 
@@ -1789,6 +1880,9 @@ mod tests {
             created: 0,
             closed: false,
             confidence: 0.6,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
         }
     }
 
@@ -1806,7 +1900,7 @@ mod tests {
             .upsert_thesis(&thesis("BTCUSDT", "long", "paper"))
             .unwrap();
         paper
-            .record_trade("BTCUSDT", "trend", Decimal::from(3))
+            .record_trade("BTCUSDT", "trend", Decimal::from(3), None)
             .unwrap();
         paper.append_calibration(0.6, 1.0, 0.16).unwrap();
         paper

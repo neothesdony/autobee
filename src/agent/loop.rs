@@ -2110,6 +2110,7 @@ impl QueenLoop {
         snap.marks = marks;
         snap.funding = funding;
         snap.review_min = self.cfg.review_secs / 60;
+        snap.gate = self.memory.gate_summary(86_400).unwrap_or_default();
         snap.pnl = if snap.start_equity > Decimal::ZERO {
             equity - snap.start_equity
         } else {
@@ -2896,6 +2897,9 @@ mod tests {
             created: 0,
             closed: false,
             confidence,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
         }
     }
 

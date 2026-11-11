@@ -271,7 +271,13 @@ function RiskCard({ snapshot }: { snapshot: Snapshot | null }) {
           ["free collateral", usd(s?.free_margin)],
           ["margin used", usd(s?.margin_used)],
           ["max positions", `${maxPositions}`],
-          ["review every", `${s?.review_min ?? 0}m`]
+          ["review every", `${s?.review_min ?? 0}m`],
+          [
+            "gate 24h",
+            s?.gate
+              ? `${s.gate.proposed} proposed · ${s.gate.range_veto} range · ${s.gate.quorum_veto} quorum · ${s.gate.exit_veto} exit · ${s.gate.missing_range} no-range`
+              : "—"
+          ]
         ]}
       />
     </Card>

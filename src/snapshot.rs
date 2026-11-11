@@ -16,6 +16,20 @@ pub struct EquityPoint {
     pub equity: Decimal,
 }
 
+/// What the evidence gate did over a window: opens proposed and the refusal
+/// that was binding. Without this a flat book is indistinguishable from a
+/// gate that refuses every trade.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GateSummary {
+    pub proposed: i64,
+    pub range_veto: i64,
+    pub quorum_veto: i64,
+    pub exit_veto: i64,
+    pub missing_range: i64,
+    pub other_veto: i64,
+    pub window_secs: i64,
+}
+
 /// The pending playbook review, flattened for the board. `added`, `removed`,
 /// `removed_guards` and `findings` are decoded from stored JSON; a malformed
 /// row leaves them empty rather than failing the whole snapshot.
@@ -140,6 +154,9 @@ pub struct Snapshot {
     pub spend_unpriced: bool,
     pub equity_curve: Vec<EquityPoint>,
     pub theses: Vec<Thesis>,
+    /// What the gate refused in the last 24h, and which reason bound.
+    #[serde(default)]
+    pub gate: GateSummary,
     /// The newest flat declaration, independent of the capped activity feed.
     pub standing_thesis: Option<JournalEntry>,
     pub recent_activity: Vec<JournalEntry>,

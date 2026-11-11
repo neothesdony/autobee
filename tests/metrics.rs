@@ -22,6 +22,7 @@ fn edge_attribution_groups() {
             pnl: Decimal::from(10),
             ts: 0,
             partial: false,
+            r_multiple: None,
         },
         ClosedTrade {
             coin: "BTCUSDT".into(),
@@ -29,6 +30,7 @@ fn edge_attribution_groups() {
             pnl: Decimal::from(-2),
             ts: 0,
             partial: false,
+            r_multiple: None,
         },
         ClosedTrade {
             coin: "ETHUSDT".into(),
@@ -36,6 +38,7 @@ fn edge_attribution_groups() {
             pnl: Decimal::from(5),
             ts: 0,
             partial: false,
+            r_multiple: None,
         },
     ];
 
@@ -54,13 +57,13 @@ fn memory_records_closed_trades_for_attribution() {
 
     let memory = Memory::in_memory().unwrap();
     memory
-        .record_trade("BTCUSDT", "funding", Decimal::from(10))
+        .record_trade("BTCUSDT", "funding", Decimal::from(10), None)
         .unwrap();
     memory
-        .record_trade("ETHUSDT", "funding", Decimal::from(-2))
+        .record_trade("ETHUSDT", "funding", Decimal::from(-2), None)
         .unwrap();
     memory
-        .record_trade("SOLUSDT", "trend", Decimal::from(5))
+        .record_trade("SOLUSDT", "trend", Decimal::from(5), None)
         .unwrap();
 
     let trades = memory.closed_trades(10).unwrap();

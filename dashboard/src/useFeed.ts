@@ -106,6 +106,16 @@ export interface PlaybookReviewView {
   status: string;
 }
 
+export interface GateSummary {
+  proposed: number;
+  range_veto: number;
+  quorum_veto: number;
+  exit_veto: number;
+  missing_range: number;
+  other_veto: number;
+  window_secs: number;
+}
+
 export interface Snapshot {
   agent_enabled: boolean;
   /** Owner pause: no new decisions, the exit guard still runs. */
@@ -156,6 +166,8 @@ export interface Snapshot {
   spend_unpriced: boolean;
   equity_curve: EquityPoint[];
   theses: Thesis[];
+  /** What the evidence gate refused in the last 24h, and which reason bound. */
+  gate?: GateSummary;
   standing_thesis: JournalEntry | null;
   recent_activity: JournalEntry[];
   recent_rejects: JournalEntry[];
