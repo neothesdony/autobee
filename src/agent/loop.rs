@@ -14,6 +14,7 @@ use crate::agent::diagnose;
 use crate::agent::evolution;
 use crate::agent::execute::ExecEnv;
 use crate::agent::guard::Guard;
+use crate::agent::levels;
 use crate::agent::memory::{Memory, PlaybookReview};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, perceive};
@@ -402,6 +403,94 @@ impl QueenLoop {
             "code_veto",
             serde_json::json!({ "coin": coin, "reason": reason }),
         );
+    }
+
+    /// The gate numbers the active playbook carries, with the compiled
+    /// defaults when it carries none. This is the one read used by both the
+    /// pre-decision sensing and the execution gate, so the Queen and the
+    /// code always judge the same numbers.
+    pub(crate) fn active_gate(&self) -> levels::GateParams {
+        match self.memory.current_playbook() {
+            Ok(book) => match levels::parse_gate_params(&book.body) {
+                Ok(Some(params)) => params,
+                Ok(None) => {
+                    if book.version > 0 {
+                        tracing::warn!(
+                            version = book.version,
+                            "active playbook has no parameter block; the gate uses defaults"
+                        );
+                    }
+                    levels::GateParams::default()
+                }
+                Err(reasons) => {
+                    tracing::warn!(
+                        version = book.version,
+                        ?reasons,
+                        "playbook parameter block is invalid; the gate uses defaults"
+                    );
+                    levels::GateParams::default()
+                }
+            },
+            Err(_) => levels::GateParams::default(),
+        }
+    }
+
+    /// Code-computed structure memos for `coins`.
+    ///
+    /// The v9 long entry is a 15m reading the workers do not produce: a
+    /// rising low sequence, a reclaim above the 15m EMA20, and expanding
+    /// volume. Computing it here, deterministically and from completed bars,
+    /// is what lets the quorum see the setup the playbook describes.
+    ///
+    /// A coin whose 1h structure is still making lower lows gets the veto
+    /// memo instead of the reclaim, because the playbook refuses a new long
+    /// against that structure even when the 15m tape looks good.
+    pub(crate) async fn structure_memos(
+        &self,
+        coins: &[String],
+        gate: &levels::GateParams,
+    ) -> Vec<WorkerMemo> {
+        let Some(market) = self.market.as_deref() else {
+            return Vec::new();
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut out = Vec::new();
+        for coin in coins {
+            let hourly = market.candles(coin, "1h", 50).await.unwrap_or_default();
+            let hourly = crate::market::candles::completed_bars(&hourly, now);
+            let lower = crate::agent::playbook_review::lower_lows(hourly);
+            if lower >= levels::MIN_LOWER_LOWS_1H {
+                out.push(WorkerMemo {
+                    name: "structure-1h".into(),
+                    findings: format!("1h lower lows: {lower}"),
+                    numbers: HashMap::from([("lower_lows".to_string(), 1.0)]),
+                    confidence: 1.0,
+                    coin: coin.clone(),
+                    ..Default::default()
+                });
+                continue;
+            }
+            let quarter = market.candles(coin, "15m", 50).await.unwrap_or_default();
+            if levels::reclaim_confirmed(&quarter, now, gate) {
+                let completed = crate::market::candles::completed_bars_with(
+                    &quarter,
+                    now,
+                    crate::market::candles::FIFTEEN_MIN_MS,
+                );
+                let hl = crate::agent::playbook_review::higher_lows(completed);
+                let vr =
+                    crate::agent::playbook_review::volume_ratio_with(completed, gate.volume_bars);
+                out.push(WorkerMemo {
+                    name: "structure-15m".into(),
+                    findings: format!("15m reclaim: higher_lows={hl}, volume_ratio={vr:.2}"),
+                    numbers: HashMap::from([("reclaim".to_string(), 1.0)]),
+                    confidence: 1.0,
+                    coin: coin.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+        out
     }
 
     /// Push the engine's protection for one symbol to the venue.
@@ -1225,6 +1314,23 @@ impl QueenLoop {
             Vec::new()
         };
 
+        // The gate numbers ride the active playbook. Read them once here so
+        // the pre-decision sensing and the execution gate agree, and so an
+        // approved version takes effect on the next decision.
+        let gate = self.active_gate();
+        // The v9 long entry is a 15m reading. Sense it before the Queen thinks
+        // so a valid setup can earn the second channel the playbook says it
+        // earns, and so a 1h lower-low run is visible as the veto it is.
+        if self.market.is_some() {
+            let mut coins = self.cfg.watchlist.clone();
+            for pos in ledger_snapshot.positions.values() {
+                if !coins.contains(&pos.symbol) {
+                    coins.push(pos.symbol.clone());
+                }
+            }
+            memos.extend(self.structure_memos(&coins, &gate).await);
+        }
+
         let mut decision = {
             let ctx = ToolCtx {
                 memory: &self.memory,
@@ -1246,7 +1352,6 @@ impl QueenLoop {
             };
             self.maker.decide_with(&ctx, &memos).await
         };
-
         tracing::debug!(
             cycle = round,
             memos = memos.len(),
@@ -1284,8 +1389,14 @@ impl QueenLoop {
         // Only the coins the first pass did not already cover are sensed, so
         // the rotation coin is not paid for twice.
         if let Some(workers) = &self.workers {
-            let covered: std::collections::HashSet<&str> =
-                memos.iter().map(|m| m.coin.as_str()).collect();
+            // Synthetic structure memos are code readings, not a worker pass.
+            // They must not stop the post-decision fan-out from sensing a
+            // named coin, which is what supplies its flow evidence.
+            let covered: std::collections::HashSet<&str> = memos
+                .iter()
+                .filter(|m| m.name != "structure-15m" && m.name != "structure-1h")
+                .map(|m| m.coin.as_str())
+                .collect();
             let specs = decision_specs(&decision, &covered, self.cfg.decision_max_coins);
             if !specs.is_empty() {
                 tracing::debug!(
@@ -1436,6 +1547,7 @@ impl QueenLoop {
                 memos: &memos,
                 round,
                 decision_id,
+                gate,
             },
         )
         .await;

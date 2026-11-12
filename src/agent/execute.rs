@@ -29,6 +29,9 @@ pub(crate) struct ExecEnv<'a> {
     pub memos: &'a [WorkerMemo],
     pub round: u64,
     pub decision_id: Option<i64>,
+    /// The gate numbers the active playbook carried at decision time. Read
+    /// once by the cycle so every action is judged against one gate.
+    pub gate: levels::GateParams,
 }
 
 struct FixedMargin(Decimal);
@@ -126,26 +129,10 @@ impl QueenLoop {
         // The record cannot change inside one decision. Read it once so
         // every action in this cycle is judged against the same cap.
         let risk_cap = self.effective_risk_cap();
-        // Gate numbers ride the active playbook. Reading them here means an
-        // approved version takes effect on the next decision, with no restart
-        // and no env switch. A body without the block keeps the defaults; a
-        // block that cannot be parsed is loud, because silent fallback to the
-        // defaults while the prose claims otherwise is the drift this replaced.
-        let gate = match self.memory.current_playbook() {
-            Ok(book) => match levels::parse_gate_params(&book.body) {
-                Ok(Some(params)) => params,
-                Ok(None) => levels::GateParams::default(),
-                Err(reasons) => {
-                    tracing::warn!(
-                        version = book.version,
-                        ?reasons,
-                        "playbook parameter block is invalid; the gate uses defaults"
-                    );
-                    levels::GateParams::default()
-                }
-            },
-            Err(_) => levels::GateParams::default(),
-        };
+        // Gate numbers ride the active playbook. The cycle read them once at
+        // decision time so every action here is judged against the same gate
+        // the Queen was shown.
+        let gate = env.gate;
         for (index, planned) in decision.actions.iter().enumerate() {
             tracing::debug!(
                 cycle = round,
