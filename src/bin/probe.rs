@@ -4,6 +4,10 @@
 //! so the way to tune them is to read the probabilities on real text, not to
 //! reword a question until a particular case passes.
 //!
+//! It reads the engine's own judge — the local Laya server by default
+//! (`LAYA_BASE_URL`, `LAYA_MODEL`, `LAYA_TIMEOUT_MS`, matching `build_judge`),
+//! so nothing leaves the machine.
+//!
 //! ```text
 //! probe <active.md> <candidate.md>   # removed sentences, guard question
 //! probe --text <file>                # the playbook contract questions
@@ -21,18 +25,19 @@ const USAGE: &str = "usage: probe <active.md> <candidate.md> | probe --text <fil
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    let base =
-        std::env::var("TYPESAFE_API_BASE").unwrap_or_else(|_| "https://api.typesafe.ai".into());
-    let model = std::env::var("JEV_MODEL").unwrap_or_else(|_| "jev-latest".into());
-    let Some(key) = std::env::var("TYPESAFE_API_KEY")
-        .ok()
-        .filter(|key| !key.trim().is_empty())
-    else {
-        eprintln!("TYPESAFE_API_KEY is not set; the probe reads the live API");
+    if args.len() != 2 {
+        eprintln!("{USAGE}");
         return ExitCode::from(2);
-    };
+    }
 
-    let judge = match HttpJudge::new(base, Some(key), model, 2_000) {
+    let base = std::env::var("LAYA_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:8000".into());
+    let model = std::env::var("LAYA_MODEL").unwrap_or_else(|_| "laya-beebots-futures".into());
+    let timeout_ms = std::env::var("LAYA_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(2_000);
+
+    let judge = match HttpJudge::new(base.clone(), None, model, timeout_ms) {
         Ok(judge) => judge,
         Err(err) => {
             eprintln!("judge unavailable: {err}");
