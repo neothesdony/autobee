@@ -1726,8 +1726,28 @@ impl QueenLoop {
         };
         let version = candidate.version;
         let active = self.memory.current_playbook().unwrap_or_default();
-        let diff = diff_playbooks(&active.body, &candidate.body);
+        let mut diff = diff_playbooks(&active.body, &candidate.body);
         let now = chrono::Utc::now().timestamp();
+
+        // The judge reads the sentences no marker caught. It can only add a
+        // guard: a sentence it says is a code rule is a refusal, and a failed
+        // judgment leaves the review uncertain rather than clean.
+        let mut guard_failed = false;
+        if let Some(judge) = self.judge.as_deref() {
+            match crate::agent::questions::engine_rule_sentences(judge, &diff.removed).await {
+                Ok(extra) => {
+                    for sentence in extra {
+                        if !diff.removed_guards.contains(&sentence) {
+                            diff.removed_guards.push(sentence);
+                        }
+                    }
+                }
+                Err(err) => {
+                    guard_failed = true;
+                    tracing::warn!(version, error = %err, "guard judgment unavailable");
+                }
+            }
+        }
 
         // A capped-out day may not spend a model call. The deterministic
         // checks still run: a removed guard is a refusal whether or not the
@@ -1805,9 +1825,19 @@ impl QueenLoop {
         let model_verdict = analyzed
             .as_ref()
             .and_then(|review| ReviewVerdict::parse(&review.verdict));
+        let model_verdict = if guard_failed {
+            Some(ReviewVerdict::Uncertain)
+        } else {
+            model_verdict
+        };
         let (verdict, reason) = combine_verdict(&diff, model_verdict);
         let reason = if timed_out && reason == "no verdict from the analyzer" {
             "analysis timed out".to_string()
+        } else {
+            reason
+        };
+        let reason = if guard_failed && reason.is_empty() {
+            "guard check unavailable".to_string()
         } else {
             reason
         };

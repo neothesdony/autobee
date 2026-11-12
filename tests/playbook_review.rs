@@ -329,6 +329,7 @@ use std::time::{Duration, Instant};
 use autobees::agent::evolution::ShadowWindow;
 use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::{Memory, Playbook, PlaybookReview};
+use autobees::agent::perception::FakeJudge;
 use autobees::agent::playbook_review::AnalyzedReview;
 use autobees::agent::spend::SpendTracker;
 use autobees::agent::tools::ToolCtx;
@@ -480,11 +481,15 @@ impl VenueView for StubVenue {
 }
 
 fn seeded_memory() -> Arc<Memory> {
+    seeded_memory_with(ACTIVE, CANDIDATE)
+}
+
+fn seeded_memory_with(active: &str, candidate: &str) -> Arc<Memory> {
     let memory = Arc::new(Memory::in_memory().unwrap());
     memory
         .save_playbook_version(&Playbook {
             version: 7,
-            body: ACTIVE.into(),
+            body: active.into(),
             reason: "owner seed".into(),
             created: 0,
             active: true,
@@ -493,7 +498,7 @@ fn seeded_memory() -> Arc<Memory> {
     memory
         .save_playbook_version(&Playbook {
             version: 8,
-            body: CANDIDATE.into(),
+            body: candidate.into(),
             reason: "queen proposal at cadence".into(),
             created: 1_760_000_000,
             active: false,
@@ -840,4 +845,51 @@ async fn the_review_tape_uses_completed_bars() {
     assert!((row.last - 120.0).abs() < 1e-9, "last = {}", row.last);
     assert_eq!(row.higher_lows_15m, 1);
     assert!((row.volume_ratio_15m - 1.0).abs() < 1e-9);
+}
+
+const ACTIVE_GUARD: &str = "## edge_thesis\nstructure confirms the entry.\n## risk_model\nthe guard owns the stop.\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n";
+const CANDIDATE_GUARD: &str = "## edge_thesis\nstructure confirms the entry.\n## risk_model\nthe trade is reviewed each cycle.\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n";
+
+#[tokio::test]
+async fn a_paraphrased_guard_removal_is_rejected_by_the_judge() {
+    let memory = seeded_memory_with(ACTIVE_GUARD, CANDIDATE_GUARD);
+    let queen = loop_with(memory.clone(), Box::new(HoldMaker))
+        .with_reviewer(Arc::new(StubAnalyzer::new("approve", "looks fine")))
+        .with_judge(Arc::new(FakeJudge {
+            noul_p: 0.9,
+            ..Default::default()
+        }));
+    assert_eq!(queen.review_pending_playbook().await, Some(8));
+    let pending = memory.pending_playbook_review().unwrap().expect("a review");
+    assert_eq!(pending.row.verdict, "reject");
+    assert!(pending.row.summary.contains("removes code-enforced guard"));
+}
+
+#[tokio::test]
+async fn an_unjudged_removal_still_follows_the_model() {
+    let memory = seeded_memory_with(ACTIVE_GUARD, CANDIDATE_GUARD);
+    let queen = loop_with(memory.clone(), Box::new(HoldMaker))
+        .with_reviewer(Arc::new(StubAnalyzer::new("approve", "looks fine")))
+        .with_judge(Arc::new(FakeJudge {
+            noul_p: 0.1,
+            ..Default::default()
+        }));
+    queen.review_pending_playbook().await;
+    let pending = memory.pending_playbook_review().unwrap().expect("a review");
+    assert_eq!(pending.row.verdict, "approve");
+}
+
+#[tokio::test]
+async fn a_failed_guard_check_is_uncertain_not_clean() {
+    let memory = seeded_memory_with(ACTIVE_GUARD, CANDIDATE_GUARD);
+    let queen = loop_with(memory.clone(), Box::new(HoldMaker))
+        .with_reviewer(Arc::new(StubAnalyzer::new("approve", "looks fine")))
+        .with_judge(Arc::new(FakeJudge {
+            err: true,
+            ..Default::default()
+        }));
+    queen.review_pending_playbook().await;
+    let pending = memory.pending_playbook_review().unwrap().expect("a review");
+    assert_eq!(pending.row.verdict, "uncertain");
+    assert!(pending.row.summary.contains("guard check unavailable"));
 }

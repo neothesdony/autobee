@@ -23,6 +23,35 @@ pub struct ChoiceOutcome {
     pub probabilities: HashMap<String, f64>,
 }
 
+/// One question in a batch. Owned strings keep the value usable outside a
+/// borrow of the state, and criteria are optional: without them the wire
+/// carries instructions only, which is what the single `noul` path sends.
+#[derive(Debug, Clone, Default)]
+pub struct NoulAsk {
+    pub name: String,
+    pub instructions: String,
+    pub yes: Option<String>,
+    pub no: Option<String>,
+}
+
+impl NoulAsk {
+    pub fn noul(name: impl Into<String>, instructions: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            instructions: instructions.into(),
+            yes: None,
+            no: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_criteria(mut self, yes: impl Into<String>, no: impl Into<String>) -> Self {
+        self.yes = Some(yes.into());
+        self.no = Some(no.into());
+        self
+    }
+}
+
 /// A single-shot typed judgment (Jev over `POST /v1/systemone`).
 #[async_trait]
 pub trait Judge: Send + Sync {
@@ -33,6 +62,17 @@ pub trait Judge: Send + Sync {
         instructions: &str,
         labels: &[&str],
     ) -> Result<ChoiceOutcome, String>;
+
+    /// Answer several nouls over one state. The default asks them one at a
+    /// time, so a scripted judge stays usable; `HttpJudge` batches them into
+    /// a single request.
+    async fn nouls(&self, state: &str, asks: &[NoulAsk]) -> Result<HashMap<String, f64>, String> {
+        let mut answers = HashMap::with_capacity(asks.len());
+        for ask in asks {
+            answers.insert(ask.name.clone(), self.noul(state, &ask.instructions).await?.p);
+        }
+        Ok(answers)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -362,6 +402,68 @@ impl Judge for HttpJudge {
         );
         outcome
     }
+
+    async fn nouls(&self, state: &str, asks: &[NoulAsk]) -> Result<HashMap<String, f64>, String> {
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            question = "nouls",
+            state = %crate::redact::redact(state),
+            names = ?asks.iter().map(|ask| ask.name.as_str()).collect::<Vec<_>>(),
+            "judge request"
+        );
+        let questions: Vec<(String, Question)> = asks
+            .iter()
+            .map(|ask| {
+                let mut question = Question::noul(ask.instructions.clone());
+                if ask.yes.is_some() || ask.no.is_some() {
+                    let mut criteria = typesafe_sdk::NoulCriteria::new();
+                    if let Some(yes) = &ask.yes {
+                        criteria = criteria.yes(yes.clone());
+                    }
+                    if let Some(no) = &ask.no {
+                        criteria = criteria.no(no.clone());
+                    }
+                    question = question.with_noul_criteria(criteria);
+                }
+                (ask.name.clone(), question)
+            })
+            .collect();
+        let response = match self.client.system_one(state, questions).await {
+            Ok(response) => response,
+            Err(err) => {
+                tracing::debug!(
+                    target: crate::agent::brain::BRAIN_LOG_TARGET,
+                    question = "nouls",
+                    error = %err,
+                    "judge request failed"
+                );
+                return Err(err.to_string());
+            }
+        };
+        let outcome = collect_nouls(&response, asks);
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            question = "nouls",
+            result = ?outcome,
+            "judge response"
+        );
+        outcome
+    }
+}
+
+/// The batch answers, keyed by name. A name the response does not carry is an
+/// error: a missing answer is not evidence of a "no", and reading it as one
+/// would silently clear a guard.
+fn collect_nouls(
+    response: &typesafe_sdk::SystemOneResponse,
+    asks: &[NoulAsk],
+) -> Result<HashMap<String, f64>, String> {
+    let mut answers = HashMap::with_capacity(asks.len());
+    for ask in asks {
+        let answer = response.noul(&ask.name).map_err(|err| err.to_string())?;
+        answers.insert(ask.name.clone(), answer.noul);
+    }
+    Ok(answers)
 }
 
 /// In-process scripted judge for tests. `choice: None` is an error so a test
@@ -647,5 +749,20 @@ mod tests {
         assert_eq!(news_direction(0.4), 0.0);
         assert_eq!(news_direction(0.9), 1.0);
         assert_eq!(news_direction(0.1), -1.0);
+    }
+
+    /// A short answer is an error. Reading the absent name as "no" would
+    /// clear a removed guard on a server-side omission.
+    #[test]
+    fn a_response_missing_a_requested_name_is_an_error() {
+        use typesafe_sdk::{Answer, NoulAnswer, SystemOneResponse, Usage};
+
+        let response = SystemOneResponse::new(
+            "test",
+            Usage::new(None, None),
+            [("a".to_string(), Answer::Noul(NoulAnswer::new(0.8)))],
+        );
+        let asks = [NoulAsk::noul("a", "q1"), NoulAsk::noul("b", "q2")];
+        assert!(collect_nouls(&response, &asks).is_err());
     }
 }
