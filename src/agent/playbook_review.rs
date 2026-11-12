@@ -327,8 +327,7 @@ pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow
         // The venue returns the bar still forming last. Every reading below
         // would be a reading of a half-formed bar, so both timeframes are cut
         // to their completed windows once, here.
-        let hourly =
-            crate::market::candles::completed_bars(&hourly, now_ms);
+        let hourly = crate::market::candles::completed_bars(&hourly, now_ms);
         let quarter = crate::market::candles::completed_bars_with(
             &quarter,
             now_ms,

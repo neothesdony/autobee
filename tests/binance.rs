@@ -2,7 +2,8 @@
 
 use autobees::agent::validate::VenueView;
 use autobees::exchange::binance::parse::{
-    parse_brackets, parse_exchange_info, parse_funding, parse_klines, parse_open_interest,
+    parse_brackets, parse_exchange_info, parse_funding, parse_klines, parse_mark,
+    parse_open_interest, parse_ticker,
 };
 use autobees::exchange::binance::venue::BinanceVenue;
 use autobees::ledger::{Ledger, Position};
@@ -306,4 +307,23 @@ fn protective_ids_are_unique_and_fit_the_venue_rule() {
     assert!(stop.starts_with("abpBTCUSDT"), "{stop}");
     assert!(stop.len() <= 36, "{}", stop.len());
     assert!(take_profit.len() <= 36, "{}", take_profit.len());
+}
+
+#[test]
+fn the_24hr_ticker_has_no_mark() {
+    let t = parse_ticker(&json!({"lastPrice": "100.5"})).unwrap();
+    assert_eq!(t.mark, None);
+}
+
+#[test]
+fn the_premium_index_carries_the_mark() {
+    assert_eq!(
+        parse_mark(&json!({"markPrice": "100.25", "indexPrice": "100.1"})),
+        Some(Decimal::new(10025, 2))
+    );
+    assert_eq!(
+        parse_mark(&json!({"indexPrice": "100.1"})),
+        Some(Decimal::new(1001, 1))
+    );
+    assert_eq!(parse_mark(&json!({})), None);
 }

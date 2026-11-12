@@ -91,7 +91,6 @@ impl VenueView for LedgerVenue<'_> {
     }
 }
 
-
 impl QueenLoop {
     /// The mark for `coin`, fetched on demand when the watchlist sweep has
     /// not covered it. A coin the Queen can name can be priced; a coin the

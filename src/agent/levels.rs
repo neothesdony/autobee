@@ -78,7 +78,8 @@ pub fn prior_low(candles: &[Candle], now_ms: i64, bars: usize) -> Option<Decimal
 /// True when the last completed bar closed below the prior low on at least
 /// `params.volume_ratio` times the volume baseline.
 #[must_use]
-pub fn breakdown_confirmed(candles: &[Candle], now_ms: i64, params: &GateParams) -> bool {    let completed = completed_bars(candles, now_ms);
+pub fn breakdown_confirmed(candles: &[Candle], now_ms: i64, params: &GateParams) -> bool {
+    let completed = completed_bars(candles, now_ms);
     let Some(trigger) = completed.last() else {
         return false;
     };

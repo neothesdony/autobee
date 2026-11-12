@@ -136,3 +136,9 @@ fn the_parameter_block_does_not_spend_the_word_cap() {
         "metadata is not prose and must not be counted against the 400-word cap"
     );
 }
+
+#[test]
+fn the_tracked_v10_body_is_valid() {
+    let body = std::fs::read_to_string("docs/playbook/v10.md").unwrap();
+    assert!(validate_playbook_body(&body).is_ok());
+}

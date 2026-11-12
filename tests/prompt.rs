@@ -28,3 +28,17 @@ fn pack_budget_reserves_the_base_prompt_and_tools() {
 fn pack_budget_has_a_floor() {
     assert_eq!(pack_budget(1000, 8000, 5000), 512);
 }
+
+#[test]
+fn the_prompt_states_the_full_one_percent_cap() {
+    let p = system_prompt(false, rust_decimal::Decimal::new(1, 2));
+    assert!(p.contains("1% of equity"));
+    assert!(!p.contains("halves"));
+}
+
+#[test]
+fn the_prompt_requires_holding_on_a_too_weak_evidence_row() {
+    let p = system_prompt(false, rust_decimal::Decimal::new(1, 2));
+    assert!(p.contains("If the EVIDENCE row says TooWeak"), "{p}");
+    assert!(p.contains("structure-15m"), "{p}");
+}

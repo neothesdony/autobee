@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use autobees::agent::guard::{Guard, close_order, stop_breached, take_profit_reached};
-use autobees::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side};
+use autobees::exchange::types::{ExchangeError, Executor, Fill, MarketApi, OrderReq, Side};
 use autobees::exec::SimExecutor;
 use autobees::ledger::{Ledger, Position};
 use rust_decimal::Decimal;
@@ -260,4 +260,140 @@ fn a_take_profit_on_the_profit_side_still_closes() {
     let mut short = pos("BTCUSDT", Side::Short, "-1", "100", Some("90"));
     short.take_profit_px = Some(Decimal::from(90));
     assert!(take_profit_reached(&short, Decimal::from(90)));
+}
+
+/// A decision maker that never decides: the guard tests never run a cycle.
+struct NoMaker;
+
+#[async_trait]
+impl autobees::agent::r#loop::DecisionMaker for NoMaker {
+    async fn decide(&self, _ctx: &autobees::agent::tools::ToolCtx<'_>) -> autobees::agent::types::QueenDecision {
+        autobees::agent::types::QueenDecision::hold("guard test")
+    }
+}
+
+/// A ticker with a last price and an optional mark, standing in for the
+/// venue's two price concepts.
+struct MarkMarket {
+    last: Decimal,
+    mark: Option<Decimal>,
+}
+
+#[async_trait]
+impl MarketApi for MarkMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        _interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<autobees::exchange::types::Candle>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn instruments(
+        &self,
+    ) -> Result<Vec<autobees::exchange::types::Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(
+        &self,
+        _symbol: &str,
+    ) -> Result<autobees::exchange::types::Funding, ExchangeError> {
+        Ok(autobees::exchange::types::Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(
+        &self,
+        _symbol: &str,
+    ) -> Result<autobees::exchange::types::Ticker, ExchangeError> {
+        Ok(autobees::exchange::types::Ticker {
+            last: self.last,
+            mark: self.mark,
+        })
+    }
+}
+
+fn guard_loop(market: MarkMarket, exec: Arc<Recorder>) -> autobees::agent::r#loop::QueenLoop {
+    autobees::agent::r#loop::QueenLoop::new(
+        Arc::new(autobees::agent::memory::Memory::in_memory().unwrap()),
+        exec.clone(),
+        Box::new(NoMaker),
+        autobees::agent::r#loop::LoopConfig {
+            agent_enabled: true,
+            ..Default::default()
+        },
+    )
+    .with_guard(Guard::new(exec))
+    .with_market(Arc::new(market))
+}
+
+#[tokio::test]
+async fn the_guard_uses_the_mark_not_the_last_price() {
+    let exec = Arc::new(Recorder(Mutex::new(Vec::new())));
+    let queen = guard_loop(
+        MarkMarket {
+            last: Decimal::from(95),
+            mark: Some(Decimal::from(105)),
+        },
+        exec.clone(),
+    );
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        pos("BTCUSDT", Side::Long, "1", "100", Some("100")),
+    );
+
+    queen.refresh_position_marks().await;
+    assert_eq!(
+        queen.marks.read().await.get("BTCUSDT").copied(),
+        Some(Decimal::from(105)),
+        "the guard judges the mark, not the last price"
+    );
+
+    queen.guard_tick().await;
+    assert!(
+        exec.0.lock().unwrap().is_empty(),
+        "a mark above the stop must not close, even when the last price is below it"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_mark_does_not_become_the_last_price() {
+    let exec = Arc::new(Recorder(Mutex::new(Vec::new())));
+    let queen = guard_loop(
+        MarkMarket {
+            last: Decimal::from(95),
+            mark: None,
+        },
+        exec.clone(),
+    );
+    queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        pos("BTCUSDT", Side::Long, "1", "100", Some("100")),
+    );
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(105));
+
+    queen.refresh_position_marks().await;
+    assert_eq!(
+        queen.marks.read().await.get("BTCUSDT").copied(),
+        Some(Decimal::from(105)),
+        "a missing mark must leave the last known one alone"
+    );
+
+    queen.note_marks_now();
+    queen.guard_tick().await;
+    assert!(
+        exec.0.lock().unwrap().is_empty(),
+        "the last price must not stand in for a missing mark"
+    );
 }

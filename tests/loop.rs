@@ -3793,7 +3793,7 @@ impl autobees::agent::workers::WorkerService for MissingRangeWorkers {
 }
 
 #[tokio::test]
-async fn a_zero_hit_record_halves_the_risk_cap() {
+async fn a_zero_hit_record_still_gets_the_full_cap() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     for _ in 0..3 {
         memory.append_calibration(0.6, 0.0, 0.36).unwrap();
@@ -3810,7 +3810,7 @@ async fn a_zero_hit_record_halves_the_risk_cap() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
-            actions: vec![open(75)],
+            actions: vec![open(60)],
             rationale: "x".into(),
         })),
         exec.clone(),
@@ -3820,18 +3820,15 @@ async fn a_zero_hit_record_halves_the_risk_cap() {
     // The risk check is skipped at zero equity, so the book has to hold cash
     // for the cap to mean anything.
     *queen.ledger.write().await = local_book(1_000, Vec::new());
-    // 75 notional at 100 with the fixture's stop at 90 is 7.5 of risk, 0.75%
-    // of 1_000 equity: it fits the full 1% cap and not the halved 0.5% cap.
+    // 60 notional at 100 with the fixture's stop at 90 is 6.0 of risk, 0.6%
+    // of 1_000 equity: inside the approved 1% cap. A degraded record must not
+    // halve the cap behind the prompt's back.
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
-    assert!(
-        exec.orders.lock().unwrap().is_empty(),
-        "the halved cap must refuse it"
-    );
-    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
-    assert!(
-        vetoes.iter().any(|e| e.text == "risk_too_high"),
-        "{vetoes:?}"
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "0.6% fits the approved 1% cap even on a zero-hit record"
     );
 }
 
@@ -3891,7 +3888,7 @@ fn seed(memory: &Memory, samples: &[(f64, f64)]) {
 }
 
 #[tokio::test]
-async fn a_losing_live_record_halves_the_cap_even_when_paper_wins() {
+async fn a_losing_live_record_still_gets_the_full_cap() {
     let dir = tempfile::tempdir().unwrap();
     let (live, paper) = paper_and_live(dir.path());
     seed(&live, &[(0.6, 0.0), (0.5, 0.0), (0.55, 0.0), (0.5, 1.0)]); // 1 of 4
@@ -3907,7 +3904,7 @@ async fn a_losing_live_record_halves_the_cap_even_when_paper_wins() {
     let queen = build(
         live.clone(),
         Box::new(FakeMaker(QueenDecision {
-            actions: vec![open(75)],
+            actions: vec![open(60)],
             rationale: "x".into(),
         })),
         exec.clone(),
@@ -3917,14 +3914,10 @@ async fn a_losing_live_record_halves_the_cap_even_when_paper_wins() {
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
-    assert!(
-        exec.orders.lock().unwrap().is_empty(),
-        "0.75% must exceed the halved 0.5% cap"
-    );
-    let vetoes = live.recent_journal_kinds(&["code_veto"], 5).unwrap();
-    assert!(
-        vetoes.iter().any(|e| e.text == "risk_too_high"),
-        "{vetoes:?}"
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "0.6% fits the approved 1% cap even when the live record is losing"
     );
 }
 
@@ -4417,5 +4410,749 @@ async fn a_partial_trim_still_executes() {
         exec.orders.lock().unwrap().len(),
         2,
         "a genuine partial trim is not a close"
+    );
+}
+
+/// A market with interval-specific fixtures: the 1h series either makes lower
+/// lows or rises, and the 15m series either confirms the v9 long or does not.
+struct StructureMarket {
+    lower_lows: bool,
+    reclaim: bool,
+}
+
+#[async_trait]
+impl MarketApi for StructureMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let bars: Vec<Candle> = if interval == "1h" {
+            (0..30)
+                .map(|i| {
+                    let low = if self.lower_lows { 130 - i } else { 100 + i };
+                    let close = low + 1;
+                    Candle {
+                        open_time: now - (30 - i) * 3_600_000,
+                        open: Decimal::from(close),
+                        high: Decimal::from(close + 1),
+                        low: Decimal::from(low),
+                        close: Decimal::from(close),
+                        volume: Decimal::from(100),
+                        quote_volume: Decimal::ZERO,
+                        taker_buy_quote_volume: Decimal::ZERO,
+                    }
+                })
+                .collect()
+        } else {
+            (0..30)
+                .map(|i| {
+                    let low = 100 + i;
+                    let volume = if i == 29 && self.reclaim { 200 } else { 100 };
+                    Candle {
+                        open_time: now - (30 - i) * 900_000,
+                        open: Decimal::from(low),
+                        high: Decimal::from(low + 1),
+                        low: Decimal::from(low),
+                        close: Decimal::from(low),
+                        volume: Decimal::from(volume),
+                        quote_volume: Decimal::ZERO,
+                        taker_buy_quote_volume: Decimal::ZERO,
+                    }
+                })
+                .collect()
+        };
+        Ok(bars)
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(100),
+            mark: Some(Decimal::from(100)),
+        })
+    }
+}
+
+struct CaptureMemosMaker {
+    memos: Arc<Mutex<Vec<autobees::agent::workers::WorkerMemo>>>,
+}
+
+#[async_trait]
+impl DecisionMaker for CaptureMemosMaker {
+    async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+        QueenDecision::hold("capture")
+    }
+
+    async fn decide_with(
+        &self,
+        _ctx: &ToolCtx<'_>,
+        memos: &[autobees::agent::workers::WorkerMemo],
+    ) -> QueenDecision {
+        *self.memos.lock().unwrap() = memos.to_vec();
+        QueenDecision::hold("capture")
+    }
+}
+
+#[tokio::test]
+async fn the_queen_prompt_sees_the_15m_reclaim() {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let queen = QueenLoop::new(
+        Arc::new(Memory::in_memory().unwrap()),
+        Arc::new(NoopExec),
+        Box::new(CaptureMemosMaker {
+            memos: captured.clone(),
+        }),
+        LoopConfig {
+            agent_enabled: true,
+            watchlist: vec!["BTCUSDT".into()],
+            ..LoopConfig::default()
+        },
+    )
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: false,
+        reclaim: true,
+    }));
+    let _ = queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    let memos = captured.lock().unwrap();
+    assert!(
+        memos
+            .iter()
+            .any(|m| m.coin == "BTCUSDT" && m.name == "structure-15m"),
+        "memos: {memos:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_1h_lower_low_run_adds_the_veto_memo_instead() {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let queen = QueenLoop::new(
+        Arc::new(Memory::in_memory().unwrap()),
+        Arc::new(NoopExec),
+        Box::new(CaptureMemosMaker {
+            memos: captured.clone(),
+        }),
+        LoopConfig {
+            agent_enabled: true,
+            watchlist: vec!["BTCUSDT".into()],
+            ..LoopConfig::default()
+        },
+    )
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: true,
+        reclaim: true,
+    }));
+    let _ = queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    let memos = captured.lock().unwrap();
+    assert!(
+        memos
+            .iter()
+            .any(|m| m.coin == "BTCUSDT" && m.name == "structure-1h"),
+        "memos: {memos:?}"
+    );
+    assert!(!memos.iter().any(|m| m.name == "structure-15m"));
+}
+
+/// A worker set with one channel only: flow supports a long, and the
+/// price-structure worker reports a reading that votes for neither side.
+struct FlowOnlyWorkers;
+
+#[async_trait]
+impl autobees::agent::workers::WorkerService for FlowOnlyWorkers {
+    async fn spawn(
+        &self,
+        spec: autobees::agent::workers::WorkerSpec,
+        _ctx: &ToolCtx<'_>,
+    ) -> autobees::agent::workers::WorkerMemo {
+        let numbers = match spec.name.as_str() {
+            "price-structure" => HashMap::from([
+                ("trend".to_string(), 0.0),
+                ("setup".to_string(), 0.0),
+                ("range_pos_1h".to_string(), 0.5),
+            ]),
+            _ => HashMap::from([
+                ("news_sentiment".to_string(), 1.0),
+                ("mentions".to_string(), 3.0),
+            ]),
+        };
+        autobees::agent::workers::WorkerMemo {
+            name: spec.name,
+            findings: "stub".into(),
+            numbers,
+            confidence: 0.8,
+            coin: spec.coin,
+            ..Default::default()
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_1h_lower_low_veto_blocks_a_15m_reclaim() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(10)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(FlowOnlyWorkers))
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: true,
+        reclaim: true,
+    }));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "a 1h lower-low run must refuse the long even when the 15m reclaims"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 10).unwrap();
+    assert!(
+        vetoes
+            .iter()
+            .any(|entry| entry.text.contains("1h structure is still making lower lows")),
+        "the refusal must name the 1h lower-low run: {vetoes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_named_coin_outside_the_watchlist_gets_a_structure_vote() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let mut queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open_coin("ETHUSDT", 10)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(FlowOnlyWorkers))
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: false,
+        reclaim: true,
+    }));
+    queen.cfg.watchlist = vec!["BTCUSDT".into()];
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    // Flow alone is one channel. The 15m reclaim the execution phase
+    // computes for the named coin is the second; without it the gate would
+    // refuse on the quorum before the missing mark is ever reached.
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 10).unwrap();
+    assert!(
+        !vetoes
+            .iter()
+            .any(|entry| entry.text.contains("fewer than two channels agree")),
+        "the 15m reclaim must count for a named coin: {vetoes:?}"
+    );
+}
+
+/// A market with no candles and one ticker: the on-demand mark path.
+struct MarkMarket {
+    mark: Option<Decimal>,
+}
+
+#[async_trait]
+impl MarketApi for MarkMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        _interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(100),
+            mark: self.mark,
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_open_fetches_a_missing_mark() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open_coin("ETHUSDT", 10)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_market(Arc::new(MarkMarket {
+        mark: Some(Decimal::from(100)),
+    }));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(orders.len(), 1, "the named coin is priced on demand");
+    assert_eq!(orders[0].symbol, "ETHUSDT");
+}
+
+#[tokio::test]
+async fn an_open_without_a_mark_is_missing_mark() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open_coin("ETHUSDT", 10)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_market(Arc::new(MarkMarket { mark: None }));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(exec.orders.lock().unwrap().is_empty());
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes
+            .iter()
+            .any(|entry| entry.text.contains("missing_mark: no mark for ETHUSDT")),
+        "the refusal must name the missing mark: {vetoes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_risk_above_the_approved_cap_is_refused() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(110)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    // 110 notional at 100 with a stop at 90 is 11.0 of risk: 1.1% of 1_000.
+    assert!(exec.orders.lock().unwrap().is_empty());
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes.iter().any(|e| e.text.contains("risk_too_high")),
+        "{vetoes:?}"
+    );
+}
+
+#[tokio::test]
+async fn risk_too_high_names_the_risk_and_the_cap() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(110)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    );
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    let text = vetoes
+        .iter()
+        .find(|e| e.text.starts_with("risk_too_high"))
+        .unwrap_or_else(|| panic!("no risk veto: {vetoes:?}"));
+    assert!(text.text.contains("11"), "{}", text.text);
+    assert!(text.text.contains("10"), "{}", text.text);
+    assert!(text.text.contains("max notional"), "{}", text.text);
+}
+
+/// Workers for the AVAX-shaped case: flow and price structure both support
+/// the long. Other coins get a neutral reading.
+struct AvaLongWorkers;
+
+#[async_trait]
+impl autobees::agent::workers::WorkerService for AvaLongWorkers {
+    async fn spawn(
+        &self,
+        spec: autobees::agent::workers::WorkerSpec,
+        _ctx: &ToolCtx<'_>,
+    ) -> autobees::agent::workers::WorkerMemo {
+        let numbers = if spec.coin == "AVAXUSDT" {
+            match spec.name.as_str() {
+                "price-structure" => HashMap::from([
+                    ("trend".to_string(), 1.0),
+                    ("setup".to_string(), 0.0),
+                    ("range_pos_1h".to_string(), 0.6),
+                ]),
+                _ => HashMap::from([
+                    ("news_sentiment".to_string(), 1.0),
+                    ("mentions".to_string(), 4.0),
+                ]),
+            }
+        } else {
+            HashMap::from([("trend".to_string(), 0.0)])
+        };
+        autobees::agent::workers::WorkerMemo {
+            name: spec.name,
+            findings: "stub".into(),
+            numbers,
+            confidence: 0.8,
+            coin: spec.coin,
+            ..Default::default()
+        }
+    }
+}
+
+/// AVAX's tape: a rising 1h series (no lower lows), a 15m reclaim, and the
+/// 8.697 mark the live case carried.
+struct AvaxMarket;
+
+#[async_trait]
+impl MarketApi for AvaxMarket {
+    async fn candles(
+        &self,
+        symbol: &str,
+        interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        if symbol != "AVAXUSDT" {
+            return Ok(Vec::new());
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let bars = if interval == "1h" {
+            (0..30)
+                .map(|i| {
+                    let low = 8.0 + f64::from(i) * 0.01;
+                    Candle {
+                        open_time: now - i64::from(30 - i) * 3_600_000,
+                        open: Decimal::try_from(low).unwrap(),
+                        high: Decimal::try_from(low + 0.02).unwrap(),
+                        low: Decimal::try_from(low).unwrap(),
+                        close: Decimal::try_from(low + 0.01).unwrap(),
+                        volume: Decimal::from(100),
+                        quote_volume: Decimal::ZERO,
+                        taker_buy_quote_volume: Decimal::ZERO,
+                    }
+                })
+                .collect()
+        } else {
+            (0..30)
+                .map(|i| {
+                    let low = 8.0 + f64::from(i) * 0.01;
+                    let volume = if i == 29 { 200 } else { 100 };
+                    Candle {
+                        open_time: now - i64::from(30 - i) * 900_000,
+                        open: Decimal::try_from(low).unwrap(),
+                        high: Decimal::try_from(low + 0.02).unwrap(),
+                        low: Decimal::try_from(low).unwrap(),
+                        close: Decimal::try_from(low + 0.01).unwrap(),
+                        volume: Decimal::from(volume),
+                        quote_volume: Decimal::ZERO,
+                        taker_buy_quote_volume: Decimal::ZERO,
+                    }
+                })
+                .collect()
+        };
+        Ok(bars)
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::new(8697, 3),
+            mark: Some(Decimal::new(8697, 3)),
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_avax_like_named_coin_opens_with_15m_reclaim_and_mark() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::new(8697, 3),
+    });
+    let mut queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![QueenIntent {
+                size_usd: Some(Decimal::from(200)),
+                stop_px: Some(Decimal::new(8545, 3)),
+                ..open_coin("AVAXUSDT", 200)
+            }],
+            rationale: "avax reclaim".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(AvaLongWorkers))
+    .with_market(Arc::new(AvaxMarket));
+    queen.cfg.watchlist = vec!["BTCUSDT".into()];
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let orders = exec.orders.lock().unwrap();
+    assert_eq!(orders.len(), 1, "the named coin must open: {orders:?}");
+    assert_eq!(orders[0].symbol, "AVAXUSDT");
+    let risk = risk_of(&orders[0], Decimal::new(8697, 3), Decimal::new(8545, 3));
+    assert!(risk < Decimal::from(10), "risk {risk} must stay under the 1% cap");
+}
+
+fn risk_of(req: &OrderReq, mark: Decimal, stop: Decimal) -> Decimal {
+    let distance = (mark - stop).abs();
+    req.qty * distance
+}
+
+/// SOL 2026-11-11 22:53, as the live tape printed it: the last completed 1h
+/// close was 84.51, the prior 20-bar low 82.23, and the trigger bar traded
+/// 0.60x the volume baseline. There was no breakdown, so the short floor
+/// stands.
+struct SolShortMarket;
+
+#[async_trait]
+impl MarketApi for SolShortMarket {
+    async fn candles(
+        &self,
+        symbol: &str,
+        interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        if symbol != "SOLUSDT" {
+            return Ok(Vec::new());
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let bars = if interval == "1h" {
+            (0..21)
+                .map(|i| {
+                    let trigger = i == 20;
+                    let (close, volume) = if trigger {
+                        (Decimal::new(8451, 2), Decimal::from(60))
+                    } else {
+                        (Decimal::new(8400, 2), Decimal::from(100))
+                    };
+                    Candle {
+                        open_time: now - i64::from(21 - i) * 3_600_000,
+                        open: close,
+                        high: close + Decimal::ONE,
+                        low: Decimal::new(8223, 2),
+                        close,
+                        volume,
+                        quote_volume: Decimal::ZERO,
+                        taker_buy_quote_volume: Decimal::ZERO,
+                    }
+                })
+                .collect()
+        } else {
+            (0..30)
+                .map(|i| {
+                    let close = Decimal::new(8451, 2);
+                    Candle {
+                        open_time: now - i64::from(30 - i) * 900_000,
+                        open: close,
+                        high: close + Decimal::ONE,
+                        low: close - Decimal::ONE,
+                        close,
+                        volume: Decimal::from(100),
+                        quote_volume: Decimal::ZERO,
+                        taker_buy_quote_volume: Decimal::ZERO,
+                    }
+                })
+                .collect()
+        };
+        Ok(bars)
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::new(8451, 2),
+            mark: Some(Decimal::new(8451, 2)),
+        })
+    }
+}
+
+/// Flow and price structure both support the short at the range bottom.
+struct SolShortWorkers;
+
+#[async_trait]
+impl autobees::agent::workers::WorkerService for SolShortWorkers {
+    async fn spawn(
+        &self,
+        spec: autobees::agent::workers::WorkerSpec,
+        _ctx: &ToolCtx<'_>,
+    ) -> autobees::agent::workers::WorkerMemo {
+        let numbers = match spec.name.as_str() {
+            "price-structure" => HashMap::from([
+                ("trend".to_string(), -1.0),
+                ("range_pos_1h".to_string(), 0.13),
+            ]),
+            "positioning" => HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
+            _ => HashMap::from([
+                ("news_sentiment".to_string(), -1.0),
+                ("mentions".to_string(), 3.0),
+            ]),
+        };
+        autobees::agent::workers::WorkerMemo {
+            name: spec.name,
+            findings: "stub".into(),
+            numbers,
+            confidence: 0.8,
+            coin: spec.coin,
+            ..Default::default()
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_v9_short_at_the_range_low_without_volume_breakdown_is_refused() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::new(8451, 2),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![QueenIntent {
+                action: Action::Open,
+                coin: Some("SOLUSDT".into()),
+                side: Some(Side::Short),
+                size_usd: Some(Decimal::from(100)),
+                leverage: Some(1.0),
+                stop_px: Some(Decimal::new(8600, 2)),
+                take_profit_px: None,
+                edge_class: EdgeClass::Funding,
+                thesis: "range low".into(),
+                invalidation: "reclaim".into(),
+                confidence: 0.6,
+                evidence: Vec::new(),
+            }],
+            rationale: "sol short".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(SolShortWorkers))
+    .with_market(Arc::new(SolShortMarket));
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "a 0.13 short with no volume breakdown is still refused"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes
+            .iter()
+            .any(|e| e.text.contains("range extreme")),
+        "{vetoes:?}"
     );
 }

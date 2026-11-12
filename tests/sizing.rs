@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use autobees::agent::sizing::{
-    MIN_AGREEMENTS, Verdict, evidence_report, longs_favourable_funding_sign, verdict,
+    MIN_AGREEMENTS, Verdict, evidence_report, longs_favourable_funding_sign,
+    structure_1h_lower_lows, verdict,
 };
 use autobees::agent::workers::WorkerMemo;
 use autobees::exchange::types::Side;
@@ -495,4 +496,44 @@ fn a_flow_memo_without_a_mention_count_abstains() {
         evidence_report("BTCUSDT", &memos).long_votes,
         vec!["price-structure"]
     );
+}
+
+#[test]
+fn a_15m_reclaim_is_the_second_long_vote() {
+    let memos = [
+        memo("flow", &[("news_sentiment", 1.0)]),
+        memo("structure-15m", &[("reclaim", 1.0)]),
+    ];
+    let report = evidence_report("BTCUSDT", &memos);
+    assert_eq!(report.long_votes, vec!["flow", "structure-15m"]);
+    assert_eq!(verdict(&report, Side::Long), Verdict::Allow);
+}
+
+#[test]
+fn a_structure_1h_memo_does_not_vote() {
+    let memos = [
+        memo("flow", &[("news_sentiment", 1.0)]),
+        memo("structure-1h", &[("lower_lows", 1.0)]),
+    ];
+    let report = evidence_report("BTCUSDT", &memos);
+    assert_eq!(report.long_votes, vec!["flow"]);
+    assert_eq!(verdict(&report, Side::Long), Verdict::TooWeak);
+}
+
+#[test]
+fn the_evidence_block_shows_the_15m_vote() {
+    let memos = [
+        memo("flow", &[("news_sentiment", 1.0)]),
+        memo("structure-15m", &[("reclaim", 1.0)]),
+    ];
+    let block = autobees::agent::channels::evidence_block(&memos);
+    assert!(block.contains("long=[flow, structure-15m]"), "{block}");
+    assert!(block.contains("long=Allow"), "{block}");
+}
+
+#[test]
+fn the_structure_1h_memo_is_a_veto_helper_not_a_vote() {
+    let memos = [memo("structure-1h", &[("lower_lows", 1.0)])];
+    assert!(structure_1h_lower_lows(&memos, "BTCUSDT"));
+    assert!(!structure_1h_lower_lows(&memos, "SOLUSDT"));
 }

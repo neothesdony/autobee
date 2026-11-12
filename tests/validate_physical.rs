@@ -686,3 +686,20 @@ fn the_venue_bracket_wins_below_the_cap() {
         physical_validate(i, &v, 0, 10, &StubMargin(Decimal::from(1000)), &risk()).unwrap();
     assert_eq!(ok.leverage, Some(5.0));
 }
+
+#[test]
+fn a_missing_mark_is_missing_mark_not_bad_intent() {
+    let mut ctx = risk();
+    ctx.mark = Decimal::ZERO;
+    let err = physical_validate(
+        intent(Action::Open, Decimal::from(100), 5.0),
+        &venue(),
+        0,
+        10,
+        &StubMargin(Decimal::from(1000)),
+        &ctx,
+    )
+    .unwrap_err();
+    assert_eq!(err, RejectReason::MissingMark);
+    assert_eq!(err.code(), "missing_mark");
+}

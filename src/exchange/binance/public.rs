@@ -166,7 +166,10 @@ impl MarketApi for BinanceMarket {
             .get("/fapi/v1/ticker/24hr", &[("symbol", symbol)])
             .await?;
         let mut ticker = parse_ticker(&value).map_err(ExchangeError::Other)?;
-        match self.get("/fapi/v1/premiumIndex", &[("symbol", symbol)]).await {
+        match self
+            .get("/fapi/v1/premiumIndex", &[("symbol", symbol)])
+            .await
+        {
             Ok(premium) => ticker.mark = parse_mark(&premium),
             Err(err) => tracing::warn!(
                 symbol,

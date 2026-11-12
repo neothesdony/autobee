@@ -782,3 +782,62 @@ async fn a_proposal_written_on_a_hold_cycle_is_reviewed_in_that_cycle() {
     assert_eq!(row.status, "pending");
     assert_eq!(row.verdict, "reject");
 }
+
+/// A 15m series whose last bar is still forming. Its close, low and volume
+/// are wild on purpose: reading them as evidence is the bug.
+struct InProgressTapeMarket;
+
+#[async_trait]
+impl MarketApi for InProgressTapeMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        if interval == "1h" {
+            return Err(ExchangeError::Other("1h down".into()));
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let step = autobees::market::candles::FIFTEEN_MIN_MS;
+        Ok(vec![
+            candle(100, 110, 10, now - 2 * step),
+            candle(110, 120, 10, now - step),
+            // Still forming: a 999 close on 1000x the usual volume.
+            candle(1000, 999, 1000, now),
+        ])
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(100),
+            mark: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_review_tape_uses_completed_bars() {
+    let market = InProgressTapeMarket;
+    let rows = build_tape(&market, &["BTCUSDT".to_string()]).await;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    // The 1h feed failed, so `last` is the last COMPLETED 15m close.
+    assert!((row.last - 120.0).abs() < 1e-9, "last = {}", row.last);
+    assert_eq!(row.higher_lows_15m, 1);
+    assert!((row.volume_ratio_15m - 1.0).abs() < 1e-9);
+}
