@@ -151,8 +151,11 @@ impl QueenLoop {
         );
         let equity = self.ledger.read().await.equity(&marks);
         // The record cannot change inside one decision. Read it once so
-        // every action in this cycle is judged against the same cap.
-        let risk_cap = self.effective_risk_cap();
+        // every action in this cycle is judged against the same cap. The cap
+        // is the owner's approved number, always: the calibration record
+        // drives the playbook and the evolution path, never a hidden halving
+        // the prompt does not state.
+        let risk_cap = self.cfg.max_risk_pct;
         // Gate numbers ride the active playbook. The cycle read them once at
         // decision time so every action here is judged against the same gate
         // the Queen was shown.

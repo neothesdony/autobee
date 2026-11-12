@@ -98,10 +98,6 @@ pub struct LoopConfig {
     pub evolve_min_trades: u64,
     /// Calibration samples needed before a Brier score means anything.
     pub supersede_min_samples: i64,
-    /// The own-record hit rate below which the per-trade risk cap is halved.
-    pub degraded_hit_rate: f64,
-    /// Own-mode calibration samples needed before that brake applies.
-    pub degraded_min_samples: i64,
     /// A discretionary close below this many R is refused. `0` disables the
     /// floor.
     pub min_profit_r: f64,
@@ -163,8 +159,6 @@ impl Default for LoopConfig {
             supersede_brier: 0.35,
             evolve_min_trades: 10,
             supersede_min_samples: 5,
-            degraded_hit_rate: 0.5,
-            degraded_min_samples: 3,
             min_profit_r: 0.0,
             stale_bars: 8,
             scan_enabled: false,
@@ -949,38 +943,6 @@ impl QueenLoop {
             closed += 1;
         }
         closed
-    }
-
-    /// The per-trade risk cap, halved while the caller's own record is
-    /// degraded.
-    ///
-    /// Paper is a prompt prior, never a risk authority: a live handle reads
-    /// its own calibration rows, never paper's. The hit test is a RATE with a
-    /// sample floor, not the old `effective_hits < 0.5` count: paper's wins
-    /// made that count unreachable, so the brake never fired on a losing live
-    /// book. A record of 0 for 3 or more, or a Brier above the supersede
-    /// threshold on enough samples, means the Queen has not earned the full
-    /// cap. She may still choose less than the cap; she may not choose above
-    /// it.
-    pub(crate) fn effective_risk_cap(&self) -> Decimal {
-        let pool = self.memory.pooled_calibration().unwrap_or_default();
-        let hit_rate = if pool.live_samples > 0 {
-            pool.live_hits as f64 / pool.live_samples as f64
-        } else {
-            1.0
-        };
-        let degraded = evolution::supersede_due(
-            pool.live_brier,
-            self.cfg.supersede_brier,
-            pool.live_samples,
-            self.cfg.supersede_min_samples,
-        ) || (pool.live_samples >= self.cfg.degraded_min_samples
-            && hit_rate < self.cfg.degraded_hit_rate);
-        if degraded {
-            self.cfg.max_risk_pct / Decimal::TWO
-        } else {
-            self.cfg.max_risk_pct
-        }
     }
 
     /// A reduce-only order the venue rejected may already have filled.

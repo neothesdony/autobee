@@ -612,8 +612,6 @@ pub fn init(
             supersede_brier: cfg.agent_supersede_brier,
             evolve_min_trades: cfg.agent_evolve_min_trades,
             supersede_min_samples: cfg.agent_supersede_min_samples,
-            degraded_hit_rate: cfg.agent_degraded_hit_rate,
-            degraded_min_samples: cfg.agent_degraded_min_samples,
             min_profit_r: cfg.agent_min_profit_r,
             stale_bars: cfg.agent_stale_bars,
             scan_enabled: cfg.agent_scan_enabled,

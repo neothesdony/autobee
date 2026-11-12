@@ -555,13 +555,10 @@ decision loop, risk gates, booking and tooling; the remediation is
   carries the coin's existing loss at its resting stop; an `Add` (or a
   same-side `Open`) cannot take a coin past `AGENT_MAX_RISK_PCT`. A held coin
   with no stop refuses new risk rather than treating unknown loss as zero.
-- **Degradation is judged on the caller's own record.** The cap halves when
-  the own-mode hit rate is below `AGENT_DEGRADED_HIT_RATE` (0.5) over
-  `AGENT_DEGRADED_MIN_SAMPLES` (3), or when the own Brier is at or above
-  `AGENT_SUPERSEDE_BRIER`. This deliberately reverses the 2026-11-10
-  pooled-prior decision **for the cap only**; evolution and the prompt still
-  read the pooled record. On the live record at the time of writing
-  (4 samples, 1 hit) the cap is 0.5% on the next boot.
+- **The per-trade cap is always the approved number.** `AGENT_MAX_RISK_PCT`
+  (1% by default) is enforced on every entry; the code no longer halves it
+  when the calibration record is poor. Calibration still drives the playbook
+  review/evolution path and the Queen's own sizing.
 - **An invalid action no longer holds a valid exit.** `partition_invalid`
   drops only the actions that break a schema rule, so a malformed `open`
   cannot discard a `close`. The `confidence ∈ 0..=1` rule now binds only

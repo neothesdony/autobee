@@ -162,9 +162,7 @@ pub struct Config {
     /// The caller's own hit rate below which the per-trade risk cap is
     /// halved. Paper's rows never vote in a live handle: a losing live book
     /// must shrink even while paper is winning.
-    pub agent_degraded_hit_rate: f64,
     /// How many own-mode calibration samples the degradation brake needs.
-    pub agent_degraded_min_samples: i64,
     /// Enforce the take-profit level in the exit guard. Off, the Queen owns
     /// the exit entirely and a position can sit past its target.
     pub agent_enforce_take_profit: bool,
@@ -367,18 +365,6 @@ impl Config {
             None => None,
         };
 
-        // A threshold outside 0..=1 would either never degrade or always
-        // degrade; clamp it. A sample floor below one would judge an empty
-        // record.
-        let degraded_hit_rate: f64 = parse_or("AGENT_DEGRADED_HIT_RATE", 0.5)?;
-        let agent_degraded_hit_rate = if degraded_hit_rate.is_finite() {
-            degraded_hit_rate.clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-        let agent_degraded_min_samples: i64 =
-            parse_or("AGENT_DEGRADED_MIN_SAMPLES", 3)?.max(1);
-
         Ok(Self {
             exchange: get_or("EXCHANGE", "binance"),
             margin_mode,
@@ -425,8 +411,6 @@ impl Config {
             agent_shadow_trades: parse_or("AGENT_SHADOW_TRADES", 25)?,
             agent_supersede_brier: parse_or("AGENT_SUPERSEDE_BRIER", 0.35)?,
             agent_supersede_min_samples: parse_or("AGENT_SUPERSEDE_MIN_SAMPLES", 5)?,
-            agent_degraded_hit_rate,
-            agent_degraded_min_samples,
             agent_enforce_take_profit: parse_or("AGENT_ENFORCE_TAKE_PROFIT", false)?,
             agent_min_profit_r: parse_or("AGENT_MIN_PROFIT_R", 0.0)?,
             agent_stale_bars: parse_or("AGENT_STALE_BARS", 8)?,
