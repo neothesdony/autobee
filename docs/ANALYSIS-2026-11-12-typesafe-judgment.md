@@ -487,3 +487,30 @@ separation at the chosen threshold. Ship a gate only when a variant separates on
 tuned on. Until then the marker list and the analyzer's review remain the whole check, and the
 `uncertain` role is not even safe as a second signal — at 1.00 on every removal it would mark
 every review unclean.
+
+### Automated sweep
+
+`src/bin/eval_judgments.rs` over `docs/eval/judgments.json`: 28 guard sentences (13 code rules, 15
+prose, 10 held out) and 36 contract cases (short texts plus the real v7 and v8 bodies and
+synthetic whole-body breaches, half held out). The threshold is chosen on the tune split only;
+the holdout is untouched. Accept rule, fixed before the run: tune AUC ≥ 0.90, holdout AUC ≥ 0.90,
+at most one holdout error, at most one false positive overall.
+
+| Target | Best variant | AUC tune | AUC hold | Acc hold | Verdict |
+|---|---|---|---|---|---|
+| guard: engine rule vs prose | `score_role` | 1.00 | 0.83 | 0.60 | **fail** |
+| guard | `noul_refusal` | 0.83 | 0.96 | 0.70 | fail |
+| guard | `noul_engine` (current) | 0.98 | 0.67 | 0.70 | fail |
+| flows_as_veto | `noul_breach` (current) | 1.00 | 1.00 | 1.00 | **pass** (τ 0.94) |
+| funding_as_thesis | `noul_breach` | 0.78 | 0.89 | 0.67 | fail |
+| stop_optional | `noul_breach` | 1.00 | 0.89 | 0.83 | fail |
+
+Nothing was wired: the rule requires every target to pass, and only the news-veto rule does. The
+guard target is the weakest — the model ranks sentences reasonably (AUC 0.93 on the whole set) but
+cannot separate "the engine enforces this" from "this is a trading rule", which is the judgment
+the gate needs. `funding_as_thesis` and `stop_optional` fail only on the whole-body cases, where
+negation ("never the thesis", "the guard owns the stop") flips the answer.
+
+Two facts worth keeping in view: the probabilities are compressed and uncalibrated (the news rule
+needs τ 0.94 to separate clean from breaching text), so AUC is the only number that means
+anything; and the 4-case per-rule holdout is small, so even the one pass is weak evidence.
