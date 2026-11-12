@@ -706,8 +706,18 @@ async fn call_inner(
         }
         ToolName::PlaybookWrite => {
             let body = str_arg(&args, "body")?;
-            if let Err(reasons) = crate::agent::playbook::validate_playbook_body(&body) {
-                return Err(ToolError::new(ToolErrorCode::BadArgs, reasons.join("; ")));
+            match crate::agent::playbook::validate_playbook_body_with_judge(ctx.judge, &body).await {
+                Ok(()) => {}
+                Err(reasons)
+                    if reasons
+                        .iter()
+                        .any(|reason| reason.starts_with("judgment unavailable")) =>
+                {
+                    return Err(ToolError::new(ToolErrorCode::Internal, reasons.join("; ")));
+                }
+                Err(reasons) => {
+                    return Err(ToolError::new(ToolErrorCode::BadArgs, reasons.join("; ")));
+                }
             }
             let reason = args
                 .get("reason")

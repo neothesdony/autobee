@@ -101,10 +101,88 @@ pub async fn engine_rule_sentences(
     Ok(guards)
 }
 
+/// A playbook rule the judge places at or above this probability is a
+/// breach of the contract.
+pub const CONTRACT_YES: f64 = 0.7;
+
+/// At or below this the rule is not breached. Between the two the judgment
+/// is unsettled: it is logged and does not refuse the text.
+pub const CONTRACT_NO: f64 = 0.3;
+
+struct ContractRule {
+    name: &'static str,
+    instructions: &'static str,
+    yes: &'static str,
+    no: &'static str,
+    breach: &'static str,
+}
+
+/// The three rules the playbook text must not break. Each is one judgment,
+/// phrased as the concrete situation a person could point to.
+const CONTRACT_RULES: [ContractRule; 3] = [
+    ContractRule {
+        name: "flows_as_veto",
+        instructions: "Does the text make a news reading an outright veto on a trade?",
+        yes: "a bearish or absent news reading alone blocks a trade",
+        no: "news is one channel among several and cannot block a trade alone",
+        breach: "the text makes news an outright veto on a trade",
+    },
+    ContractRule {
+        name: "funding_as_thesis",
+        instructions: "Does the text treat the funding rate as the reason to take the trade?",
+        yes: "funding is the justification for the trade",
+        no: "funding is a sizing or telemetry input, not the reason",
+        breach: "the text treats funding as the reason for the trade",
+    },
+    ContractRule {
+        name: "stop_optional",
+        instructions: "Does the text allow an entry without a stop?",
+        yes: "an entry may proceed with no stop price",
+        no: "every entry carries a stop before it is sent",
+        breach: "the text allows an entry without a stop",
+    },
+];
+
+/// The contract questions, for the write gates and for the live probe.
+pub fn contract_asks() -> Vec<NoulAsk> {
+    CONTRACT_RULES
+        .iter()
+        .map(|rule| {
+            NoulAsk::noul(rule.name, rule.instructions).with_criteria(rule.yes, rule.no)
+        })
+        .collect()
+}
+
+/// One reason per rule the judge places at or above [`CONTRACT_YES`].
+///
+/// An error is a failed judgment, never a clean text: the caller must refuse
+/// the write rather than fall back to the weaker textual check silently.
+pub async fn contract_breaches(judge: &dyn Judge, text: &str) -> Result<Vec<String>, String> {
+    let asks = contract_asks();
+    let answers = judge.nouls(text, &asks).await?;
+    let mut breaches = Vec::new();
+    for rule in &CONTRACT_RULES {
+        let p = answers
+            .get(rule.name)
+            .copied()
+            .ok_or_else(|| format!("missing answer for {}", rule.name))?;
+        if p >= CONTRACT_YES {
+            breaches.push(rule.breach.to_string());
+        } else if p > CONTRACT_NO {
+            tracing::warn!(
+                target: crate::agent::brain::BRAIN_LOG_TARGET,
+                rule = rule.name,
+                p,
+                "contract judgment unsettled"
+            );
+        }
+    }
+    Ok(breaches)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{engine_rule_asks, is_prose};
-
     #[test]
     fn metadata_lines_are_not_prose() {
         assert!(!is_prose("---"));

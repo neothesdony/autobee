@@ -1945,7 +1945,10 @@ impl QueenLoop {
                 tracing::debug!("evolution proposal was empty");
                 return;
             }
-            if let Err(reasons) = crate::agent::playbook::validate_playbook_body(&body) {
+            if let Err(reasons) =
+                crate::agent::playbook::validate_playbook_body_with_judge(self.judge.as_deref(), &body)
+                    .await
+            {
                 let text = format!("playbook proposal rejected: {}", reasons.join("; "));
                 let _ = self
                     .memory

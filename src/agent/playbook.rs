@@ -78,3 +78,21 @@ pub fn validate_playbook_body(body: &str) -> Result<(), Vec<String>> {
         Err(reasons)
     }
 }
+
+/// The full contract: the textual checks, then — when a judge is wired —
+/// the judged rules. A judge failure refuses the body: this text gates
+/// money, and a silent fallback to the weaker check is worse than a refusal.
+pub async fn validate_playbook_body_with_judge(
+    judge: Option<&dyn crate::agent::perception::Judge>,
+    body: &str,
+) -> Result<(), Vec<String>> {
+    validate_playbook_body(body)?;
+    let Some(judge) = judge else {
+        return Ok(());
+    };
+    match crate::agent::questions::contract_breaches(judge, body).await {
+        Ok(reasons) if reasons.is_empty() => Ok(()),
+        Ok(reasons) => Err(reasons),
+        Err(err) => Err(vec![format!("judgment unavailable: {err}")]),
+    }
+}
