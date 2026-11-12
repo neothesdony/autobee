@@ -93,6 +93,30 @@ impl VenueView for LedgerVenue<'_> {
 
 
 impl QueenLoop {
+    /// The mark for `coin`, fetched on demand when the watchlist sweep has
+    /// not covered it. A coin the Queen can name can be priced; a coin the
+    /// venue cannot mark is refused, never guessed.
+    pub(crate) async fn ensure_mark(
+        &self,
+        coin: &str,
+        marks: &mut HashMap<String, Decimal>,
+    ) -> Result<Decimal, String> {
+        if let Some(mark) = marks.get(coin).copied() {
+            return Ok(mark);
+        }
+        let Some(market) = self.market.as_deref() else {
+            return Err("no market feed".into());
+        };
+        let ticker = market.ticker(coin).await.map_err(|e| e.to_string())?;
+        let mark = ticker.mark.ok_or_else(|| format!("no mark for {coin}"))?;
+        if mark <= Decimal::ZERO {
+            return Err(format!("non-positive mark for {coin}"));
+        }
+        self.marks.write().await.insert(coin.to_string(), mark);
+        marks.insert(coin.to_string(), mark);
+        Ok(mark)
+    }
+
     pub(crate) async fn execute_actions(&self, decision: &QueenDecision, env: ExecEnv<'_>) {
         let venue = env.venue;
         let margin = env.margin;
@@ -114,7 +138,7 @@ impl QueenLoop {
         // one that is too low refuses a trade the guard's close just
         // funded. Reading the ledger here keeps the caller's figure only
         // as the baseline it is.
-        let marks = self.marks.read().await.clone();
+        let mut marks = self.marks.read().await.clone();
         let margin_now = self.ledger.read().await.free_margin(&marks);
         let mut remaining = margin + (margin_now - margin_at_start);
         tracing::debug!(
@@ -417,7 +441,7 @@ impl QueenLoop {
                 .and_then(|c| marks.get(c))
                 .copied()
                 .unwrap_or_default();
-            let risk = RiskContext {
+            let mut risk = RiskContext {
                 equity,
                 mark,
                 max_risk_pct: risk_cap,
@@ -430,14 +454,45 @@ impl QueenLoop {
                 slip_bps: self.cfg.slip_bps,
                 funding_bps: self.cfg.funding_bps,
             };
-            match physical_validate(
+            let mut validated = physical_validate(
                 intent.clone(),
                 &venue_view,
                 open_count,
                 self.cfg.max_positions,
                 &view,
                 &risk,
-            ) {
+            );
+            // New risk needs a price. The watchlist sweep covers the coins it
+            // watches, but the Queen may name any coin in the universe. The
+            // physical layer reports the missing mark only after every cheaper
+            // refusal has had its turn, so the retry here never masks a
+            // position cap or a malformed intent behind a price fetch.
+            if matches!(validated, Err(RejectReason::MissingMark)) {
+                if let Some(coin) = intent.coin.as_deref() {
+                    match self.ensure_mark(coin, &mut marks).await {
+                        Ok(mark) => {
+                            risk.mark = mark;
+                            validated = physical_validate(
+                                intent.clone(),
+                                &venue_view,
+                                open_count,
+                                self.cfg.max_positions,
+                                &view,
+                                &risk,
+                            );
+                        }
+                        Err(err) => {
+                            self.record_code_veto(
+                                coin,
+                                &format!("missing_mark: {err}"),
+                                decision_id,
+                            );
+                            continue;
+                        }
+                    }
+                }
+            }
+            match validated {
                 Ok(mut clamped) => {
                     tracing::debug!(
                         cycle = round,

@@ -190,6 +190,9 @@ pub enum RejectReason {
     /// An open or add did not name a stop. New risk without a stop is an
     /// unbounded loss.
     MissingStop,
+    /// An open or add has no price to size against. The mark feed has not
+    /// covered this coin yet; it is not a malformed intent.
+    MissingMark,
     /// The loss from entry to the declared stop exceeds the risk cap.
     RiskTooHigh,
     /// The round-trip cost is too large a share of the distance to the stop.
@@ -210,6 +213,7 @@ impl RejectReason {
             Self::NoPosition => "no_position",
             Self::AddWithoutPosition => "add_without_position",
             Self::MissingStop => "missing_stop",
+            Self::MissingMark => "missing_mark",
             Self::RiskTooHigh => "risk_too_high",
             Self::CostTooHigh => "cost_too_high",
         }
@@ -298,7 +302,11 @@ pub fn physical_validate(
 
         // The stop is required, and the loss it implies is capped. This is the
         // only place the account's equity and the coin's mark meet the intent,
-        // so it is the only place risk can be priced.
+        // so it is the only place risk can be priced. A missing mark is its
+        // own refusal: the intent is well formed and the feed is behind.
+        if risk.mark <= Decimal::ZERO {
+            return Err(RejectReason::MissingMark);
+        }
         let stop = intent.stop_px.ok_or(RejectReason::MissingStop)?;
         let side = intent.side.ok_or(RejectReason::BadIntent)?;
         let existing_notional = risk.position_notional.ok_or(RejectReason::MissingStop)?;
