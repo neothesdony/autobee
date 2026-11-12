@@ -343,92 +343,17 @@ impl QueenLoop {
                                 continue;
                             }
                         }
-                        // The quorum says the evidence agrees on the side;
-                        // it does not say the entry is priced at a sane
-                        // point in the range. A short at the 1h low and a
-                        // long at the 1h high are chases into the extreme,
-                        // which is the losing shape in the live record:
-                        // every 1h downtrend at the range bottom cleared
-                        // the quorum while the market rallied.
-                        // No range reading is not "not a chase". It is
-                        // absent evidence on the one dimension that decides
-                        // whether the entry is priced sanely, so the gate
-                        // refuses new risk instead of waving it through.
+                        // A coin with no 1h position is missing the
+                        // reading the selection rules price entries
+                        // against. When the approved playbook requires
+                        // one, the gate refuses new risk rather than
+                        // waving the blind entry through.
                         if gate.require_range_reading
                             && sizing::missing_range_veto(memos, &coin, true)
                         {
                             self.record_code_veto(
                                 &coin,
                                 "evidence veto: range reading missing",
-                                decision_id,
-                            );
-                            continue;
-                        }
-                        let side = intent.side.unwrap_or(Side::Long);
-                        // v9 as written, enforced: a short under 0.25 needs a
-                        // completed 1h close below the prior 20-bar low on 1.5x
-                        // volume. Above the floor there is no short-side chase
-                        // gate; longs keep it at 0.80. The approved playbook is
-                        // the authority here, not an env switch.
-                        let extreme = if side == Side::Short {
-                            match sizing::range_reading(&coin, memos) {
-                                Some(pos) if pos < gate.short_floor => {
-                                    let now_ms = chrono::Utc::now().timestamp_millis();
-                                    let confirmed = match &self.market {
-                                        Some(market) => match market
-                                            .candles(&coin, "1h", 200)
-                                            .await
-                                        {
-                                            Ok(candles) => {
-                                                levels::breakdown_confirmed(
-                                                    &candles,
-                                                    now_ms,
-                                                    &gate,
-                                                )
-                                            }
-                                            Err(err) => {
-                                                tracing::warn!(
-                                                    coin = %coin,
-                                                    %err,
-                                                    "breakdown check: candle fetch failed; refusing the short"
-                                                );
-                                                false
-                                            }
-                                        },
-                                        None => false,
-                                    };
-                                    (!confirmed).then_some(pos)
-                                }
-                                // No reading is not "not a chase"; refuse.
-                                // It is recorded under its own text so the gate
-                                // summary counts a missing reading, not a range
-                                // extreme the market never printed.
-                                None => {
-                                    self.record_code_veto(
-                                        &coin,
-                                        "evidence veto: range reading missing (v9 short floor)",
-                                        decision_id,
-                                    );
-                                    continue;
-                                }
-                                Some(_) => None,
-                            }
-                        } else {
-                            sizing::chase_into_range(
-                                &coin,
-                                memos,
-                                Side::Long,
-                                0.0,
-                                gate.chase_high,
-                            )
-                        };
-                        if let Some(pos) = extreme {
-                            let label = if side == Side::Short { "short" } else { "long" };
-                            self.record_code_veto(
-                                &coin,
-                                &format!(
-                                    "evidence veto: {label} at the range extreme ({pos:.2})"
-                                ),
                                 decision_id,
                             );
                             continue;

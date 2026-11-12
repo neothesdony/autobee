@@ -3507,238 +3507,7 @@ async fn the_same_gap_produces_stable_alert_text() {
     );
 }
 
-/// Two channels support a short and the price-structure worker reports where
-/// in the 1h range the entry sits.
-struct RangeChaseShorts {
-    range_pos_1h: f64,
-}
-
-#[async_trait]
-impl autobees::agent::workers::WorkerService for RangeChaseShorts {
-    async fn spawn(
-        &self,
-        spec: autobees::agent::workers::WorkerSpec,
-        _ctx: &ToolCtx<'_>,
-    ) -> autobees::agent::workers::WorkerMemo {
-        let numbers = match spec.name.as_str() {
-            "price-structure" => HashMap::from([
-                ("trend".to_string(), -1.0),
-                ("range_pos_1h".to_string(), self.range_pos_1h),
-            ]),
-            "positioning" => HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
-            _ => HashMap::from([("news_sentiment".to_string(), -1.0), ("mentions".to_string(), 3.0)]),
-        };
-        autobees::agent::workers::WorkerMemo {
-            name: spec.name,
-            findings: "stub".into(),
-            numbers,
-            confidence: 0.8,
-            coin: spec.coin,
-            ..Default::default()
-        }
-    }
-}
-
-/// A 1h tape with a volume-confirmed breakdown (or a wick, when `confirmed`
-/// is false) on its last completed bar.
-struct BreakdownMarket {
-    confirmed: bool,
-}
-
-#[async_trait]
-impl MarketApi for BreakdownMarket {
-    async fn candles(
-        &self,
-        _symbol: &str,
-        _interval: &str,
-        _limit: usize,
-    ) -> Result<Vec<Candle>, ExchangeError> {
-        let now = chrono::Utc::now().timestamp_millis();
-        let flat = || Candle {
-            open_time: now - 48 * 3_600_000,
-            open: Decimal::from(100),
-            high: Decimal::from(100),
-            low: Decimal::from(100),
-            close: Decimal::from(100),
-            volume: Decimal::from(100),
-            quote_volume: Decimal::from(100),
-            taker_buy_quote_volume: Decimal::from(50),
-        };
-        let mut bars = vec![flat(); 21];
-        let mut trigger = flat();
-        trigger.open_time = now - 2 * 3_600_000;
-        trigger.low = Decimal::from(98);
-        trigger.close = if self.confirmed {
-            Decimal::from(98)
-        } else {
-            Decimal::from(100)
-        };
-        trigger.volume = Decimal::from(200);
-        bars.push(trigger);
-        Ok(bars)
-    }
-
-    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
-        Ok(Vec::new())
-    }
-
-    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
-        Ok(Funding {
-            rate: Decimal::ZERO,
-        })
-    }
-
-    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
-        Ok(Decimal::ZERO)
-    }
-
-    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
-        Err(ExchangeError::Other("unused".into()))
-    }
-
-    async fn quote_volumes(&self) -> Result<HashMap<String, Decimal>, ExchangeError> {
-        Ok(HashMap::new())
-    }
-}
-
-fn v9_cycle(
-    range_pos_1h: f64,
-    confirmed: bool,
-) -> (Arc<Memory>, Arc<RecordingExec>, QueenLoop) {
-    let memory = Arc::new(Memory::in_memory().unwrap());
-    let exec = Arc::new(RecordingExec {
-        orders: Mutex::new(Vec::new()),
-        decisions_at_call: Mutex::new(Vec::new()),
-        memory: memory.clone(),
-        price: Decimal::from(100),
-    });
-    let queen = build(
-        memory.clone(),
-        Box::new(FakeMaker(QueenDecision {
-            actions: vec![open_short(50)],
-            rationale: "short".into(),
-        })),
-        exec.clone(),
-        true,
-    )
-    .with_workers(Arc::new(RangeChaseShorts { range_pos_1h }))
-    .with_market(Arc::new(BreakdownMarket { confirmed }));
-    (memory, exec, queen)
-}
-
-#[tokio::test]
-async fn a_v9_breakdown_admits_a_short_under_the_floor() {
-    let (_memory, exec, queen) = v9_cycle(0.09, true);
-    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-    assert_eq!(
-        exec.orders.lock().unwrap().len(),
-        1,
-        "a confirmed breakdown is the playbook's exception"
-    );
-}
-
-#[tokio::test]
-async fn a_v9_short_without_a_breakdown_is_refused() {
-    let (memory, exec, queen) = v9_cycle(0.09, false);
-    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-    assert!(exec.orders.lock().unwrap().is_empty());
-    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
-    assert!(
-        vetoes.iter().any(|e| e.text.contains("range extreme")),
-        "{vetoes:?}"
-    );
-}
-
-fn playbook_with_floor(floor: f64) -> Playbook {
-    Playbook {
-        version: 10,
-        body: format!(
-            "---\nselection.short_floor: {floor}\n---\n\
-             ## edge_thesis\nx\n## risk_model\nx\n## selection\nx\n\
-             ## invalidation\nx\n## tool_preferences\nx\n"
-        ),
-        reason: "owner approved".into(),
-        created: 1,
-        active: true,
-    }
-}
-
-#[tokio::test]
-async fn an_approved_playbook_changes_the_gate_without_a_flag() {
-    let (memory, exec, queen) = v9_cycle(0.09, false);
-    memory
-        .save_playbook_version(&playbook_with_floor(0.05))
-        .unwrap();
-
-    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-
-    assert_eq!(
-        exec.orders.lock().unwrap().len(),
-        1,
-        "0.09 sits above the approved 0.05 floor, so the short belongs in the book"
-    );
-}
-
-fn range_chase_cycle(
-    range_pos_1h: f64,
-) -> (Arc<Memory>, Arc<RecordingExec>, QueenLoop) {
-    let memory = Arc::new(Memory::in_memory().unwrap());
-    let exec = Arc::new(RecordingExec {
-        orders: Mutex::new(Vec::new()),
-        decisions_at_call: Mutex::new(Vec::new()),
-        memory: memory.clone(),
-        price: Decimal::from(100),
-    });
-    let queen = build(
-        memory.clone(),
-        Box::new(FakeMaker(QueenDecision {
-            actions: vec![open_short(50)],
-            rationale: "short".into(),
-        })),
-        exec.clone(),
-        true,
-    )
-    .with_workers(Arc::new(RangeChaseShorts { range_pos_1h }));
-    (memory, exec, queen)
-}
-
-#[tokio::test]
-async fn a_short_at_the_range_low_is_vetoed() {
-    let (memory, exec, queen) = range_chase_cycle(0.09);
-
-    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-
-    assert!(
-        exec.orders.lock().unwrap().is_empty(),
-        "the chase must not be placed"
-    );
-    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
-    assert!(
-        vetoes.iter().any(|e| e.text.contains("range extreme")),
-        "the veto must name the range: {vetoes:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_short_mid_range_is_not_vetoed() {
-    let (memory, exec, queen) = range_chase_cycle(0.35);
-
-    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-
-    assert_eq!(
-        exec.orders.lock().unwrap().len(),
-        1,
-        "a mid-range short is entitled to be placed"
-    );
-    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
-    assert!(
-        !vetoes.iter().any(|e| e.text.contains("range extreme")),
-        "{vetoes:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_missing_range_reading_vetoes_a_short() {
+fn missing_range_cycle() -> (Arc<Memory>, Arc<RecordingExec>, QueenLoop) {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -3756,13 +3525,45 @@ async fn a_missing_range_reading_vetoes_a_short() {
         true,
     )
     .with_workers(Arc::new(MissingRangeWorkers));
+    (memory, exec, queen)
+}
 
+fn playbook_requiring_range() -> Playbook {
+    Playbook {
+        version: 10,
+        body: "---\nselection.require_range_reading: true\n---\n\
+             ## edge_thesis\nx\n## risk_model\nx\n## selection\nx\n\
+             ## invalidation\nx\n## tool_preferences\nx\n"
+            .into(),
+        reason: "owner approved".into(),
+        created: 1,
+        active: true,
+    }
+}
+
+#[tokio::test]
+async fn the_approved_playbook_decides_whether_a_missing_reading_vetoes() {
+    let (_memory, exec, queen) = missing_range_cycle();
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-
     assert_eq!(
         exec.orders.lock().unwrap().len(),
-        0,
-        "absent range evidence must refuse new risk"
+        1,
+        "the default block does not require a range reading"
+    );
+
+    let (memory, exec, queen) = missing_range_cycle();
+    memory
+        .save_playbook_version(&playbook_requiring_range())
+        .unwrap();
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "an approved playbook requiring a reading refuses the blind entry"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes.iter().any(|e| e.text.contains("range reading missing")),
+        "{vetoes:?}"
     );
 }
 
@@ -4992,169 +4793,6 @@ async fn an_avax_like_named_coin_opens_with_15m_reclaim_and_mark() {
 fn risk_of(req: &OrderReq, mark: Decimal, stop: Decimal) -> Decimal {
     let distance = (mark - stop).abs();
     req.qty * distance
-}
-
-/// SOL 2026-11-11 22:53, as the live tape printed it: the last completed 1h
-/// close was 84.51, the prior 20-bar low 82.23, and the trigger bar traded
-/// 0.60x the volume baseline. There was no breakdown, so the short floor
-/// stands.
-struct SolShortMarket;
-
-#[async_trait]
-impl MarketApi for SolShortMarket {
-    async fn candles(
-        &self,
-        symbol: &str,
-        interval: &str,
-        _limit: usize,
-    ) -> Result<Vec<Candle>, ExchangeError> {
-        if symbol != "SOLUSDT" {
-            return Ok(Vec::new());
-        }
-        let now = chrono::Utc::now().timestamp_millis();
-        let bars = if interval == "1h" {
-            (0..21)
-                .map(|i| {
-                    let trigger = i == 20;
-                    let (close, volume) = if trigger {
-                        (Decimal::new(8451, 2), Decimal::from(60))
-                    } else {
-                        (Decimal::new(8400, 2), Decimal::from(100))
-                    };
-                    Candle {
-                        open_time: now - i64::from(21 - i) * 3_600_000,
-                        open: close,
-                        high: close + Decimal::ONE,
-                        low: Decimal::new(8223, 2),
-                        close,
-                        volume,
-                        quote_volume: Decimal::ZERO,
-                        taker_buy_quote_volume: Decimal::ZERO,
-                    }
-                })
-                .collect()
-        } else {
-            (0..30)
-                .map(|i| {
-                    let close = Decimal::new(8451, 2);
-                    Candle {
-                        open_time: now - i64::from(30 - i) * 900_000,
-                        open: close,
-                        high: close + Decimal::ONE,
-                        low: close - Decimal::ONE,
-                        close,
-                        volume: Decimal::from(100),
-                        quote_volume: Decimal::ZERO,
-                        taker_buy_quote_volume: Decimal::ZERO,
-                    }
-                })
-                .collect()
-        };
-        Ok(bars)
-    }
-
-    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
-        Ok(Vec::new())
-    }
-
-    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
-        Ok(Funding {
-            rate: Decimal::ZERO,
-        })
-    }
-
-    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
-        Ok(Decimal::ZERO)
-    }
-
-    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
-        Ok(Ticker {
-            last: Decimal::new(8451, 2),
-            mark: Some(Decimal::new(8451, 2)),
-        })
-    }
-}
-
-/// Flow and price structure both support the short at the range bottom.
-struct SolShortWorkers;
-
-#[async_trait]
-impl autobees::agent::workers::WorkerService for SolShortWorkers {
-    async fn spawn(
-        &self,
-        spec: autobees::agent::workers::WorkerSpec,
-        _ctx: &ToolCtx<'_>,
-    ) -> autobees::agent::workers::WorkerMemo {
-        let numbers = match spec.name.as_str() {
-            "price-structure" => HashMap::from([
-                ("trend".to_string(), -1.0),
-                ("range_pos_1h".to_string(), 0.13),
-            ]),
-            "positioning" => HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
-            _ => HashMap::from([
-                ("news_sentiment".to_string(), -1.0),
-                ("mentions".to_string(), 3.0),
-            ]),
-        };
-        autobees::agent::workers::WorkerMemo {
-            name: spec.name,
-            findings: "stub".into(),
-            numbers,
-            confidence: 0.8,
-            coin: spec.coin,
-            ..Default::default()
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_v9_short_at_the_range_low_without_volume_breakdown_is_refused() {
-    let memory = Arc::new(Memory::in_memory().unwrap());
-    let exec = Arc::new(RecordingExec {
-        orders: Mutex::new(Vec::new()),
-        decisions_at_call: Mutex::new(Vec::new()),
-        memory: memory.clone(),
-        price: Decimal::new(8451, 2),
-    });
-    let queen = build(
-        memory.clone(),
-        Box::new(FakeMaker(QueenDecision {
-            actions: vec![QueenIntent {
-                action: Action::Open,
-                coin: Some("SOLUSDT".into()),
-                side: Some(Side::Short),
-                size_usd: Some(Decimal::from(100)),
-                leverage: Some(1.0),
-                stop_px: Some(Decimal::new(8600, 2)),
-                take_profit_px: None,
-                edge_class: EdgeClass::Funding,
-                thesis: "range low".into(),
-                invalidation: "reclaim".into(),
-                confidence: 0.6,
-                evidence: Vec::new(),
-            }],
-            rationale: "sol short".into(),
-        })),
-        exec.clone(),
-        true,
-    )
-    .with_workers(Arc::new(SolShortWorkers))
-    .with_market(Arc::new(SolShortMarket));
-    *queen.ledger.write().await = local_book(1_000, Vec::new());
-
-    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-
-    assert!(
-        exec.orders.lock().unwrap().is_empty(),
-        "a 0.13 short with no volume breakdown is still refused"
-    );
-    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
-    assert!(
-        vetoes
-            .iter()
-            .any(|e| e.text.contains("range extreme")),
-        "{vetoes:?}"
-    );
 }
 
 /// A 1h feed that fails while the 15m tape confirms. The code cannot prove

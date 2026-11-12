@@ -248,9 +248,6 @@ Return ONLY a Markdown playbook body, no prose before or after.
 Start with the parameter block the code reads. Every key is required; use the
 current values unless the evidence moved them:
 ---
-selection.short_floor: <0..1>
-selection.chase_high: <0..1>
-selection.prior_low_bars: <1..500>
 selection.volume_bars: <1..500>
 selection.volume_ratio: <1..10>
 selection.require_range_reading: <true|false>
