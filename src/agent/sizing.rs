@@ -323,6 +323,17 @@ pub fn structure_1h_lower_lows(memos: &[WorkerMemo], coin: &str) -> bool {
     })
 }
 
+/// True when the 1h structure memo says the reading could not be taken at
+/// all. The veto text differs: a feed that is down is not falling structure.
+#[must_use]
+pub fn structure_1h_unknown(memos: &[WorkerMemo], coin: &str) -> bool {
+    memos.iter().any(|m| {
+        m.coin == coin
+            && m.name == "structure-1h"
+            && m.numbers.get("unknown").is_some_and(|v| *v > 0.0)
+    })
+}
+
 /// The directional sign of a reported funding rate, from the longs' point of
 /// view.
 ///

@@ -450,7 +450,31 @@ impl QueenLoop {
         let now = chrono::Utc::now().timestamp_millis();
         let mut out = Vec::new();
         for coin in coins {
-            let hourly = market.candles(coin, "1h", 50).await.unwrap_or_default();
+            let hourly = match market.candles(coin, "1h", 50).await {
+                Ok(candles) => candles,
+                Err(err) => {
+                    // No 1h reading means the code cannot prove this coin is
+                    // not still making lower lows. A missing veto is not the
+                    // absence of the condition, so the long is refused.
+                    tracing::warn!(
+                        coin = %coin,
+                        %err,
+                        "structure: 1h fetch failed; refusing new longs"
+                    );
+                    out.push(WorkerMemo {
+                        name: "structure-1h".into(),
+                        findings: format!("1h structure unreadable: {err}"),
+                        numbers: HashMap::from([
+                            ("lower_lows".to_string(), 1.0),
+                            ("unknown".to_string(), 1.0),
+                        ]),
+                        confidence: 1.0,
+                        coin: coin.clone(),
+                        ..Default::default()
+                    });
+                    continue;
+                }
+            };
             let hourly = crate::market::candles::completed_bars(&hourly, now);
             let lower = crate::agent::playbook_review::lower_lows(hourly);
             if lower >= levels::MIN_LOWER_LOWS_1H {

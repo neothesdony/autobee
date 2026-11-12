@@ -302,14 +302,16 @@ pub fn physical_validate(
 
         // The stop is required, and the loss it implies is capped. This is the
         // only place the account's equity and the coin's mark meet the intent,
-        // so it is the only place risk can be priced. A missing mark is its
-        // own refusal: the intent is well formed and the feed is behind.
-        if risk.mark <= Decimal::ZERO {
-            return Err(RejectReason::MissingMark);
-        }
+        // so it is the only place risk can be priced.
         let stop = intent.stop_px.ok_or(RejectReason::MissingStop)?;
         let side = intent.side.ok_or(RejectReason::BadIntent)?;
         let existing_notional = risk.position_notional.ok_or(RejectReason::MissingStop)?;
+        // A missing mark is its own refusal: the intent is well formed and the
+        // feed is behind. It is checked after the cheap structural refusals so
+        // a malformed entry still reports what is actually wrong with it.
+        if risk.mark <= Decimal::ZERO {
+            return Err(RejectReason::MissingMark);
+        }
         // The entry re-arms the whole position at this intent's stop, so the
         // cap is the loss the enlarged position would take at that stop. Pricing
         // the old position at its old stop under-counts an add that widens it.

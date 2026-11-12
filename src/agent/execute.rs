@@ -266,11 +266,12 @@ impl QueenLoop {
                     if intent.side == Some(Side::Long)
                         && sizing::structure_1h_lower_lows(memos, &coin)
                     {
-                        self.record_code_veto(
-                            &coin,
-                            "evidence veto: 1h structure is still making lower lows",
-                            decision_id,
-                        );
+                        let text = if sizing::structure_1h_unknown(memos, &coin) {
+                            "evidence veto: 1h structure could not be read; refusing new longs"
+                        } else {
+                            "evidence veto: 1h structure is still making lower lows"
+                        };
+                        self.record_code_veto(&coin, text, decision_id);
                         continue;
                     }
                     // With no worker service at all there is no sensing to

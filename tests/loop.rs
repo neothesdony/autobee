@@ -5156,3 +5156,95 @@ async fn a_v9_short_at_the_range_low_without_volume_breakdown_is_refused() {
         "{vetoes:?}"
     );
 }
+
+/// A 1h feed that fails while the 15m tape confirms. The code cannot prove
+/// the 1h structure is not making lower lows, so it must refuse the long.
+struct FailingHourlyMarket;
+
+#[async_trait]
+impl MarketApi for FailingHourlyMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        if interval == "1h" {
+            return Err(ExchangeError::Other("1h down".into()));
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        Ok((0..30)
+            .map(|i| {
+                let low = 100 + i;
+                let volume = if i == 29 { 200 } else { 100 };
+                Candle {
+                    open_time: now - i64::from(30 - i) * 900_000,
+                    open: Decimal::from(low),
+                    high: Decimal::from(low + 1),
+                    low: Decimal::from(low),
+                    close: Decimal::from(low),
+                    volume: Decimal::from(volume),
+                    quote_volume: Decimal::ZERO,
+                    taker_buy_quote_volume: Decimal::ZERO,
+                }
+            })
+            .collect())
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(100),
+            mark: Some(Decimal::from(100)),
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_1h_feed_refuses_a_long() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(10)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(FlowOnlyWorkers))
+    .with_market(Arc::new(FailingHourlyMarket));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "an unreadable 1h structure must fail closed"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 10).unwrap();
+    assert!(
+        vetoes
+            .iter()
+            .any(|entry| entry.text.contains("1h structure could not be read")),
+        "{vetoes:?}"
+    );
+}
