@@ -280,17 +280,21 @@ pub(crate) fn higher_lows(candles: &[Candle]) -> usize {
 
 /// The last completed bar's volume over the mean of the ten before it.
 pub(crate) fn volume_ratio(candles: &[Candle]) -> f64 {
+    volume_ratio_with(candles, 10)
+}
+
+/// The last completed bar's volume over the mean of `baseline_bars` before
+/// it. The v9 long confirmation reads a configurable baseline; the review
+/// tape keeps the ten-bar one.
+pub fn volume_ratio_with(candles: &[Candle], baseline_bars: usize) -> f64 {
     let Some(last) = candles.last() else {
         return 0.0;
     };
-    let Some(previous) = candles.get(..candles.len().saturating_sub(1)) else {
-        return 0.0;
-    };
-    if previous.is_empty() {
+    let start = candles.len().saturating_sub(1 + baseline_bars);
+    let window = &candles[start..candles.len().saturating_sub(1)];
+    if window.is_empty() {
         return 0.0;
     }
-    let start = previous.len().saturating_sub(10);
-    let window = &previous[start..];
     let mean = window.iter().map(|c| as_f64(c.volume)).sum::<f64>() / window.len() as f64;
     if mean <= 0.0 {
         0.0
@@ -299,13 +303,37 @@ pub(crate) fn volume_ratio(candles: &[Candle]) -> f64 {
     }
 }
 
+/// The trailing run of strictly falling completed-bar lows.
+pub fn lower_lows(candles: &[Candle]) -> usize {
+    let mut run = 0;
+    for pair in candles.windows(2).rev() {
+        if pair[1].low < pair[0].low {
+            run += 1;
+        } else {
+            break;
+        }
+    }
+    run
+}
+
 /// Fetch both timeframes per coin and reduce them to the table the model
 /// reads. One failed fetch leaves that side blank; it does not drop the coin.
 pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow> {
     let mut rows = Vec::with_capacity(coins.len());
+    let now_ms = chrono::Utc::now().timestamp_millis();
     for coin in coins {
         let hourly = market.candles(coin, "1h", 100).await.unwrap_or_default();
         let quarter = market.candles(coin, "15m", 50).await.unwrap_or_default();
+        // The venue returns the bar still forming last. Every reading below
+        // would be a reading of a half-formed bar, so both timeframes are cut
+        // to their completed windows once, here.
+        let hourly =
+            crate::market::candles::completed_bars(&hourly, now_ms);
+        let quarter = crate::market::candles::completed_bars_with(
+            &quarter,
+            now_ms,
+            crate::market::candles::FIFTEEN_MIN_MS,
+        );
 
         let closes_1h: Vec<Decimal> = hourly.iter().map(|c| c.close).collect();
         let closes_15m: Vec<Decimal> = quarter.iter().map(|c| c.close).collect();
@@ -333,12 +361,12 @@ pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow
                 .zip(ema_1h)
                 .and_then(|(close, average)| pct_change(close, average)),
             slope_1h_pct: slope_1h,
-            range_1h: range_position(&hourly).map(as_f64),
+            range_1h: range_position(hourly).map(as_f64),
             vs_ema_15m_pct: last_15m
                 .zip(ema_15m)
                 .and_then(|(close, average)| pct_change(close, average)),
-            higher_lows_15m: higher_lows(&quarter),
-            volume_ratio_15m: volume_ratio(&quarter),
+            higher_lows_15m: higher_lows(quarter),
+            volume_ratio_15m: volume_ratio(quarter),
             funding,
         });
     }

@@ -14,7 +14,7 @@
 use rust_decimal::Decimal;
 
 use crate::exchange::types::Candle;
-use crate::market::candles::completed_bars;
+use crate::market::candles::{FIFTEEN_MIN_MS, completed_bars, completed_bars_with};
 
 /// How many completed bars define the prior low.
 pub const PRIOR_LOW_BARS: usize = 20;
@@ -28,6 +28,12 @@ pub const V9_SHORT_FLOOR: f64 = 0.25;
 /// high. The short side is governed by `short_floor`, not by a flat chase
 /// threshold.
 pub const CHASE_HIGH: f64 = 0.80;
+/// The EMA the v9 long confirmation reclaims.
+pub const RECLAIM_EMA_BARS: usize = 20;
+/// How many strictly rising completed 15m lows the confirmation needs.
+pub const MIN_HIGHER_LOWS: usize = 2;
+/// How many strictly falling completed 1h lows refuse a new long.
+pub const MIN_LOWER_LOWS_1H: usize = 2;
 
 /// The gate numbers an approved playbook carries.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,8 +78,7 @@ pub fn prior_low(candles: &[Candle], now_ms: i64, bars: usize) -> Option<Decimal
 /// True when the last completed bar closed below the prior low on at least
 /// `params.volume_ratio` times the volume baseline.
 #[must_use]
-pub fn breakdown_confirmed(candles: &[Candle], now_ms: i64, params: &GateParams) -> bool {
-    let completed = completed_bars(candles, now_ms);
+pub fn breakdown_confirmed(candles: &[Candle], now_ms: i64, params: &GateParams) -> bool {    let completed = completed_bars(candles, now_ms);
     let Some(trigger) = completed.last() else {
         return false;
     };
@@ -97,6 +102,36 @@ pub fn breakdown_confirmed(candles: &[Candle], now_ms: i64, params: &GateParams)
     }
     let ratio = Decimal::try_from(params.volume_ratio).unwrap_or(Decimal::ZERO);
     trigger.volume >= mean * ratio
+}
+
+/// True when the last completed 15m bar confirms the v9 long entry: a
+/// trailing run of strictly rising lows, a close above the 15m EMA20, and
+/// volume at least `params.volume_ratio` times the baseline.
+///
+/// A short history, a non-finite reading, or a failed fetch is `false`. The
+/// gate fails closed: a confirmation that cannot be computed is not a
+/// confirmation.
+#[must_use]
+pub fn reclaim_confirmed(candles: &[Candle], now_ms: i64, params: &GateParams) -> bool {
+    let completed = completed_bars_with(candles, now_ms, FIFTEEN_MIN_MS);
+    if completed.len() < RECLAIM_EMA_BARS + 1 || completed.len() < params.volume_bars + 1 {
+        return false;
+    }
+    let Some(trigger) = completed.last() else {
+        return false;
+    };
+    let closes: Vec<Decimal> = completed.iter().map(|c| c.close).collect();
+    let Some(ema) = crate::market::indicators::ema(&closes, RECLAIM_EMA_BARS) else {
+        return false;
+    };
+    if trigger.close <= ema {
+        return false;
+    }
+    if crate::agent::playbook_review::higher_lows(completed) < MIN_HIGHER_LOWS {
+        return false;
+    }
+    crate::agent::playbook_review::volume_ratio_with(completed, params.volume_bars)
+        >= params.volume_ratio
 }
 
 /// The body with the leading parameter block removed, so prose limits and
