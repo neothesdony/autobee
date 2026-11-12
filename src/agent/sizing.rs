@@ -71,7 +71,16 @@ pub fn would_veto_close(
 /// `/openInterest` calls seconds apart. Counting that as a vote let a
 /// seconds-apart tick supply the second agreement. Funding and open interest
 /// stay as sizing and telemetry inputs; they do not vote.
-const CHANNEL_KEYS: [(&str, &[&str]); 1] = [("flow", &["news_sentiment"])];
+///
+/// `structure-15m` is the v9 long confirmation, computed by the code from
+/// completed bars: a rising 15m low sequence, a close above the 15m EMA20,
+/// and expanding volume. It votes long when the reading is present and
+/// positive. The 1h lower-low reading is a veto, not a vote, and is not
+/// listed here.
+const CHANNEL_KEYS: [(&str, &[&str]); 2] = [
+    ("flow", &["news_sentiment"]),
+    ("structure-15m", &["reclaim"]),
+];
 
 /// The price-structure channel reports two readings, and they are
 /// complementary per side rather than competing: a long is supported by a
