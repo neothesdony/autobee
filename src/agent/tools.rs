@@ -576,6 +576,25 @@ async fn call_inner(
         ToolName::JournalWrite | ToolName::LessonWrite => {
             let text = str_arg(&args, "text")?;
             let coin = args.get("coin").and_then(Value::as_str);
+            // A lesson is a rule that enters the live prompt, so it carries
+            // the playbook's contract. A thought is not a rule and is not
+            // judged.
+            if name == ToolName::LessonWrite {
+                if let Some(judge) = ctx.judge {
+                    match crate::agent::questions::contract_breaches(judge, &text).await {
+                        Ok(reasons) if reasons.is_empty() => {}
+                        Ok(reasons) => {
+                            return Err(ToolError::new(ToolErrorCode::BadArgs, reasons.join("; ")));
+                        }
+                        Err(err) => {
+                            return Err(ToolError::new(
+                                ToolErrorCode::Internal,
+                                format!("judgment unavailable: {err}"),
+                            ));
+                        }
+                    }
+                }
+            }
             let kind = if name == ToolName::LessonWrite {
                 "lesson"
             } else {

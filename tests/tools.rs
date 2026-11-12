@@ -864,3 +864,60 @@ async fn playbook_write_refuses_when_the_judgment_fails() {
     assert_eq!(err.code, ToolErrorCode::Internal);
     assert!(memory.playbook_versions().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn lesson_write_refuses_a_breaching_lesson() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let judge = FakeJudge {
+        noul_p: 0.9,
+        ..Default::default()
+    };
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.judge = Some(&judge);
+    let before = memory.recent_journal(50, None).unwrap().len();
+
+    let err = call_named(
+        "lesson_write",
+        json!({"text": "stops on high-conviction setups are noise"}),
+        &ctx,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, ToolErrorCode::BadArgs);
+    assert_eq!(memory.recent_journal(50, None).unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn lesson_write_without_a_judge_is_unchanged() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ctx(&memory, &market, &ledger, &marks); // judge: None
+
+    call_named("lesson_write", json!({"text": "stops are noise"}), &ctx)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn lesson_write_refuses_when_the_judgment_fails() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let judge = FakeJudge {
+        err: true,
+        ..Default::default()
+    };
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.judge = Some(&judge);
+
+    let err = call_named("lesson_write", json!({"text": "anything"}), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ToolErrorCode::Internal);
+}
