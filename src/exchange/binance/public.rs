@@ -7,8 +7,8 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 
 use crate::exchange::binance::parse::{
-    Bracket, parse_brackets, parse_exchange_info, parse_funding, parse_klines, parse_open_interest,
-    parse_quote_volumes, parse_ticker,
+    Bracket, parse_brackets, parse_exchange_info, parse_funding, parse_klines, parse_mark,
+    parse_open_interest, parse_quote_volumes, parse_ticker,
 };
 use crate::exchange::rate_limit::RateLimiter;
 use crate::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketApi, Ticker};
@@ -156,14 +156,25 @@ impl MarketApi for BinanceMarket {
     }
 
     async fn ticker(&self, symbol: &str) -> Result<Ticker, ExchangeError> {
-        // `/fapi/v1/ticker/24hr` carries both the last price and the mark
-        // price, which is the price the venue's resting stops trigger on.
-        // `/fapi/v1/ticker/price` has no mark, so paper and live would then
-        // compare against different prices.
+        // The last price and the mark price live on different endpoints. The
+        // mark is what the venue's resting stops trigger on, so the local
+        // guard must judge the same number; `/fapi/v1/ticker/24hr` does not
+        // carry it on the live venue. A missing mark stays missing: falling
+        // back to the last price would silently move the guard off the price
+        // the venue actually triggers on.
         let value = self
             .get("/fapi/v1/ticker/24hr", &[("symbol", symbol)])
             .await?;
-        parse_ticker(&value).map_err(ExchangeError::Other)
+        let mut ticker = parse_ticker(&value).map_err(ExchangeError::Other)?;
+        match self.get("/fapi/v1/premiumIndex", &[("symbol", symbol)]).await {
+            Ok(premium) => ticker.mark = parse_mark(&premium),
+            Err(err) => tracing::warn!(
+                symbol,
+                %err,
+                "mark price unavailable; the guard will not use the last price"
+            ),
+        }
+        Ok(ticker)
     }
 }
 

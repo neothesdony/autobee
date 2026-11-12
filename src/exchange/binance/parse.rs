@@ -126,6 +126,17 @@ pub fn parse_ticker(value: &Value) -> Result<Ticker, String> {
     })
 }
 
+/// `/fapi/v1/premiumIndex` → the mark price, falling back to the index.
+///
+/// `/fapi/v1/ticker/24hr` does not carry either field on the live venue, so
+/// this is the only source of the price the venue's resting stops trigger on.
+pub fn parse_mark(value: &Value) -> Option<Decimal> {
+    value["markPrice"]
+        .as_str()
+        .or_else(|| value["indexPrice"].as_str())
+        .and_then(|s| s.parse().ok())
+}
+
 /// `/fapi/v1/ticker/24hr` → per-symbol 24h quote volume.
 pub fn parse_quote_volumes(value: &Value) -> Result<HashMap<String, Decimal>, String> {
     let rows = value.as_array().ok_or("quote volumes: not an array")?;

@@ -2419,12 +2419,17 @@ impl QueenLoop {
         let symbols: Vec<String> = self.ledger.read().await.positions.keys().cloned().collect();
         for symbol in symbols {
             if let Ok(ticker) = market.ticker(&symbol).await {
-                self.marks
-                    .write()
-                    .await
-                    .insert(symbol, ticker.stop_reference());
-                self.market_updated_at
-                    .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+                if let Some(mark) = ticker.mark {
+                    self.marks.write().await.insert(symbol, mark);
+                    self.note_marks_now();
+                } else {
+                    // The venue stop is still resting; the local guard simply
+                    // refuses to judge an old price once the marks go stale.
+                    tracing::warn!(
+                        symbol = %symbol,
+                        "no mark price; leaving the held mark unchanged"
+                    );
+                }
             }
         }
     }
@@ -2565,14 +2570,23 @@ impl QueenLoop {
                                         }
                                     }
                                     last_candle.insert(symbol.clone(), last.open_time);
-                                    self.market_updated_at.store(
-                                        chrono::Utc::now().timestamp(),
-                                        Ordering::Relaxed,
-                                    );
-                                    self.marks
-                                        .write()
-                                        .await
-                                        .insert(symbol.clone(), last.close);
+                                    // A held coin's mark is written by the
+                                    // guard's refresh, which reads the venue's
+                                    // mark. A candle close here would race it
+                                    // and move the guard onto the last price
+                                    // while the venue stop triggers on the
+                                    // mark, so the stamp that says "the marks
+                                    // are fresh" follows the mark write too.
+                                    if watch_mark_insert(is_position, self.guard.is_some()) {
+                                        self.marks
+                                            .write()
+                                            .await
+                                            .insert(symbol.clone(), last.close);
+                                        self.market_updated_at.store(
+                                            chrono::Utc::now().timestamp(),
+                                            Ordering::Relaxed,
+                                        );
+                                    }
                                 }
                                 if let Some(price) = mark {
                                     let atr = triggers::atr(&candles, 14);
@@ -2852,6 +2866,16 @@ fn engine_hold(decision: &QueenDecision) -> Option<&'static str> {
 /// evidence must cover the trade being sized, so a coin the Queen names is
 /// sensed before the sizing gate reads it. A coin already covered is skipped
 /// so it is not paid for twice.
+/// True when the watchlist sweep may write a coin's mark.
+///
+/// A held coin is the guard's to mark while the guard runs: it reads the
+/// venue's mark, and a candle close here would overwrite it with the last
+/// price. Everything else, and every coin when no guard runs, is written by
+/// the sweep so the paper path and the ATR trigger have a price.
+fn watch_mark_insert(is_position: bool, guard_running: bool) -> bool {
+    !is_position || !guard_running
+}
+
 fn decision_specs(
     decision: &QueenDecision,
     covered: &std::collections::HashSet<&str>,
@@ -3438,6 +3462,13 @@ mod tests {
                 .iter()
                 .all(|s| s.coin == "C0USDT" || s.coin == "C1USDT")
         );
+    }
+
+    #[test]
+    fn a_held_coin_mark_is_not_overwritten_by_the_watchlist() {
+        assert!(!watch_mark_insert(true, true));
+        assert!(watch_mark_insert(true, false));
+        assert!(watch_mark_insert(false, true));
     }
 
     #[test]
