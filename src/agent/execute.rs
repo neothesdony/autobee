@@ -1062,6 +1062,34 @@ impl QueenLoop {
                                 "",
                                 decision_id,
                             );
+                        } else if reason == RejectReason::RiskTooHigh {
+                            // A bare "risk_too_high" tells the Queen the
+                            // trade was refused but not by how much, so the
+                            // next attempt repeats the same oversize. Name
+                            // the loss, the cap, and the notional the cap
+                            // allows at this stop.
+                            let size = intent.size_usd.unwrap_or_default();
+                            let stop = intent.stop_px.unwrap_or_default();
+                            let side = intent.side.unwrap_or(Side::Long);
+                            let loss = crate::agent::risk::risk_at_stop(
+                                size, risk.mark, stop, side,
+                            )
+                            .unwrap_or_default()
+                            .round_dp(2);
+                            let cap = (risk.equity * risk.max_risk_pct).round_dp(2);
+                            let max_notional =
+                                if risk.mark > Decimal::ZERO && stop != risk.mark {
+                                    (cap * risk.mark / (risk.mark - stop).abs()).round_dp(2)
+                                } else {
+                                    Decimal::ZERO
+                                };
+                            self.record_code_veto(
+                                coin,
+                                &format!(
+                                    "risk_too_high: risk {loss} > cap {cap}; max notional at stop {stop} is {max_notional}"
+                                ),
+                                decision_id,
+                            );
                         } else {
                             self.record_code_veto(coin, reason.code(), decision_id);
                         }

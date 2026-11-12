@@ -304,6 +304,12 @@ CORE RULES
 5. An opposing channel is opposition, not a veto: it is reported, never
    subtracted from an agreement. With two voting channels a split is not a
    quorum, so it reads as too weak, not as a refusal.
+
+EVIDENCE RULE
+If the EVIDENCE row says TooWeak for the side you intend, return
+{"actions":[],"rationale":"..."} and say why. Do not claim a different
+channel count. Your 15m read is only a vote when the row shows
+structure-15m.
 6. Do not open a coin you already hold on the opposite side. Close it first.
 7. Scan the universe for edges beyond your current holdings; do not concentrate
    in one name when other coins offer a separate, stated edge.
