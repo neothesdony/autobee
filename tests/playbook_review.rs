@@ -893,3 +893,17 @@ async fn a_failed_guard_check_is_uncertain_not_clean() {
     assert_eq!(pending.row.verdict, "uncertain");
     assert!(pending.row.summary.contains("guard check unavailable"));
 }
+
+#[tokio::test]
+async fn a_failed_guard_check_does_not_downgrade_a_reject() {
+    let memory = seeded_memory_with(ACTIVE_GUARD, CANDIDATE_GUARD);
+    let queen = loop_with(memory.clone(), Box::new(HoldMaker))
+        .with_reviewer(Arc::new(StubAnalyzer::new("reject", "contradicts the tape")))
+        .with_judge(Arc::new(FakeJudge {
+            err: true,
+            ..Default::default()
+        }));
+    queen.review_pending_playbook().await;
+    let pending = memory.pending_playbook_review().unwrap().expect("a review");
+    assert_eq!(pending.row.verdict, "reject");
+}

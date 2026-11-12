@@ -1826,7 +1826,12 @@ impl QueenLoop {
             .as_ref()
             .and_then(|review| ReviewVerdict::parse(&review.verdict));
         let model_verdict = if guard_failed {
-            Some(ReviewVerdict::Uncertain)
+            match model_verdict {
+                // Never loosen a rejection into uncertainty: a failed guard
+                // check must not turn a refused edit into a reviewed one.
+                Some(ReviewVerdict::Reject) => Some(ReviewVerdict::Reject),
+                _ => Some(ReviewVerdict::Uncertain),
+            }
         } else {
             model_verdict
         };
