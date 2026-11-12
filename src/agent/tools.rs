@@ -576,25 +576,6 @@ async fn call_inner(
         ToolName::JournalWrite | ToolName::LessonWrite => {
             let text = str_arg(&args, "text")?;
             let coin = args.get("coin").and_then(Value::as_str);
-            // A lesson is a rule that enters the live prompt, so it carries
-            // the playbook's contract. A thought is not a rule and is not
-            // judged.
-            if name == ToolName::LessonWrite {
-                if let Some(judge) = ctx.judge {
-                    match crate::agent::questions::contract_breaches(judge, &text).await {
-                        Ok(reasons) if reasons.is_empty() => {}
-                        Ok(reasons) => {
-                            return Err(ToolError::new(ToolErrorCode::BadArgs, reasons.join("; ")));
-                        }
-                        Err(err) => {
-                            return Err(ToolError::new(
-                                ToolErrorCode::Internal,
-                                format!("judgment unavailable: {err}"),
-                            ));
-                        }
-                    }
-                }
-            }
             let kind = if name == ToolName::LessonWrite {
                 "lesson"
             } else {
@@ -725,18 +706,8 @@ async fn call_inner(
         }
         ToolName::PlaybookWrite => {
             let body = str_arg(&args, "body")?;
-            match crate::agent::playbook::validate_playbook_body_with_judge(ctx.judge, &body).await {
-                Ok(()) => {}
-                Err(reasons)
-                    if reasons
-                        .iter()
-                        .any(|reason| reason.starts_with("judgment unavailable")) =>
-                {
-                    return Err(ToolError::new(ToolErrorCode::Internal, reasons.join("; ")));
-                }
-                Err(reasons) => {
-                    return Err(ToolError::new(ToolErrorCode::BadArgs, reasons.join("; ")));
-                }
+            if let Err(reasons) = crate::agent::playbook::validate_playbook_body(&body) {
+                return Err(ToolError::new(ToolErrorCode::BadArgs, reasons.join("; ")));
             }
             let reason = args
                 .get("reason")
