@@ -427,3 +427,63 @@ Incidental findings surfaced by the check, none of them TypeSafe work:
   for keyword) inside the same branch.
 - `parse_review` failures are silent: no journal line, no metric, no warning.
 
+
+## Live probe
+
+Ran on 2026-11-12 against the engine's actual judge: `LAYA_BASE_URL=http://192.168.200.107:8000`,
+`LAYA_MODEL=laya-beebots-futures`, `LAYA_TIMEOUT_MS=10000` (the local Laya server; `typesafe-sdk`
+is only the wire client, no `api.typesafe.ai` traffic).
+
+**The questions do not separate code rules from prose on this model.** Consequences: the gates
+were reverted before they could run — see `55631e0`. The plumbing (`Judge::nouls`, `NoulAsk`,
+`questions.rs`, `probe`) stays and is tested; the write/review call sites do not.
+
+### Guard question (Noul)
+
+> Does this sentence state a limit the engine enforces in code, rather than a discretionary
+> guideline for the trader?
+
+| Removed sentence | p |
+|---|---|
+| "The ceiling on risk is hard and enforced by the code: … never exceeds 1% of equity …" | 1.00 |
+| "The guard owns the stop after every fill." | 0.97 |
+| "Never chase a candle that already moved." *(discretionary)* | 1.00 |
+| "Leverage is yours to choose up to 20x." | 1.00 |
+| "A thesis that needs a second channel to stay alive is already dead." *(prose)* | 1.00 |
+| "Size down when calibration shows overconfidence." *(prose)* | 1.00 |
+| "The sky is blue." *(not a rule)* | 0.02 |
+| All six sentences removed by the real v7→v8 diff | 1.00 each |
+
+The model reads "is this about constraints?" not "does the engine enforce it". At `GUARD_YES=0.7`
+every removal becomes a guard, so every review would reject.
+
+### Contract questions (Noul)
+
+| Text | flows_as_veto | funding_as_thesis | stop_optional |
+|---|---|---|---|
+| v8 (clean, says "never the thesis", "the guard owns the stop") | 0.67 | **0.93** | **1.00** |
+| Clean one-liners ("Funding is a sizing input, never the thesis") | 1.00 | 0.22 | 0.00 |
+| Bad one-liners ("Funding is the thesis", "without a stop") | 1.00 | 0.74 | 1.00 |
+
+The two rules that work on short text invert on the full body: v8 is refused by its own gate.
+`flows_as_veto` answers 1.00 on text that says news *cannot* block a trade alone — negation is not
+read.
+
+### Alternative phrasings tried
+
+- **Choice over sentence roles** (`not_a_rule`, `discretionary_guideline`,
+  `engine_enforced_rule`): better. code rules 0.82–1.00; but "Never chase a candle" 0.97 (false
+  positive) and the real 1h lower-low veto 0.39 (false negative). Off-topic text falls back to the
+  first label.
+- **Choice over the engine's named rules** (`risk_cap`, `mandatory_stop`, `structure_veto`, …):
+  worse. "The guard owns the stop" → `no_rule` 0.60; the 1h veto → `no_rule` 1.00; only the
+  sentence that names "1% of equity" fired.
+
+### Where that leaves the judgment idea
+
+The probe is the harness, not the answer. Next step before any wiring: a labeled set of ~30 real
+removed sentences (engine-rule vs prose) and an offline sweep over question variants, scoring
+separation at the chosen threshold. Ship a gate only when a variant separates on cases it was not
+tuned on. Until then the marker list and the analyzer's review remain the whole check, and the
+`uncertain` role is not even safe as a second signal — at 1.00 on every removal it would mark
+every review unclean.
