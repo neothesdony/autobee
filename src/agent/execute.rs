@@ -210,11 +210,41 @@ impl QueenLoop {
             // so the quorum does not apply.
             if matches!(intent.action, Action::Open | Action::Add) {
                 if let Some(coin) = intent.coin.clone() {
+                    // The structure memos are per coin and computed by the
+                    // code. A coin the Queen named that the pre-decision
+                    // watchlist sweep did not cover gets its reading now, so
+                    // the v9 long confirmation can count wherever it applies.
+                    let mut memos = memos.to_vec();
+                    if self.workers.is_some()
+                        && !memos.iter().any(|m| {
+                            m.coin == coin
+                                && (m.name == "structure-15m" || m.name == "structure-1h")
+                        })
+                    {
+                        memos.extend(
+                            self.structure_memos(std::slice::from_ref(&coin), &gate)
+                                .await,
+                        );
+                    }
+                    let memos = memos.as_slice();
                     // A live engine whose book has not been reconciled
                     // does not know what it holds, so it cannot know what
                     // new risk it can carry.
                     if !self.venue_ok.load(Ordering::Relaxed) {
                         self.record_code_veto(&coin, "venue book not reconciled", decision_id);
+                        continue;
+                    }
+                    // A 1h lower-low run is a veto on a new long, not another
+                    // channel. The v9 confirmation is a 15m reading, and it
+                    // does not overrule falling 1h structure.
+                    if intent.side == Some(Side::Long)
+                        && sizing::structure_1h_lower_lows(memos, &coin)
+                    {
+                        self.record_code_veto(
+                            &coin,
+                            "evidence veto: 1h structure is still making lower lows",
+                            decision_id,
+                        );
                         continue;
                     }
                     // With no worker service at all there is no sensing to

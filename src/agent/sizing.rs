@@ -310,6 +310,19 @@ pub fn verdict(report: &EvidenceReport, side: Side) -> Verdict {
     Verdict::Allow
 }
 
+/// True when the code's 1h structure read says this coin is still making
+/// lower lows. That reading is a veto on a new long, not a quorum vote: the
+/// playbook refuses a long into falling structure even when the 15m tape
+/// confirms an entry.
+#[must_use]
+pub fn structure_1h_lower_lows(memos: &[WorkerMemo], coin: &str) -> bool {
+    memos.iter().any(|m| {
+        m.coin == coin
+            && m.name == "structure-1h"
+            && m.numbers.get("lower_lows").is_some_and(|v| *v > 0.0)
+    })
+}
+
 /// The directional sign of a reported funding rate, from the longs' point of
 /// view.
 ///
