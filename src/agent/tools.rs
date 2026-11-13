@@ -91,20 +91,16 @@ impl ToolName {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Market => "Read OHLCV candles for one perpetual symbol.",
-            Self::Indicators => "Compute SMA20, EMA20, RSI14 and ATR14 for one symbol.",
+            Self::Market => "OHLCV candles for one perpetual.",
+            Self::Indicators => "SMA20, EMA20, RSI14 and ATR14 for one symbol.",
             Self::Funding => "Read the current funding rate for one symbol.",
             Self::OpenInterest => "Read the current open interest for one symbol.",
-            Self::News => {
-                "Read recent crypto headlines and a keyword sentiment/reading; omit coin for macro."
-            }
-            Self::Universe => {
-                "List tradable perpetual instruments and their venue rules, highest 24h quote volume first."
-            }
+            Self::News => "Recent crypto headlines with sentiment; omit coin for macro.",
+            Self::Universe => "Tradable perpetuals with venue rules, highest 24h volume first.",
             Self::Positions => "Read the Queen's open positions from the ledger.",
-            Self::Equity => "Read current equity and free collateral.",
+            Self::Equity => "Current equity and free collateral.",
             Self::History | Self::JournalRead => "Read recent journal entries.",
-            Self::Calibration => "Read calibration samples and the mean Brier score.",
+            Self::Calibration => "Calibration samples and mean Brier score.",
             Self::JournalWrite => "Write one thought to the journal.",
             Self::LessonWrite => "Write one lesson to the journal.",
             Self::PlaybookWrite => "Propose a new inactive playbook version.",
@@ -118,8 +114,8 @@ impl ToolName {
             Self::Market => json!({
                 "type": "object",
                 "properties": {
-                    "coin": { "type": "string", "description": "Symbol, for example BTCUSDT" },
-                    "tf": { "type": "string", "description": "Candle interval, for example 15m or 1h", "default": "15m" },
+                    "coin": { "type": "string", "description": "e.g. BTCUSDT" },
+                    "tf": { "type": "string", "description": "e.g. 15m or 1h", "default": "15m" },
                     "n": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 }
                 },
                 "required": ["coin"]
@@ -140,7 +136,7 @@ impl ToolName {
             Self::News => json!({
                 "type": "object",
                 "properties": {
-                    "coin": { "type": "string", "description": "Optional symbol; omit for macro headlines" }
+                    "coin": { "type": "string", "description": "Optional; omit for macro" }
                 }
             }),
             Self::Universe | Self::Positions | Self::Equity | Self::Calibration => json!({
@@ -164,7 +160,7 @@ impl ToolName {
             Self::PlaybookWrite => json!({
                 "type": "object",
                 "properties": {
-                    "body": { "type": "string", "description": "Full Markdown body of the proposed playbook. It must start with the `---` parameter block (selection.volume_bars, selection.volume_ratio, selection.require_range_reading) because the code reads those numbers from the approved body. The retired selection.short_floor, selection.chase_high and selection.prior_low_bars keys are still accepted and ignored; do not send them." },
+                    "body": { "type": "string", "description": "Full Markdown body; must start with the `---` block holding selection.volume_bars, selection.volume_ratio, selection.require_range_reading." },
                     "reason": { "type": "string" },
                     "evidence": { "type": "array", "items": { "type": "string" } }
                 },
@@ -193,7 +189,7 @@ impl ToolName {
                 "properties": {
                     "coin": { "type": "string" },
                     "side": { "type": "string", "enum": ["long", "short"] },
-                    "notional": { "type": "string", "description": "Decimal USD notional" },
+                    "notional": { "type": "string", "description": "USD notional" },
                     "leverage": { "type": "number", "minimum": 1 },
                     "stop_px": { "type": "string" },
                     "take_profit_px": { "type": "string" },

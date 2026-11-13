@@ -193,8 +193,6 @@ pub enum RejectReason {
     /// An open or add has no price to size against. The mark feed has not
     /// covered this coin yet; it is not a malformed intent.
     MissingMark,
-    /// The loss from entry to the declared stop exceeds the risk cap.
-    RiskTooHigh,
     /// The round-trip cost is too large a share of the distance to the stop.
     CostTooHigh,
 }
@@ -214,7 +212,6 @@ impl RejectReason {
             Self::AddWithoutPosition => "add_without_position",
             Self::MissingStop => "missing_stop",
             Self::MissingMark => "missing_mark",
-            Self::RiskTooHigh => "risk_too_high",
             Self::CostTooHigh => "cost_too_high",
         }
     }
@@ -300,9 +297,10 @@ pub fn physical_validate(
             return Err(RejectReason::InsufficientMargin);
         }
 
-        // The stop is required, and the loss it implies is capped. This is the
-        // only place the account's equity and the coin's mark meet the intent,
-        // so it is the only place risk can be priced.
+        // The stop is required, and it must describe a real stop on the right
+        // side of the mark. Pricing the loss is the cheapest way to prove
+        // that; the amount itself is not capped. How much of the account to
+        // risk is the Queen's decision, not a percentage the code enforces.
         let stop = intent.stop_px.ok_or(RejectReason::MissingStop)?;
         let side = intent.side.ok_or(RejectReason::BadIntent)?;
         let existing_notional = risk.position_notional.ok_or(RejectReason::MissingStop)?;
@@ -313,18 +311,11 @@ pub fn physical_validate(
             return Err(RejectReason::MissingMark);
         }
         // The entry re-arms the whole position at this intent's stop, so the
-        // cap is the loss the enlarged position would take at that stop. Pricing
-        // the old position at its old stop under-counts an add that widens it.
-        let total = crate::agent::risk::risk_at_stop(
-            existing_notional + notional,
-            risk.mark,
-            stop,
-            side,
-        )
-        .ok_or(RejectReason::BadIntent)?;
-        if risk.equity > Decimal::ZERO && total / risk.equity > risk.max_risk_pct {
-            return Err(RejectReason::RiskTooHigh);
-        }
+        // stop must sit on the losing side of the mark for the enlarged book.
+        // A stop that does not protect anything is refused here; a large loss
+        // at the stop is not.
+        crate::agent::risk::risk_at_stop(existing_notional + notional, risk.mark, stop, side)
+            .ok_or(RejectReason::BadIntent)?;
         // A stop that is too close cannot pay for the round trip. The guard
         // fails closed: an input the cost function cannot price is refused.
         if let Some(ratio) = crate::agent::risk::cost_ratio(
@@ -450,9 +441,7 @@ mod tests {
 
     fn ctx(max: Decimal) -> RiskContext {
         RiskContext {
-            equity: Decimal::from(10_000),
             mark: Decimal::from(100_000),
-            max_risk_pct: Decimal::new(1, 2),
             position_notional: Some(Decimal::ZERO),
             cost_ratio_max: max,
             taker_bps: 5.0,

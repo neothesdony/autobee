@@ -2,7 +2,7 @@ use autobees::agent::runtime::system_prompt;
 
 #[test]
 fn the_system_prompt_states_core_rules_precedence() {
-    let p = system_prompt(false, rust_decimal::Decimal::new(1, 2));
+    let p = system_prompt(false);
     assert!(p.contains("The CORE RULES are the contract."));
     assert!(p.contains("must not contradict CORE RULES 2-6"));
 }
@@ -10,7 +10,7 @@ fn the_system_prompt_states_core_rules_precedence() {
 #[test]
 fn the_prompt_has_one_sizing_rule() {
     // Uses the three-argument signature introduced in this task.
-    let p = system_prompt(false, rust_decimal::Decimal::new(1, 2));
+    let p = system_prompt(false);
     assert!(p.contains("does not scale size by channel count"));
     assert!(!p.contains("the code halves it"));
     assert!(p.contains("loss from entry to stop"));
@@ -30,15 +30,16 @@ fn pack_budget_has_a_floor() {
 }
 
 #[test]
-fn the_prompt_states_the_full_one_percent_cap() {
-    let p = system_prompt(false, rust_decimal::Decimal::new(1, 2));
-    assert!(p.contains("1% of equity"));
-    assert!(!p.contains("halves"));
+fn the_prompt_leaves_the_risk_cap_to_the_queen() {
+    let p = system_prompt(false);
+    assert!(!p.contains("1% of equity"), "{p}");
+    assert!(!p.contains("{{MAX_RISK_PCT}}"), "{p}");
+    assert!(p.contains("You own the risk decision"), "{p}");
 }
 
 #[test]
 fn the_prompt_requires_holding_on_a_too_weak_evidence_row() {
-    let p = system_prompt(false, rust_decimal::Decimal::new(1, 2));
+    let p = system_prompt(false);
     assert!(p.contains("If the EVIDENCE row says TooWeak"), "{p}");
     assert!(p.contains("structure-15m"), "{p}");
 }

@@ -448,7 +448,7 @@ async fn qwen_and_beam_see_the_same_snapshot() {
             let brain = ChatToolBrain::new(recording, queen_tools());
             let mut session = Session {
                 model: cfg.model.clone(),
-                system: system_prompt(false, rust_decimal::Decimal::new(1, 2)),
+                system: system_prompt(false),
                 messages: Vec::new(),
             };
             let memory = Memory::in_memory().expect("memory");

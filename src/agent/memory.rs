@@ -1299,12 +1299,34 @@ impl Memory {
         rows.collect()
     }
 
+    /// One journal line is a pointer to the record, not the record itself. The
+    /// full text stays queryable; the prompt gets the opening claim, so one long
+    /// entry cannot push every following entry out of the pack.
+    const MAX_JOURNAL_PROMPT_CHARS: usize = 320;
+
+    /// The journal block never grows past this, however large the pack budget
+    /// is. The playbook, theses, calibration and current memos are what the
+    /// decision is judged against; the journal is the record behind them.
+    const MAX_JOURNAL_BLOCK_CHARS: usize = 4_000;
+
+    fn prompt_text(text: &str) -> String {
+        if text.chars().count() <= Self::MAX_JOURNAL_PROMPT_CHARS {
+            return text.to_string();
+        }
+        let mut truncated: String = text
+            .chars()
+            .take(Self::MAX_JOURNAL_PROMPT_CHARS)
+            .collect();
+        truncated.push('…');
+        truncated
+    }
+
     /// Everything the Queen should see at wake, bounded by a token budget.
     ///
     /// The pack is ordered by how much each part can change a decision:
     /// playbook, open theses, calibration, recent worker memos, and only then
-    /// the journal. The journal is capped at half the pack, so a long run of
-    /// repeated holds cannot crowd out the calibration and memos it is
+    /// the journal. The journal is capped at a third of the pack, so a long run
+    /// of repeated holds cannot crowd out the calibration and memos it is
     /// supposed to be judged against.
     #[allow(clippy::format_push_string)]
     pub fn context_pack(
@@ -1411,7 +1433,12 @@ impl Memory {
         };
 
         let remaining = max_chars.saturating_sub(out.chars().count());
-        let journal_budget = remaining.min(max_chars / 2);
+        // A third, not a half: the journal is a pointer to what happened, and
+        // the playbook, theses, calibration and memos are what it is judged
+        // against. A long run of holds must not crowd those out.
+        let journal_budget = remaining
+            .min(max_chars / 3)
+            .min(Self::MAX_JOURNAL_BLOCK_CHARS);
         let header = "RECENT JOURNAL:\n";
         // Reserve room for the "older entries omitted" line, which is at most
         // a few dozen characters for the number of entries fetched here.
@@ -1425,7 +1452,7 @@ impl Memory {
                 stamp(e.ts),
                 age_label(now, e.ts),
                 e.coin.as_deref().unwrap_or("macro"),
-                e.text
+                Self::prompt_text(&e.text)
             );
             if journal.chars().count() + line.chars().count() > body_budget {
                 break;

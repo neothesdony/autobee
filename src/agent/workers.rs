@@ -98,7 +98,7 @@ impl WorkerMemo {
 
 /// A worker's prose is evidence, not a transcript. One wall of text must not
 /// push the other channels out of the prompt budget.
-pub const MAX_FINDINGS_PROMPT_CHARS: usize = 1_200;
+pub const MAX_FINDINGS_PROMPT_CHARS: usize = 400;
 
 fn prompt_findings(findings: &str) -> String {
     if findings.chars().count() <= MAX_FINDINGS_PROMPT_CHARS {
@@ -202,8 +202,8 @@ impl ChatTransport for SharedChat {
     }
 }
 
-const WORKER_SYSTEM: &str = r#"You are a worker bee. Answer the Queen's one question from the
-data you can fetch. You are read-only: you cannot order, write the journal, or spawn.
+const WORKER_SYSTEM: &str = r#"You are a worker bee. Answer the Queen's one question from the data
+you fetch. Read-only: no orders, journal writes, or spawning.
 Return {"actions":[],"rationale":"<findings with the numbers you used>","metrics":{...}}.
 Put every numeric verdict the question asks for in "metrics"; never omit one."#;
 

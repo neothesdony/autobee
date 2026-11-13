@@ -457,43 +457,8 @@ fn an_add_at_the_position_cap_on_a_held_coin_is_allowed() {
 fn held(notional: Option<Decimal>) -> autobees::agent::risk::RiskContext {
     autobees::agent::risk::RiskContext {
         position_notional: notional,
-        ..tight_risk()
+        ..risk()
     }
-}
-
-#[test]
-fn an_add_that_takes_the_position_past_the_cap_is_refused() {
-    let mut i = intent(Action::Add, Decimal::from(10), 5.0);
-    i.stop_px = Some(Decimal::from(90));
-    // existing 1% + this add's 0.1% = 1.1% > 1%
-    let err = physical_validate(
-        i,
-        &venue(),
-        1,
-        10,
-        &StubMargin(Decimal::from(10_000)),
-        &held(Some(Decimal::from(100))),
-    )
-    .unwrap_err();
-    assert_eq!(err, RejectReason::RiskTooHigh);
-}
-
-#[test]
-fn an_add_inside_the_cap_is_allowed() {
-    let mut i = intent(Action::Add, Decimal::from(50), 5.0);
-    i.stop_px = Some(Decimal::from(90));
-    // existing 0.4% + this add's 0.5% = 0.9%
-    assert!(
-        physical_validate(
-            i,
-            &venue(),
-            1,
-            10,
-            &StubMargin(Decimal::from(10_000)),
-            &held(Some(Decimal::from(40))),
-        )
-        .is_ok()
-    );
 }
 
 #[test]
@@ -515,7 +480,7 @@ fn an_add_to_an_unprotected_position_is_refused() {
 #[test]
 fn a_flat_coin_adds_no_existing_risk() {
     let mut i = intent(Action::Open, Decimal::from(100), 5.0);
-    i.stop_px = Some(Decimal::from(90)); // 10 USD = exactly 1% of 1000
+    i.stop_px = Some(Decimal::from(90));
     assert!(
         physical_validate(
             i,
@@ -529,45 +494,17 @@ fn a_flat_coin_adds_no_existing_risk() {
     );
 }
 
-#[test]
-fn a_wider_stop_on_an_add_is_priced_on_the_enlarged_position() {
-    // Existing 100 notional, 0.4% at its own (tighter) stop. The add of 100
-    // carries the stop that will actually remain: 6% from the mark. After the
-    // fill the whole 200 notional is protected at 6% = 12 USD = 1.2%.
-    let mut i = intent(Action::Add, Decimal::from(100), 5.0);
-    i.stop_px = Some(Decimal::from(94));
-    let err = physical_validate(
-        i,
-        &venue(),
-        1,
-        10,
-        &StubMargin(Decimal::from(10_000)),
-        &held(Some(Decimal::from(100))),
-    )
-    .unwrap_err();
-    assert_eq!(err, RejectReason::RiskTooHigh);
-}
-
 fn risk() -> autobees::agent::risk::RiskContext {
     // Permissive by default: the existing venue/position tests are not about
-    // risk. The risk tests below use tight_risk().
+    // risk.
     autobees::agent::risk::RiskContext {
-        equity: Decimal::from(1000),
         mark: Decimal::from(100),
-        max_risk_pct: Decimal::ONE, // 100%
         position_notional: Some(Decimal::ZERO),
-        // Cost guard off: these tests are about the risk cap, not costs.
+        // Cost guard off: these tests are not about costs.
         cost_ratio_max: Decimal::from(1000),
         taker_bps: 5.0,
         slip_bps: 2.0,
         funding_bps: 1.0,
-    }
-}
-
-fn tight_risk() -> autobees::agent::risk::RiskContext {
-    autobees::agent::risk::RiskContext {
-        max_risk_pct: Decimal::new(1, 2), // 1%
-        ..risk()
     }
 }
 
@@ -588,25 +525,9 @@ fn an_open_without_a_stop_is_refused() {
 }
 
 #[test]
-fn risk_above_the_cap_is_refused() {
+fn risk_above_the_old_cap_is_allowed() {
     let mut i = intent(Action::Open, Decimal::from(100), 5.0);
-    i.stop_px = Some(Decimal::from(89)); // 11 USD / 1000 = 1.1% > 1%
-    let err = physical_validate(
-        i,
-        &venue(),
-        0,
-        10,
-        &StubMargin(Decimal::from(1000)),
-        &tight_risk(),
-    )
-    .unwrap_err();
-    assert_eq!(err, RejectReason::RiskTooHigh);
-}
-
-#[test]
-fn risk_at_the_cap_is_allowed() {
-    let mut i = intent(Action::Open, Decimal::from(100), 5.0);
-    i.stop_px = Some(Decimal::from(90)); // 10 USD / 1000 = 1%
+    i.stop_px = Some(Decimal::from(89)); // 11 USD / 1000 = 1.1% > the old 1% cap
     assert!(
         physical_validate(
             i,
@@ -614,9 +535,10 @@ fn risk_at_the_cap_is_allowed() {
             0,
             10,
             &StubMargin(Decimal::from(1000)),
-            &tight_risk()
+            &risk(),
         )
-        .is_ok()
+        .is_ok(),
+        "sizing is the Queen's decision; the code must not cap risk at a percentage"
     );
 }
 
@@ -637,22 +559,16 @@ fn a_stop_on_the_wrong_side_is_bad_intent() {
 }
 
 #[test]
-fn short_risk_above_the_cap_is_refused() {
+fn short_risk_above_the_old_cap_is_allowed() {
     let mut v = venue();
     v.position = Decimal::ZERO; // flat venue, so the opposing-side guard does not fire
     let mut i = intent(Action::Open, Decimal::from(100), 5.0);
     i.side = Some(Side::Short);
     i.stop_px = Some(Decimal::from(111)); // 11 USD / 1000 = 1.1%
-    let err = physical_validate(
-        i,
-        &v,
-        0,
-        10,
-        &StubMargin(Decimal::from(1000)),
-        &tight_risk(),
-    )
-    .unwrap_err();
-    assert_eq!(err, RejectReason::RiskTooHigh);
+    assert!(
+        physical_validate(i, &v, 0, 10, &StubMargin(Decimal::from(1000)), &risk()).is_ok(),
+        "the short side is sized by the Queen too"
+    );
 }
 
 #[test]

@@ -441,23 +441,23 @@ pub trait PlaybookAnalyzer: Send + Sync {
     async fn analyze(&self, request: &ReviewRequest) -> Option<AnalyzedReview>;
 }
 
-const REVIEW_SYSTEM: &str = r#"You review a proposed edit to a trading playbook. You did not write
-this edit, you are not the Queen, and you cannot fetch data: the tape and the diff
-below were produced by the engine. Judge only what is in front of you.
+const REVIEW_SYSTEM: &str = r#"You review a proposed edit to a trading playbook. You did not write it,
+you are not the Queen, and you cannot fetch data: the tape and diff below come
+from the engine. Judge only what is in front of you.
 
 Approve only when the change is material, improves the active text, and the
-triggers it names exist on this tape. Reject when a code-enforced guard is removed,
-when the change is only a restatement of existing text, or when it contradicts the
-core rules below. Otherwise answer uncertain.
+triggers it names exist on this tape. Reject when a code-enforced guard is
+removed, when it only restates existing text, or when it contradicts the core
+rules below. Otherwise answer uncertain.
 
 CORE RULES 2-6
-2. The code rejects any entry whose loss from entry to stop exceeds the per-trade
-   risk cap. Size from the stop, not from a fixed percentage.
+2. The Queen owns the risk decision: the code does not cap the loss from entry
+   to stop as a percentage of equity. Size from the stop, not a fixed percentage.
 3. Channel quorum: price structure, positioning, news flow. At least two must
    agree. The count is conviction, not a size multiplier.
 4. A stop closer than about four times the round-trip cost is refused.
-5. An opposing channel is opposition, not a veto. A coin the code reports with
-   two channels on each side is not tradeable.
+5. An opposing channel is opposition, not a veto. A coin with two channels on
+   each side is not tradeable.
 6. Do not open a coin already held on the opposite side. Close it first.
 
 Answer ONLY one JSON object:
@@ -465,7 +465,7 @@ Answer ONLY one JSON object:
  "fits_tape":true,"coins":["BNBUSDT"],"findings":["...","..."]}"#;
 
 fn review_prompt(request: &ReviewRequest) -> String {
-    let diff = serde_json::to_string_pretty(&request.diff).unwrap_or_default();
+    let diff = serde_json::to_string(&request.diff).unwrap_or_default();
     format!(
         "PROPOSED VERSION: v{}\n\nACTIVE PLAYBOOK\n{}\n\nCANDIDATE PLAYBOOK\n{}\n\nDETERMINISTIC DIFF\n{}\n\nTAPE (fetched at review time; — means not available)\n{}",
         request.version, request.active, request.candidate, diff, request.tape

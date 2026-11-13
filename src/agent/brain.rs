@@ -397,14 +397,65 @@ fn message_json(message: &ChatMessage) -> Value {
 }
 
 pub const WAKE: &str = "Wake. Inspect the market with your tools, then return the final JSON decision. \
-If there is no edge, return actions: [] and state why.";
+No edge: return actions: [] and say why.";
 
 const FINAL_NUDGE: &str =
     "You have reached the step budget. Return ONLY the final JSON decision now. Do not call tools.";
 
-const REPAIR_NUDGE: &str = "Your previous reply was not valid JSON. Return ONLY one valid JSON object matching the \
-     decision schema, with no prose or markdown. Close every action object with `}` before \
-     closing the actions array, and do not add trailing commas.";
+const REPAIR_NUDGE: &str = "Previous reply was not valid JSON. Return ONLY one JSON object matching the \
+     decision schema, no prose or markdown. Close every action object with `}` and add no \
+     trailing commas.";
+
+/// How many of the most recent tool batches stay verbatim. The final decision
+/// needs the evidence it just fetched; older batches are re-sent on every step
+/// and are the largest repeated block in the request.
+const KEEP_TOOL_BATCHES: usize = 2;
+/// Characters kept from a compacted tool result: enough for a headline or the
+/// last scalar, far below the raw JSON it replaces.
+const COMPACT_PREVIEW_CHARS: usize = 400;
+
+/// Bound the tool history sent to the model without breaking the
+/// assistant/tool pairing. Every message keeps its order and every
+/// `tool_call_id` keeps its result; only the body of a result older than the
+/// last [`KEEP_TOOL_BATCHES`] batches becomes a short preview. The full
+/// result stays on `session.messages`, so parsing and worker number
+/// collection still read it.
+fn compact_tool_history(messages: &[ChatMessage], keep_batches: usize) -> Vec<ChatMessage> {
+    let mut cutoff = 0usize;
+    let mut seen = 0usize;
+    for (index, message) in messages.iter().enumerate().rev() {
+        if message.role == "assistant" && !message.tool_calls.is_empty() {
+            seen += 1;
+            if seen == keep_batches {
+                cutoff = index;
+                break;
+            }
+        }
+    }
+    messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            if index >= cutoff || message.role != "tool" {
+                return message.clone();
+            }
+            let Some(body) = message.content.as_deref() else {
+                return message.clone();
+            };
+            if body.chars().count() <= COMPACT_PREVIEW_CHARS {
+                return message.clone();
+            }
+            let preview: String = body.chars().take(COMPACT_PREVIEW_CHARS).collect();
+            let mut compacted = message.clone();
+            compacted.content = Some(format!(
+                "{{\"compacted\":true,\"chars\":{},\"preview\":{}}}",
+                body.chars().count(),
+                serde_json::to_string(&preview).unwrap_or_else(|_| "\"\"".into())
+            ));
+            compacted
+        })
+        .collect()
+}
 
 /// The prefix every transport failure carries. The loop classifies a hold as
 /// an engine hold by this string, so it is defined once.
@@ -519,7 +570,7 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                     ..Default::default()
                 });
             } else {
-                wire.extend(session.messages.iter().cloned());
+                wire.extend(compact_tool_history(&session.messages, KEEP_TOOL_BATCHES));
             }
             if final_step {
                 wire.push(ChatMessage {
@@ -960,7 +1011,7 @@ pub(crate) fn extract_json(text: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_decision;
+    use super::{ChatMessage, ToolCall, compact_tool_history, parse_decision};
 
     /// The same malformed shape `tests/brain.rs::repairs_extra_actions_bracket`
     /// already proves the brain recovers from. Reused verbatim so this test
@@ -972,6 +1023,68 @@ mod tests {
         assert_eq!(decision.actions.len(), 1);
         assert_eq!(decision.rationale, "hold");
         assert!(repaired, "a repaired parse must say so");
+    }
+
+    fn tool_batch(id: &str, body: &str) -> Vec<ChatMessage> {
+        vec![
+            ChatMessage {
+                role: "assistant".into(),
+                tool_calls: vec![ToolCall {
+                    id: id.into(),
+                    name: "market".into(),
+                    arguments: serde_json::json!({"coin": "BTCUSDT"}),
+                }],
+                ..Default::default()
+            },
+            ChatMessage {
+                role: "tool".into(),
+                content: Some(body.into()),
+                tool_call_id: Some(id.into()),
+                ..Default::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn old_tool_results_are_compacted_but_the_last_two_batches_are_verbatim() {
+        let body = "x".repeat(5_000);
+        let messages: Vec<ChatMessage> = ["a", "b", "c", "d"]
+            .into_iter()
+            .flat_map(|id| tool_batch(id, &body))
+            .collect();
+        let wire = compact_tool_history(&messages, 2);
+        assert_eq!(wire.len(), messages.len(), "no message may be dropped");
+        let compacted = wire[1].content.as_deref().expect("the result is present");
+        assert!(compacted.contains("\"compacted\":true"), "{compacted}");
+        assert!(compacted.contains('x'), "the preview keeps the opening data");
+        assert!(
+            compacted.len() < body.len(),
+            "an old result is compacted, not the whole body"
+        );
+        assert!(
+            wire[3].content.as_deref().unwrap().contains("\"compacted\":true"),
+            "every result before the kept batches is compacted"
+        );
+        for index in [5, 7] {
+            assert_eq!(
+                wire[index].content.as_deref().map(str::len),
+                Some(body.len()),
+                "the last two batches stay verbatim"
+            );
+        }
+        assert_eq!(
+            wire[1].tool_call_id.as_deref(),
+            Some("a"),
+            "the pairing survives compaction"
+        );
+    }
+
+    #[test]
+    fn fewer_than_two_batches_are_never_compacted() {
+        let body = "y".repeat(5_000);
+        let messages = tool_batch("a", &body);
+        let wire = compact_tool_history(&messages, 2);
+        assert_eq!(wire[1].content.as_deref(), Some(body.as_str()));
     }
 
     #[test]

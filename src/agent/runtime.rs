@@ -71,8 +71,6 @@ struct BrainMaker {
     /// base prompt, tool schemas, and messages do not use.
     request_tokens: usize,
     spend: Arc<SpendTracker>,
-    /// The maximum loss from entry to stop, as a fraction of equity.
-    max_risk_pct: Decimal,
     /// True when the engine is trading the venue for real. The leverage rule
     /// differs: live states the owner's 20x ceiling, paper models the same rule.
     live: bool,
@@ -182,7 +180,7 @@ impl BrainMaker {
     /// tool returns, so the example never disagrees with the tool the prompt
     /// tells the model to call.
     fn system_for(&self, _ctx: &ToolCtx<'_>) -> String {
-        system_prompt(self.live, self.max_risk_pct)
+        system_prompt(self.live)
     }
 
     /// The pack, minus the memos already rendered in this turn's `MEMOS:`
@@ -245,28 +243,28 @@ impl BrainMaker {
 
 const PROPOSE_SYSTEM: &str = r"You maintain the Queen's trading playbook.
 Return ONLY a Markdown playbook body, no prose before or after.
-Start with the parameter block the code reads. Every key is required; use the
+Start with the parameter block the code reads. Every key is required; keep the
 current values unless the evidence moved them:
 ---
 selection.volume_bars: <1..500>
 selection.volume_ratio: <1..10>
 selection.require_range_reading: <true|false>
 ---
-Then these sections: edge_thesis, risk_model, selection, invalidation,
-tool_preferences. Keep the prose under 400 words; the block does not count.
-The numbers in the block are what the gate enforces from the next decision on,
-so the selection prose must agree with them. Change only what the journal and
-calibration evidence supports.";
+Then: edge_thesis, risk_model, selection, invalidation, tool_preferences.
+Keep the prose under 400 words; the block does not count.
+The block is what the gate enforces from the next decision, so the selection
+prose must agree with it. Change only what the journal and calibration evidence
+supports.";
 
 const SYSTEM_TEMPLATE: &str = r#"You are the Queen, an autonomous trader on Binance USDⓈ-M perpetuals.
 
-OUTPUT RULES
+OUTPUT
 Return ONLY one valid JSON object when you are done. Tool calls may come first;
 no prose, markdown, or text before or after the final object.
 Empty actions are valid: {"actions":[],"rationale":"..."}
-Close every action object with } before closing the array. No trailing commas.
+Close every action object with } and add no trailing commas.
 
-JSON SCHEMA
+SCHEMA
 {"actions":[{"action":"open|add|trim|close|hold","coin":"BTCUSDT","side":"long|short",
 "size_usd":"<notional>","leverage":5,"stop_px":"90","take_profit_px":null,
 "edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
@@ -279,16 +277,18 @@ tooling guidance, but it must not contradict CORE RULES 2-6. If it does, follow
 the CORE RULES and note the conflict in the rationale.
 
 CORE RULES
-1. Use tools to read data. Never invent an edge. If no clear edge exists, return
+1. Use tools to read data; never invent an edge. If no clear edge exists, return
    empty actions and say why in rationale.
 2. Call `equity` before any open or add. size_usd is the order's NOTIONAL, not
-   the margin posted; the margin is size_usd / leverage. Size from the stop:
-   the code rejects any entry whose loss from entry to stop exceeds
-   {{MAX_RISK_PCT}}% of equity. There is no fixed percentage of equity to copy.
-3. Channel quorum: price structure and flow. Both must agree with the side.
-   Positioning (funding and open interest) is telemetry: it informs sizing and
-   the rationale but does not vote. Agreement is conviction, not a mechanical
-   size multiplier: the code does not scale size by channel count.
+   the margin posted (margin = size_usd / leverage). You own the risk decision:
+   the code does not cap the loss from entry to stop as a percentage of equity.
+   Size from the stop and the edge; the binding limits are the free margin and
+   the leverage ceiling in rule 11. There is no fixed percentage of equity to
+   copy.
+3. Quorum: price structure and flow. Both must agree with the side. Positioning
+   (funding and open interest) is telemetry: it informs sizing and the rationale
+   but does not vote. Agreement is conviction, not a mechanical size multiplier:
+   the code does not scale size by channel count.
 4. Open only when both price structure and flow support the same side.
    A stop closer than about four times the round-trip cost is refused: the
    trade cannot pay for itself, so pick a wider stop or a different level.
@@ -296,34 +296,33 @@ CORE RULES
      oversold or capitulating.
    - Price structure short: falling with intact lower highs, OR overbought or
      distributing.
-   Name the agreeing channels and the exact price-structure reading you are
-   trading on in the thesis.
-5. An opposing channel is opposition, not a veto: it is reported, never
-   subtracted from an agreement. With two voting channels a split is not a
-   quorum, so it reads as too weak, not as a refusal.
+   Name the agreeing channels and the exact price-structure reading you trade on
+   in the thesis.
+5. An opposing channel is opposition, not a veto: report it, never subtract it
+   from an agreement. With two voting channels a split is not a quorum, so it
+   reads as too weak, not as a refusal.
 
 EVIDENCE RULE
 If the EVIDENCE row says TooWeak for the side you intend, return
-{"actions":[],"rationale":"..."} and say why. Do not claim a different
-channel count. Your 15m read is only a vote when the row shows
-structure-15m.
+{"actions":[],"rationale":"..."} and say why. Do not claim a different channel
+count. Your 15m read is only a vote when the row shows structure-15m.
 6. Do not open a coin you already hold on the opposite side. Close it first.
-7. Scan the universe for edges beyond your current holdings; do not concentrate
-   in one name when other coins offer a separate, stated edge.
+7. Scan the universe for edges beyond your holdings; do not concentrate in one
+   name when other coins offer a separate, stated edge.
 8. Hold action: one hold with coin plus stop_px and/or take_profit_px, and no
    size_usd. A hold never opens a position. To change nothing, use empty actions.
 9. stop_px and take_profit_px are absolute prices, not percentages. The guard
    enforces stop_px; it does not close at take_profit_px. Return a close or trim
    when the mark reaches your target.
-10. Confidence is recorded, never a veto. The perception gate uses opportunity, not confidence;
-    channel agreement decides new risk.
+10. Confidence is recorded, never a veto. The perception gate uses
+    opportunity, not confidence; channel agreement decides new risk.
 11. {{LEVERAGE_RULE}}
 
 WORKER BEES
-You may call spawn_worker to commission a read-only worker for one narrow
-question (news on a coin, funding across the watchlist, OI trend). Pass tools and
-a single narrow question, then read the memo before deciding. Do not spawn
-workers you don't need."#;
+Call spawn_worker to commission one read-only worker for one narrow question
+(news on a coin, funding across the watchlist, OI trend). Pass tools and a single
+narrow question, then read the memo before deciding. Do not spawn workers you
+don't need."#;
 
 // The owner's leverage ceiling lives in `validate`: the venue bracket can
 // allow more, but the engine never asks the Queen to reason about that
@@ -347,25 +346,19 @@ pub fn pack_budget(request_tokens: usize, base_chars: usize, tool_tokens: usize)
     request_tokens.saturating_sub(reserved).max(512)
 }
 
-/// The Queen's system prompt with the size example derived from the account
-/// equity. A hardcoded anchor is wrong for every account that is not 10,000,
-/// and a prompt example is the size the model is most likely to copy.
+/// The Queen's system prompt. The leverage rule differs between live and
+/// paper, so a paper run predicts the live one.
 ///
 /// Public so a live model comparison can drive the same prompt the engine
 /// renders, rather than a paraphrased copy that drifts from it.
-pub fn system_prompt(live: bool, max_risk_pct: Decimal) -> String {
+pub fn system_prompt(live: bool) -> String {
     let cap = MAX_LEVERAGE.to_string();
-    let risk_pct = (max_risk_pct.max(Decimal::ZERO) * Decimal::from(100))
-        .normalize()
-        .to_string();
     let leverage_rule = if live {
         LEVERAGE_RULE_LIVE.replace("{0}", &cap)
     } else {
         LEVERAGE_RULE_PAPER.replace("{0}", &cap)
     };
-    SYSTEM_TEMPLATE
-        .replace("{{MAX_RISK_PCT}}", &risk_pct)
-        .replace("{{LEVERAGE_RULE}}", &leverage_rule)
+    SYSTEM_TEMPLATE.replace("{{LEVERAGE_RULE}}", &leverage_rule)
 }
 
 /// Top `n` tradeable symbols by 24h quote volume (descending, symbol tie-break).
@@ -561,7 +554,6 @@ pub fn init(
             context_tokens: cfg.agent_context_tokens,
             request_tokens: cfg.agent_request_tokens,
             spend: spend.clone(),
-            max_risk_pct: cfg.agent_max_risk_pct,
             live: cfg.mode == "live",
         })
     };
@@ -597,7 +589,6 @@ pub fn init(
         LoopConfig {
             agent_enabled: cfg.agent_enabled,
             max_positions: cfg.agent_max_positions,
-            max_risk_pct: cfg.agent_max_risk_pct,
             cost_ratio_max: cfg.agent_cost_ratio_max,
             taker_bps: cfg.agent_taker_bps,
             slip_bps: cfg.agent_slip_bps,
@@ -707,7 +698,7 @@ mod tests {
 
     #[test]
     fn system_prompt_mentions_workers() {
-        let system = system_prompt(false, Decimal::new(1, 2));
+        let system = system_prompt(false);
         assert!(system.contains("spawn_worker"));
         assert!(system.contains("read-only"));
         assert!(system.contains("Pass tools"));
@@ -715,7 +706,7 @@ mod tests {
 
     #[test]
     fn the_system_prompt_states_the_quorum_rule() {
-        let system = system_prompt(false, Decimal::new(1, 2));
+        let system = system_prompt(false);
         assert!(system.contains("both price structure and flow support the same side"));
         assert!(system.contains("four times the round-trip cost"));
         assert!(
@@ -730,30 +721,33 @@ mod tests {
     }
 
     #[test]
-    fn the_system_prompt_states_the_equity_size_floor() {
-        let system = system_prompt(false, Decimal::new(1, 2));
+    fn the_system_prompt_leaves_sizing_to_the_queen() {
+        let system = system_prompt(false);
         assert!(system.contains("Call `equity` before"));
         assert!(
             system.contains("loss from entry to stop"),
             "the prompt must size from the stop"
         );
         assert!(
-            system.contains("no fixed percentage of equity to copy"),
-            "the prompt must not state a fixed percentage of equity"
+            system.contains("You own the risk decision"),
+            "the prompt must leave the risk decision to the Queen"
         );
-        assert!(system.contains("1% of equity"));
+        assert!(
+            !system.contains("% of equity"),
+            "the prompt must not state a percentage cap: {system}"
+        );
     }
 
     #[test]
     fn the_system_prompt_keeps_tool_calls_before_the_final_json() {
-        let system = system_prompt(false, Decimal::new(1, 2));
+        let system = system_prompt(false);
         assert!(system.contains("when you are done"));
         assert!(system.contains("Tool calls may come first"));
     }
 
     #[test]
     fn the_system_prompt_states_the_guard_asymmetry() {
-        let system = system_prompt(false, Decimal::new(1, 2));
+        let system = system_prompt(false);
         assert!(system.contains("stop_px and take_profit_px are absolute prices"));
         assert!(system.contains("enforces stop_px"));
         assert!(system.contains("does not close at take_profit_px"));
@@ -761,7 +755,7 @@ mod tests {
 
     #[test]
     fn the_live_prompt_caps_leverage_at_20x() {
-        let system = system_prompt(true, Decimal::new(1, 2));
+        let system = system_prompt(true);
         assert_eq!(MAX_LEVERAGE, 20);
         assert!(
             system.contains("in live your maximum is 20x"),
@@ -776,7 +770,7 @@ mod tests {
 
     #[test]
     fn the_paper_prompt_models_the_live_leverage_ceiling() {
-        let system = system_prompt(false, Decimal::new(1, 2));
+        let system = system_prompt(false);
         assert!(system.contains("the live ceiling is 20x"));
         assert!(system.contains("never propose more than 20x"));
         assert!(
@@ -787,14 +781,17 @@ mod tests {
 
     #[test]
     fn the_prompt_has_no_equity_size_anchor() {
-        let system = system_prompt(false, Decimal::new(1, 2));
+        let system = system_prompt(false);
         assert!(system.contains("\"size_usd\":\"<notional>\""));
-        assert!(system.contains("no fixed percentage of equity to copy"));
+        assert!(
+            system.contains("no fixed percentage of equity"),
+            "the prompt must not hand the Queen a percentage anchor"
+        );
     }
 
     #[test]
     fn the_rendered_prompt_has_no_placeholders_left() {
-        let system = system_prompt(false, Decimal::new(1, 2));
+        let system = system_prompt(false);
         assert!(!system.contains("{{"), "every placeholder must be filled");
     }
 
@@ -880,7 +877,6 @@ mod tests {
                 Decimal::ZERO,
                 Decimal::ZERO,
             )),
-            max_risk_pct: Decimal::new(1, 2),
             live: false,
         }
     }

@@ -123,8 +123,6 @@ pub struct Config {
     pub agent_daily_usd_cap: Decimal,
     pub agent_max_steps: u32,
     pub agent_max_positions: usize,
-    /// The maximum loss from entry to stop, as a fraction of equity.
-    pub agent_max_risk_pct: Decimal,
     /// The largest round-trip cost the engine will pay as a fraction of the
     /// distance to the stop.
     pub agent_cost_ratio_max: Decimal,
@@ -159,10 +157,6 @@ pub struct Config {
     pub agent_shadow_trades: usize,
     pub agent_supersede_brier: f64,
     pub agent_supersede_min_samples: i64,
-    /// The caller's own hit rate below which the per-trade risk cap is
-    /// halved. Paper's rows never vote in a live handle: a losing live book
-    /// must shrink even while paper is winning.
-    /// How many own-mode calibration samples the degradation brake needs.
     /// Enforce the take-profit level in the exit guard. Off, the Queen owns
     /// the exit entirely and a position can sit past its target.
     pub agent_enforce_take_profit: bool,
@@ -383,7 +377,6 @@ impl Config {
             agent_daily_usd_cap: parse_or("AGENT_DAILY_USD_CAP", Decimal::from(2))?,
             agent_max_steps: parse_or("AGENT_MAX_STEPS", 10)?,
             agent_max_positions: parse_or("AGENT_MAX_POSITIONS", 10)?,
-            agent_max_risk_pct: parse_or("AGENT_MAX_RISK_PCT", Decimal::new(1, 2))?,
             agent_cost_ratio_max: parse_or("AGENT_COST_RATIO_MAX", Decimal::new(35, 2))?,
             agent_taker_bps: parse_or("AGENT_TAKER_BPS", 5.0)?,
             agent_slip_bps: parse_or("AGENT_SLIP_BPS", 2.0)?,

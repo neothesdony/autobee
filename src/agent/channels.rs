@@ -30,45 +30,41 @@ impl Channel {
         match self {
             Self::PriceStructure => format!(
                 "Assess {coin} price structure with market and indicators. \
-                 Return {{\"actions\":[],\"rationale\":\"<numbers you used>\",\
-                 \"metrics\":{{\"trend\":1,\"setup\":1,\"range_pos_1h\":0.09}}}} \
-                 where trend is 1 (up), \
-                 0 (flat), or -1 (down), judged from the 1h trend reading's \
-                 velocity_z and the 1h ema20_slope_pct (if the trend object is \
-                 null, use ema20_slope_pct alone); setup is 1 \
-                 (washed out, oversold, capitulating — a good entry for a \
-                 long), 0 (neither), or -1 (overbought, distributing, \
-                 breaking down — a good entry for a short), judged from rsi14 \
-                 and range_position on the requested timeframe; and \
-                 range_pos_1h is the 1h range_position: 0 at the range low, 1 \
-                 at the range high. The two readings differ: a falling price \
-                 can still be a bullish setup."
+                 Return {{\"actions\":[],\"rationale\":\"<numbers used>\",\
+                 \"metrics\":{{\"trend\":1,\"setup\":1,\"range_pos_1h\":0.09}}}}. \
+                 trend: 1 up, 0 flat, -1 down, from the 1h trend reading's \
+                 velocity_z and 1h ema20_slope_pct (if the trend object is null, \
+                 use ema20_slope_pct alone). setup: 1 washed out/oversold/ \
+                 capitulating (long entry), 0 neither, -1 overbought/ \
+                 distributing/breaking down (short entry), from rsi14 and \
+                 range_position on the requested timeframe. range_pos_1h: the 1h \
+                 range_position, 0 at the range low, 1 at the range high. The \
+                 readings differ: a falling price can still be a bullish setup."
             ),
             Self::Positioning => format!(
                 "Assess {coin} positioning with funding and open_interest. \
-                 This is telemetry: it informs sizing and the rationale but \
-                 does not vote in the channel quorum. \
-                 Return {{\"actions\":[],\"rationale\":\"<numbers you used>\",\
-                 \"metrics\":{{\"funding_sign\":1,\"oi_delta_sign\":1}}}} where \
-                 each sign is 1 (positive or rising), 0 (flat), or -1 (negative \
-                 or falling)."
+                 Telemetry only: it informs sizing and the rationale but does \
+                 not vote in the channel quorum. \
+                 Return {{\"actions\":[],\"rationale\":\"<numbers used>\",\
+                 \"metrics\":{{\"funding_sign\":1,\"oi_delta_sign\":1}}}}; each sign \
+                 is 1 positive/rising, 0 flat, -1 negative/falling."
             ),
             Self::Flow => format!(
                 "Scan recent news for {coin}. Return \
                  {{\"actions\":[],\"rationale\":\"<headlines and numbers>\",\
-                 \"metrics\":{{\"news_sentiment\":1,\"mentions\":2}}}} where \
-                 news_sentiment is 1 (bullish), 0 (neutral), or -1 (bearish) for \
-                 {coin}, and mentions is the number of separate recent items \
-                 that mention {coin} specifically. A macro or sector story that \
-                 does not name {coin} is not a mention."
+                 \"metrics\":{{\"news_sentiment\":1,\"mentions\":2}}}}. \
+                 news_sentiment: 1 bullish, 0 neutral, -1 bearish for {coin}. \
+                 mentions: count of separate recent items naming {coin} \
+                 specifically; a macro or sector story that does not name {coin} \
+                 is not a mention."
             ),
             Self::SelfReview => "Review the calibration record only. Return \
                  {\"actions\":[],\"rationale\":\"<Brier, sample count, hit rate, \
-                 over/under-confidence>\",\"metrics\":{\"samples\":12.1,\"mean_brier\":0.278,\"calibration_ok\":1}} \
+                 over/under-confidence>\",\"metrics\":{\"samples\":12.1,\"mean_brier\":0.278,\"calibration_ok\":1}}, \
                  where calibration_ok is 1 when recent calls are well calibrated, \
                  else 0. The record is the live one pooled with paper's weighted \
-                 prior; live-only figures are reported beside it and the buckets \
-                 are split live/paper. Do not restate trade rationales or journal \
+                 prior; live-only figures sit beside it and buckets are split \
+                 live/paper. Do not restate trade rationales or journal \
                  conclusions; report the calibration numbers only."
                 .to_string(),
         }

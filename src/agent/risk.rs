@@ -2,24 +2,20 @@
 //!
 //! The Queen names a stop on every open and add. The loss the stop implies is
 //! a function of the distance to the stop and the notional, not of leverage:
-//! leverage only changes the margin posted. This is the number the risk cap
-//! is applied to.
+//! leverage only changes the margin posted. The engine prices that loss but
+//! does not cap it as a share of equity; sizing is the Queen's decision.
 
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 
 use crate::agent::types::Side;
 
-/// The account state a physical check needs to price risk.
+/// The state a physical check needs to price risk.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RiskContext {
-    /// Current account equity. A zero equity disables the percentage check.
-    pub equity: Decimal,
     /// Current mark for the intent's coin. Zero means the engine cannot price
     /// the entry, which the physical layer treats as a bad intent.
     pub mark: Decimal,
-    /// The maximum loss from entry to stop, as a fraction of equity.
-    pub max_risk_pct: Decimal,
     /// The existing position's notional at the current mark. `Some(0)` for a
     /// coin not held; `None` when it is held without a stop, which refuses new
     /// risk on it rather than pricing an unprotected position. An entry re-arms

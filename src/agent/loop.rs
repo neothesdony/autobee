@@ -65,8 +65,6 @@ pub trait DecisionMaker: Send + Sync {
 pub struct LoopConfig {
     pub agent_enabled: bool,
     pub max_positions: usize,
-    /// The maximum loss from entry to stop, as a fraction of equity.
-    pub max_risk_pct: Decimal,
     /// The largest round-trip cost the engine will pay as a fraction of the
     /// distance to the stop.
     pub cost_ratio_max: Decimal,
@@ -144,7 +142,6 @@ impl Default for LoopConfig {
         Self {
             agent_enabled: true,
             max_positions: 10,
-            max_risk_pct: Decimal::new(1, 2),
             cost_ratio_max: Decimal::new(35, 2),
             taker_bps: 5.0,
             slip_bps: 2.0,

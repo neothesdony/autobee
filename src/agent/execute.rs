@@ -148,13 +148,6 @@ impl QueenLoop {
             remaining = %remaining,
             "execution phase start"
         );
-        let equity = self.ledger.read().await.equity(&marks);
-        // The record cannot change inside one decision. Read it once so
-        // every action in this cycle is judged against the same cap. The cap
-        // is the owner's approved number, always: the calibration record
-        // drives the playbook and the evolution path, never a hidden halving
-        // the prompt does not state.
-        let risk_cap = self.cfg.max_risk_pct;
         // Gate numbers ride the active playbook. The cycle read them once at
         // decision time so every action here is judged against the same gate
         // the Queen was shown.
@@ -370,9 +363,7 @@ impl QueenLoop {
                 .copied()
                 .unwrap_or_default();
             let mut risk = RiskContext {
-                equity,
                 mark,
-                max_risk_pct: risk_cap,
                 position_notional: match intent.coin.as_ref().and_then(|coin| notionals.get(coin)) {
                     Some(notional) => *notional,
                     None => Some(Decimal::ZERO),
@@ -985,34 +976,6 @@ impl QueenLoop {
                                 Some(coin),
                                 "exit skipped: position already closed",
                                 "",
-                                decision_id,
-                            );
-                        } else if reason == RejectReason::RiskTooHigh {
-                            // A bare "risk_too_high" tells the Queen the
-                            // trade was refused but not by how much, so the
-                            // next attempt repeats the same oversize. Name
-                            // the loss, the cap, and the notional the cap
-                            // allows at this stop.
-                            let size = intent.size_usd.unwrap_or_default();
-                            let stop = intent.stop_px.unwrap_or_default();
-                            let side = intent.side.unwrap_or(Side::Long);
-                            let loss = crate::agent::risk::risk_at_stop(
-                                size, risk.mark, stop, side,
-                            )
-                            .unwrap_or_default()
-                            .round_dp(2);
-                            let cap = (risk.equity * risk.max_risk_pct).round_dp(2);
-                            let max_notional =
-                                if risk.mark > Decimal::ZERO && stop != risk.mark {
-                                    (cap * risk.mark / (risk.mark - stop).abs()).round_dp(2)
-                                } else {
-                                    Decimal::ZERO
-                                };
-                            self.record_code_veto(
-                                coin,
-                                &format!(
-                                    "risk_too_high: risk {loss} > cap {cap}; max notional at stop {stop} is {max_notional}"
-                                ),
                                 decision_id,
                             );
                         } else {

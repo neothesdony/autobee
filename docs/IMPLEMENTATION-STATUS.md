@@ -551,14 +551,16 @@ decision loop, risk gates, booking and tooling; the remediation is
 - **The lint gate is green.** `cargo clippy --all-targets -- -D warnings`
   reports nothing. It was 15 lints before this pass; most lived in the
   ignored test tree.
-- **Risk is capped per position, not per intent.** `RiskContext.position_risk`
-  carries the coin's existing loss at its resting stop; an `Add` (or a
-  same-side `Open`) cannot take a coin past `AGENT_MAX_RISK_PCT`. A held coin
-  with no stop refuses new risk rather than treating unknown loss as zero.
-- **The per-trade cap is always the approved number.** `AGENT_MAX_RISK_PCT`
-  (1% by default) is enforced on every entry; the code no longer halves it
-  when the calibration record is poor. Calibration still drives the playbook
-  review/evolution path and the Queen's own sizing.
+- **Risk is sized by the Queen, not capped by the code.** The engine still
+  requires a stop on every open and add, still prices the loss at that stop,
+  and still refuses a stop that does not sit on the losing side of the mark.
+  It no longer refuses an entry because the loss exceeds a percentage of
+  equity: the per-trade risk decision belongs to the Queen. The cost guard,
+  position cap, margin check and leverage ceiling remain.
+- **The percentage cap is gone.** `AGENT_MAX_RISK_PCT`, `RiskContext::equity`,
+  `RiskContext::max_risk_pct` and `RejectReason::RiskTooHigh` were removed;
+  calibration still drives the playbook review/evolution path and the Queen's
+  own sizing.
 - **An invalid action no longer holds a valid exit.** `partition_invalid`
   drops only the actions that break a schema rule, so a malformed `open`
   cannot discard a `close`. The `confidence ∈ 0..=1` rule now binds only

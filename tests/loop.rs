@@ -3986,9 +3986,11 @@ async fn paper_losses_cannot_halve_a_cap_with_no_live_record() {
 }
 
 #[tokio::test]
-async fn a_second_add_cannot_exceed_one_percent_on_one_coin() {
+async fn an_add_can_exceed_the_old_one_percent_on_one_coin() {
     // Open 60 notional at mark 100 with stop 90: 6 USD risk = 0.6% of 1,000.
-    // The add of 60 at the same stop is another 0.6%, so 1.2% must be refused.
+    // The add of 60 at the same stop is another 0.6%, so 1.2% used to be
+    // refused by the removed cap. Sizing is the Queen's decision now: both
+    // actions must land.
     let mut add = open(60);
     add.action = Action::Add;
     let memory = Arc::new(Memory::in_memory().unwrap());
@@ -4013,8 +4015,8 @@ async fn a_second_add_cannot_exceed_one_percent_on_one_coin() {
 
     assert_eq!(
         exec.orders.lock().unwrap().len(),
-        1,
-        "only the open may land"
+        2,
+        "the open and the add must both land: no percentage cap on one coin"
     );
 }
 
@@ -4779,7 +4781,10 @@ async fn an_open_without_a_mark_is_missing_mark() {
 }
 
 #[tokio::test]
-async fn a_risk_above_the_approved_cap_is_refused() {
+async fn risk_above_the_old_cap_is_executed() {
+    // Sizing is the Queen's decision: 110 notional at a stop 10 points from
+    // the mark is 11 USD of risk (1.1% of 1,000), which the removed cap used
+    // to refuse. The order must reach the venue now.
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -4800,45 +4805,16 @@ async fn a_risk_above_the_approved_cap_is_refused() {
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
-    // 110 notional at 100 with a stop at 90 is 11.0 of risk: 1.1% of 1_000.
-    assert!(exec.orders.lock().unwrap().is_empty());
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "a size above the removed 1% cap must not be refused"
+    );
     let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
     assert!(
-        vetoes.iter().any(|e| e.text.contains("risk_too_high")),
-        "{vetoes:?}"
+        !vetoes.iter().any(|e| e.text.contains("risk_too_high")),
+        "the code must not veto on a percentage cap: {vetoes:?}"
     );
-}
-
-#[tokio::test]
-async fn risk_too_high_names_the_risk_and_the_cap() {
-    let memory = Arc::new(Memory::in_memory().unwrap());
-    let exec = Arc::new(RecordingExec {
-        orders: Mutex::new(Vec::new()),
-        decisions_at_call: Mutex::new(Vec::new()),
-        memory: memory.clone(),
-        price: Decimal::from(100),
-    });
-    let queen = build(
-        memory.clone(),
-        Box::new(FakeMaker(QueenDecision {
-            actions: vec![open(110)],
-            rationale: "x".into(),
-        })),
-        exec.clone(),
-        true,
-    );
-    *queen.ledger.write().await = local_book(1_000, Vec::new());
-
-    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-
-    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
-    let text = vetoes
-        .iter()
-        .find(|e| e.text.starts_with("risk_too_high"))
-        .unwrap_or_else(|| panic!("no risk veto: {vetoes:?}"));
-    assert!(text.text.contains("11"), "{}", text.text);
-    assert!(text.text.contains("10"), "{}", text.text);
-    assert!(text.text.contains("max notional"), "{}", text.text);
 }
 
 /// Workers for the AVAX-shaped case: flow and price structure both support
