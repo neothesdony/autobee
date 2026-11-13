@@ -15,7 +15,7 @@ use crate::agent::evolution;
 use crate::agent::execute::ExecEnv;
 use crate::agent::guard::Guard;
 use crate::agent::levels;
-use crate::agent::memory::{Memory, PlaybookReview};
+use crate::agent::memory::{Memory, PlaybookReview, WalletCheckpoint};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, perceive};
 use crate::agent::playbook_review::{
@@ -123,6 +123,9 @@ pub struct LoopConfig {
     pub watchlist: Vec<String>,
     pub universe_max: usize,
     pub mode: String,
+    /// Which venue the live path points at: `demo` or `mainnet`. Demo and
+    /// mainnet share one mode, so the wallet baseline is keyed by this too.
+    pub venue: String,
     pub start_cash: Decimal,
     /// Where an activated version's tracked copy is written. Production
     /// resolves `PLAYBOOK_EXPORT_DIR`, defaulting to `docs/playbook`; the
@@ -171,6 +174,7 @@ impl Default for LoopConfig {
             watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
             universe_max: 0,
             mode: "paper".into(),
+            venue: "mainnet".into(),
             start_cash: Decimal::from(10_000),
             playbook_export_dir: std::path::PathBuf::from("data/playbook"),
             sim_fee_bps: Decimal::from(4),
@@ -677,6 +681,12 @@ impl QueenLoop {
                 .map(String::as_str)
                 .collect();
             if !vanished_without_fill.is_empty() && !delta.is_zero() {
+                // The cash moved and no trade row explains it. Book the
+                // difference as an explicit adjustment so the table still adds
+                // up to the wallet; the journal below names the symbols.
+                if let Err(err) = self.memory.record_adjustment(delta) {
+                    tracing::warn!("unbooked pnl not recorded: {err}");
+                }
                 let text = format!(
                     "unbooked_pnl: {} closed at the venue without a readable fill; cash moved {delta}",
                     vanished_without_fill.join(", ")
@@ -791,6 +801,10 @@ impl QueenLoop {
             }
         }
 
+        // The wallet is the truth and the trade table is the record. Check them
+        // against the last checkpoint before declaring the book reconciled.
+        self.audit_wallet_parity(account.wallet);
+
         self.venue_ok.store(true, Ordering::Relaxed);
         self.bus.publish(
             "reconcile",
@@ -800,6 +814,138 @@ impl QueenLoop {
             }),
         );
         true
+    }
+
+    /// Reconcile the venue's wallet with the booked trade table.
+    ///
+    /// The wallet is the truth; the rows are the record. A checkpoint keyed by
+    /// venue carries both across restarts, so a move that happened while the
+    /// process was down is still visible. When the wallet has moved further
+    /// than the rows explain, the difference is booked as one `adjustment` row
+    /// — an accounting fact, never an edge the Queen is credited with.
+    fn audit_wallet_parity(&self, wallet: Decimal) {
+        if self.cfg.mode != "live" {
+            return;
+        }
+        let venue = self.cfg.venue.as_str();
+        // Every read below is load-bearing: a failed `meta` read collapsed to
+        // `None` or zero would rewrite the baseline or book the whole booked
+        // total as a phantom loss. A DB error skips this check and retries on
+        // the next reconcile; it never guesses.
+        let booked = match self.memory.booked_total() {
+            Ok(booked) => booked,
+            Err(err) => {
+                tracing::warn!("wallet parity skipped: booked total unreadable: {err}");
+                return;
+            }
+        };
+        // A venue change is not a PnL event. Demo and mainnet share one mode,
+        // so the rows booked on the other venue are not this wallet's result;
+        // the first cycle on a new venue starts a fresh baseline.
+        let active = match self.memory.active_venue() {
+            Ok(active) => active,
+            Err(err) => {
+                tracing::warn!("wallet parity skipped: active venue unreadable: {err}");
+                return;
+            }
+        };
+        if active.as_deref() != Some(venue) {
+            let _ = self.memory.set_wallet_checkpoint(
+                venue,
+                WalletCheckpoint {
+                    wallet,
+                    booked,
+                    ts: chrono::Utc::now().timestamp_millis(),
+                },
+            );
+            let _ = self.memory.set_active_venue(venue);
+            tracing::info!(venue, %wallet, "wallet parity baseline written for venue");
+            return;
+        }
+        let previous = match self.memory.wallet_checkpoint(venue) {
+            Ok(checkpoint) => checkpoint,
+            Err(err) => {
+                tracing::warn!("wallet parity skipped: checkpoint unreadable: {err}");
+                return;
+            }
+        };
+        let Some(previous) = previous else {
+            // The first check after a deploy has no history to explain. It
+            // becomes the baseline; inventing a starting loss would be worse
+            // than starting the record here.
+            let _ = self.memory.set_wallet_checkpoint(
+                venue,
+                WalletCheckpoint {
+                    wallet,
+                    booked,
+                    ts: chrono::Utc::now().timestamp_millis(),
+                },
+            );
+            return;
+        };
+
+        let wallet_delta = wallet - previous.wallet;
+        let booked_delta = booked - previous.booked;
+        let residual = wallet_delta - booked_delta;
+        // A few cents is fee and funding dust, not a missed close. Folding it
+        // into the next baseline keeps the tape readable; the alternative is an
+        // adjustment row after every cycle.
+        let tolerance = Decimal::new(5, 2);
+        if residual.abs() < tolerance {
+            let _ = self.memory.set_wallet_checkpoint(
+                venue,
+                WalletCheckpoint {
+                    wallet,
+                    booked,
+                    ts: chrono::Utc::now().timestamp_millis(),
+                },
+            );
+            return;
+        }
+
+        if let Err(err) = self.memory.record_adjustment(residual) {
+            tracing::warn!("wallet adjustment not recorded: {err}");
+            return;
+        }
+        // Store the post-adjustment book: the next check must not book the
+        // same residual a second time. The adjustment row is already the
+        // anchor, so a failed checkpoint write self-heals next cycle; say so
+        // instead of reporting a baseline that was not written.
+        if let Err(err) = self.memory.set_wallet_checkpoint(
+            venue,
+            WalletCheckpoint {
+                wallet,
+                booked: booked + residual,
+                ts: chrono::Utc::now().timestamp_millis(),
+            },
+        ) {
+            tracing::warn!("wallet checkpoint not written: {err}; adjustment {residual} stands");
+            return;
+        }
+
+        let text = format!(
+            "unbooked_pnl: wallet moved {wallet_delta} and the book explains {booked_delta}; \
+             recorded {residual} as an adjustment"
+        );
+        tracing::debug!(%wallet_delta, %booked_delta, %residual, venue, "wallet parity checked");
+        let _ = self
+            .memory
+            .append_journal("unbooked_pnl", None, &text, "", None);
+        self.bus.publish(
+            "unbooked_pnl",
+            serde_json::json!({
+                "venue": venue,
+                "wallet_delta": wallet_delta.to_string(),
+                "booked_delta": booked_delta.to_string(),
+                "adjustment": residual.to_string(),
+            }),
+        );
+        // Fee and funding dust is a row, not an emergency. Only a move that
+        // matters on this balance is worth waking the operator for.
+        let loud = (wallet.abs() / Decimal::from(200)).max(Decimal::ONE);
+        if residual.abs() >= loud {
+            alerts::send(format!("autobees: {text}"));
+        }
     }
 
     /// Close every open position at market. The owner's last resort: it does

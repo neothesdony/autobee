@@ -208,6 +208,15 @@ pub struct SavedLedger {
     pub ledger: Ledger,
 }
 
+/// The wallet and booked total at the last parity check. Keyed by mode and
+/// venue, so demo and mainnet balances never share a baseline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WalletCheckpoint {
+    pub wallet: Decimal,
+    pub booked: Decimal,
+    pub ts: i64,
+}
+
 /// SQLite-backed Queen memory. One connection behind a mutex; WAL keeps
 /// readers and the writer from blocking each other in the real process.
 pub struct Memory {
@@ -1487,10 +1496,108 @@ impl Memory {
         Ok(())
     }
 
+    /// Record cash the wallet moved that no trade row explains: a close whose
+    /// fill the venue could not report, a fee booked outside the exit, a
+    /// funding payment, or a move that happened while the process was down.
+    ///
+    /// The row is deliberately an `adjustment`, not an edge: it makes the
+    /// booked total reconcile with the wallet without teaching the Queen that
+    /// she traded something she did not.
+    pub fn record_adjustment(&self, pnl: Decimal) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO queen_trades (mode, ts, coin, edge_class, pnl, partial)
+             VALUES (?1, ?2, 'wallet', 'adjustment', ?3, 0)",
+            params![self.mode, now(), pnl.to_string()],
+        )?;
+        tracing::debug!(pnl = %pnl, "wallet adjustment recorded");
+        Ok(())
+    }
+
+    /// Every booked row for this mode, adjustments and partials included. This
+    /// is the accounting total the wallet is checked against, not an edge
+    /// statistic.
+    pub fn booked_total(&self) -> rusqlite::Result<Decimal> {
+        let conn = self.guard();
+        let mut stmt =
+            conn.prepare("SELECT pnl FROM queen_trades WHERE mode = ?1")?;
+        let rows = stmt.query_map(params![self.mode], |row| row.get::<_, String>(0))?;
+        let mut total = Decimal::ZERO;
+        for row in rows {
+            total += row?.parse().unwrap_or(Decimal::ZERO);
+        }
+        Ok(total)
+    }
+
+    /// The part of the booked total that exists only to explain cash.
+    pub fn adjustment_total(&self) -> rusqlite::Result<Decimal> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT pnl FROM queen_trades WHERE mode = ?1 AND edge_class = 'adjustment'",
+        )?;
+        let rows = stmt.query_map(params![self.mode], |row| row.get::<_, String>(0))?;
+        let mut total = Decimal::ZERO;
+        for row in rows {
+            total += row?.parse().unwrap_or(Decimal::ZERO);
+        }
+        Ok(total)
+    }
+
+    /// The wallet and booked total at the last parity check for one venue.
+    pub fn wallet_checkpoint(
+        &self,
+        venue: &str,
+    ) -> rusqlite::Result<Option<WalletCheckpoint>> {
+        let key = format!("wallet:{}:{venue}", self.mode);
+        let Some(raw) = self.meta(&key)? else {
+            return Ok(None);
+        };
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        let Some(wallet) = value["wallet"].as_str().and_then(|s| s.parse().ok()) else {
+            return Ok(None);
+        };
+        let Some(booked) = value["booked"].as_str().and_then(|s| s.parse().ok()) else {
+            return Ok(None);
+        };
+        Ok(Some(WalletCheckpoint {
+            wallet,
+            booked,
+            ts: value["ts"].as_i64().unwrap_or(0),
+        }))
+    }
+
+    pub fn set_wallet_checkpoint(
+        &self,
+        venue: &str,
+        checkpoint: WalletCheckpoint,
+    ) -> rusqlite::Result<()> {
+        self.set_meta(
+            &format!("wallet:{}:{venue}", self.mode),
+            &serde_json::json!({
+                "wallet": checkpoint.wallet.to_string(),
+                "booked": checkpoint.booked.to_string(),
+                "ts": checkpoint.ts,
+            })
+            .to_string(),
+        )
+    }
+
+    /// The venue the last parity check ran against. A change means the
+    /// operator switched wallets, so the next check rebaselines instead of
+    /// comparing one venue's balance to the other venue's trades.
+    pub fn active_venue(&self) -> rusqlite::Result<Option<String>> {
+        self.meta(&format!("wallet:{}:active", self.mode))
+    }
+
+    pub fn set_active_venue(&self, venue: &str) -> rusqlite::Result<()> {
+        self.set_meta(&format!("wallet:{}:active", self.mode), venue)
+    }
+
     pub fn closed_count(&self) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.query_row(
-            "SELECT COUNT(*) FROM queen_trades WHERE partial = 0 AND mode = ?1",
+            "SELECT COUNT(*) FROM queen_trades
+             WHERE partial = 0 AND mode = ?1 AND edge_class <> 'adjustment'",
             params![self.mode],
             |row| row.get(0),
         )
@@ -1500,7 +1607,8 @@ impl Memory {
         let conn = self.guard();
         let mut stmt = conn.prepare(
             "SELECT coin, edge_class, pnl, ts, partial, r_multiple
-             FROM queen_trades WHERE mode = ?1 ORDER BY id DESC LIMIT ?2",
+             FROM queen_trades WHERE mode = ?1 AND edge_class <> 'adjustment'
+             ORDER BY id DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(
             params![self.mode, i64::try_from(limit).unwrap_or(i64::MAX)],

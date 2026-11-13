@@ -627,6 +627,11 @@ pub fn init(
             watchlist,
             universe_max: cfg.agent_universe_max,
             mode: cfg.mode.clone(),
+            venue: if cfg.binance_demo_api_base.is_some() {
+                "demo".into()
+            } else {
+                "mainnet".into()
+            },
             start_cash: cfg.start_cash,
             playbook_export_dir: std::env::var("PLAYBOOK_EXPORT_DIR").map_or_else(
                 |_| std::path::PathBuf::from("docs/playbook"),

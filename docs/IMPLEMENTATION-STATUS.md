@@ -590,3 +590,32 @@ confusing:
 ```sql
 DELETE FROM meta WHERE key = 'metrics:peak_equity';
 ```
+
+## Booking parity (2026-11-14)
+
+The wallet is the truth; `queen_trades` is the record. Before this change a
+restart reset `start_equity` to the wallet, so any move the engine had not
+booked (a close whose fill the venue never reported, a funding payment, a gap
+while the process was down) silently disappeared from the record: the demo
+wallet gained 18.9 USDT across four days while its trade rows summed to -5.9.
+
+- **The checkpoint survives restarts.** `meta["wallet:<mode>:<venue>"]` stores
+  the wallet and the booked total at the last successful reconcile. The next
+  boot compares against it instead of resetting the baseline.
+- **A gap is booked, not journaled and forgotten.** A residual of 0.05 USDT or
+  more becomes one `queen_trades` row with `edge_class='adjustment'` (coin
+  `wallet`), so the table still adds up to the wallet. It is excluded from
+  `closed_count`, `closed_trades`, calibration and edge attribution: it
+  explains cash, it is not an edge.
+- **A venue switch is not a loss.** Demo (`demo-fapi`) and mainnet share
+  `mode='live'`. `meta["wallet:<mode>:active"]` detects a switch in either
+  direction and writes a fresh baseline instead of comparing one wallet to the
+  other venue's trades.
+- **The operator can see it.** `cargo run --bin parity` prints wallet, booked,
+  adjustments, checkpoint and drift; `--repair` books the drift once, by hand.
+
+Still true: the pre-2026-11-14 rows carry no venue, so history that mixed
+demo and mainnet cannot be split by a repair. `parity` reports from the new
+baseline; resetting the old live rows remains the operator's choice (see the
+record-repair section of the live-loss-remediation plan).
+

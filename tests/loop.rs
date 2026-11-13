@@ -3334,6 +3334,205 @@ async fn reconcile_without_a_fill_reports_unbooked_pnl() {
     );
 }
 
+/// Write the wallet checkpoint a previous process would have left behind.
+fn set_wallet_checkpoint(memory: &Memory, venue: &str, wallet: i64, booked: i64) {
+    memory
+        .set_meta(
+            &format!("wallet:live:{venue}"),
+            &format!(r#"{{"wallet":"{wallet}","booked":"{booked}","ts":0}}"#),
+        )
+        .unwrap();
+    memory.set_active_venue(venue).unwrap();
+}
+
+fn flat_exec(account: VenueAccount) -> Arc<FlatAccountExec> {
+    Arc::new(FlatAccountExec {
+        fill: None,
+        account,
+        places: Mutex::new(Vec::new()),
+        syncs: Mutex::new(Vec::new()),
+    })
+}
+
+/// The process was down while the venue lost 25 USDT. The next boot must not
+/// reset the baseline and forget it: the wallet moved and no booked trade
+/// explains the move, so the loss becomes one explicit adjustment row.
+#[tokio::test]
+async fn a_restart_does_not_absorb_an_unbooked_wallet_move() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    set_wallet_checkpoint(&memory, "mainnet", 1_000, 0);
+    let queen = live_queen(memory.clone(), flat_exec(venue_account(975)));
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+
+    assert!(queen.reconcile().await);
+
+    assert_eq!(
+        memory.adjustment_total().unwrap(),
+        Decimal::from(-25),
+        "the wallet move must be booked, not absorbed"
+    );
+    assert_eq!(
+        queen.ledger.read().await.cash,
+        Decimal::from(975),
+        "the venue still owns the cash"
+    );
+    let rows = memory.recent_journal(10, None).unwrap();
+    assert!(
+        rows.iter().any(|e| e.text.contains("unbooked_pnl")),
+        "the loss must be named: {rows:?}"
+    );
+}
+
+/// A trade that is already in the book explains the wallet move, so the audit
+/// must not book the same money twice.
+#[tokio::test]
+async fn a_booked_trade_is_not_double_counted_by_the_audit() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    set_wallet_checkpoint(&memory, "mainnet", 1_000, 0);
+    memory
+        .record_trade("BTCUSDT", "trend", Decimal::from(10), None)
+        .unwrap();
+    let queen = live_queen(memory.clone(), flat_exec(venue_account(1_010)));
+    *queen.ledger.write().await = local_book(1_010, Vec::new());
+
+    assert!(queen.reconcile().await);
+
+    assert_eq!(
+        memory.adjustment_total().unwrap(),
+        Decimal::ZERO,
+        "the +10 is already a trade row"
+    );
+    assert_eq!(memory.closed_count().unwrap(), 1);
+}
+
+/// An adjustment explains cash; it is not an edge the Queen traded. It must
+/// stay out of the cadence, the calibration and the prompt's attribution.
+#[tokio::test]
+async fn an_adjustment_is_not_a_strategy_trade() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    set_wallet_checkpoint(&memory, "mainnet", 1_000, 0);
+    let queen = live_queen(memory.clone(), flat_exec(venue_account(975)));
+    *queen.ledger.write().await = local_book(1_000, Vec::new());
+
+    assert!(queen.reconcile().await);
+
+    assert_eq!(memory.adjustment_total().unwrap(), Decimal::from(-25));
+    assert_eq!(memory.closed_count().unwrap(), 0, "not a closed trade");
+    assert!(
+        memory.closed_trades(10).unwrap().is_empty(),
+        "not an attributed edge"
+    );
+    assert!(
+        memory.calibration_rows(4).unwrap().is_empty(),
+        "not a scored entry"
+    );
+    assert!(
+        !memory.context_pack(None, 8_000, 0).unwrap().contains("ADJUSTMENT"),
+        "no edge class may be invented for it"
+    );
+}
+
+/// Demo and mainnet share one mode. Switching the venue changes the wallet by
+/// thousands with no trade behind it; a checkpoint keyed by mode alone would
+/// book that as an enormous loss.
+#[tokio::test]
+async fn a_venue_switch_does_not_book_the_balance_change() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    set_wallet_checkpoint(&memory, "demo", 2_790, 0);
+    let queen = live_queen(memory.clone(), flat_exec(venue_account(447)));
+    *queen.ledger.write().await = local_book(447, Vec::new());
+
+    assert!(queen.reconcile().await);
+
+    assert_eq!(
+        memory.adjustment_total().unwrap(),
+        Decimal::ZERO,
+        "a new venue starts a new baseline"
+    );
+    assert!(
+        memory.meta("wallet:live:mainnet").unwrap().is_some(),
+        "the mainnet baseline is written"
+    );
+    assert!(
+        memory.meta("wallet:live:demo").unwrap().is_some(),
+        "the demo baseline is not overwritten"
+    );
+}
+
+/// Switching back is the same event. The demo checkpoint is old, and the rows
+/// booked on mainnet are not demo `PnL`, so the first demo cycle after the
+/// switch must rebaseline instead of booking the other venue's trades.
+#[tokio::test]
+async fn a_venue_switch_back_does_not_book_the_other_venues_trades() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    set_wallet_checkpoint(&memory, "demo", 2_790, 0);
+    memory.set_active_venue("mainnet").unwrap();
+    // A mainnet trade that the demo baseline knows nothing about.
+    memory
+        .record_trade("BTCUSDT", "trend", Decimal::from(10), None)
+        .unwrap();
+    let mut queen = live_queen(memory.clone(), flat_exec(venue_account(2_800)));
+    *queen.ledger.write().await = local_book(2_800, Vec::new());
+    queen.cfg.venue = "demo".into();
+
+    assert!(queen.reconcile().await);
+
+    assert_eq!(
+        memory.adjustment_total().unwrap(),
+        Decimal::ZERO,
+        "a venue switch is not a loss"
+    );
+    assert_eq!(memory.active_venue().unwrap().as_deref(), Some("demo"));
+}
+
+/// The per-symbol branch books a vanished position, then the audit checks the
+/// same window. The two must not book the same gap twice, and a restart on the
+/// new baseline must not book it a third time.
+#[tokio::test]
+async fn a_second_reconcile_does_not_book_the_same_gap_twice() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    set_wallet_checkpoint(&memory, "mainnet", 1_000, 0);
+    let queen = live_queen(memory.clone(), flat_exec(venue_account(975)));
+    *queen.ledger.write().await =
+        local_book(1_000, vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)]);
+
+    assert!(queen.reconcile().await);
+    assert_eq!(memory.adjustment_total().unwrap(), Decimal::from(-25));
+
+    // A restart: a fresh loop on the same memory, already flat at the wallet.
+    let restarted = live_queen(memory.clone(), flat_exec(venue_account(975)));
+    *restarted.ledger.write().await = local_book(975, Vec::new());
+    assert!(restarted.reconcile().await);
+
+    assert_eq!(
+        memory.adjustment_total().unwrap(),
+        Decimal::from(-25),
+        "the gap is booked once, not once per path"
+    );
+}
+
+/// A failed checkpoint write leaves the old anchor in place. The adjustment
+/// row is already part of the booked total, so the next check must treat the
+/// move as explained rather than booking it again.
+#[tokio::test]
+async fn a_stale_checkpoint_does_not_double_book_an_adjustment() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    set_wallet_checkpoint(&memory, "mainnet", 1_000, 0);
+    // The row landed but the checkpoint write did not: the anchor still says
+    // wallet 1_000 and booked 0.
+    memory.record_adjustment(Decimal::from(-25)).unwrap();
+    let queen = live_queen(memory.clone(), flat_exec(venue_account(975)));
+    *queen.ledger.write().await = local_book(975, Vec::new());
+
+    assert!(queen.reconcile().await);
+
+    assert_eq!(
+        memory.adjustment_total().unwrap(),
+        Decimal::from(-25),
+        "the existing row already explains the move"
+    );
+}
+
 #[tokio::test]
 async fn a_guard_close_is_not_booked_again_by_reconcile() {
     let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
