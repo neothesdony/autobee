@@ -10,7 +10,8 @@ use std::sync::atomic::Ordering;
 use rust_decimal::Decimal;
 
 use crate::agent::levels;
-use crate::agent::r#loop::{QueenLoop, client_order_id, to_order};
+use crate::agent::book::{client_order_id, to_order};
+use crate::agent::r#loop::QueenLoop;
 use crate::agent::memory::Thesis;
 use crate::agent::risk::RiskContext;
 use crate::agent::sizing;
@@ -735,7 +736,7 @@ impl QueenLoop {
                             // the book that now exists.
                             self.sync_venue_protection(&fill.symbol).await;
                             if matches!(clamped.action, Action::Close | Action::Trim) {
-                                self.book_applied(
+                                self.record_exit(
                                     &fill,
                                     cash_before,
                                     "queen",

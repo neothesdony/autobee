@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rust_decimal::Decimal;
 
-use crate::exchange::types::{ExchangeError, Executor, Fill, MarketApi, OrderReq, Side};
+use crate::exchange::types::{ExchangeError, Executor, Fill, MarketApi, OrderReq};
 
 /// Paper executor: fills at the touch plus a constant slippage, matching the
 /// live venue's own price impact. If the mark map has no entry for the symbol,
@@ -90,69 +90,31 @@ impl Executor for SimExecutor {
                 req.symbol
             )));
         }
-        let slip = self.slip_bps / Decimal::from(10_000);
-        let price = match req.side {
-            Side::Long => mark * (Decimal::ONE + slip),
-            Side::Short => mark * (Decimal::ONE - slip),
-        };
-        if price <= Decimal::ZERO {
-            return Err(ExchangeError::Other(format!(
-                "slippage leaves a non-positive price for {}",
-                req.symbol
-            )));
-        }
+        // The fill arithmetic lives in `agent::book` so paper and the shadow
+        // replay cannot disagree about what a fill costs. This adapter owns
+        // only the price source and the tracing.
+        let fill = crate::agent::book::paper_fill(
+            &req,
+            mark,
+            self.lot_size(&req.symbol),
+            crate::agent::book::PaperModel {
+                fee_bps: self.fee_bps,
+                slip_bps: self.slip_bps,
+            },
+        )
+        .map_err(ExchangeError::Other)?;
+        let notional = fill.qty * fill.price;
         tracing::debug!(
-            symbol = %req.symbol,
-            side = ?req.side,
-            qty = %req.qty,
-            notional = %req.notional,
-            leverage = req.leverage,
-            reduce_only = req.reduce_only,
-            mark = %price,
-            fee_bps = %self.fee_bps,
-            "paper order"
-        );
-        // The order's unit is the base quantity, computed once by the caller
-        // at the price the decision was made on. Deriving it here from the
-        // notional would price the fill at a second read of the feed and make
-        // paper disagree with live about how much was traded.
-        let qty = req.qty;
-        // The venue rejects a quantity that is not a multiple of its step
-        // size, and a position carries far more precision than the venue
-        // trades in. Paper rounds down the same way the live venue does.
-        let qty = match self.lot_size(&req.symbol) {
-            Some(lot) => {
-                let rounded = (qty / lot).floor() * lot;
-                if rounded.is_zero() {
-                    return Err(ExchangeError::Other(format!(
-                        "quantity below the venue step size for {}",
-                        req.symbol
-                    )));
-                }
-                rounded
-            }
-            None => qty,
-        };
-        let notional = qty * price;
-        let fee = notional * self.fee_bps / Decimal::from(10_000);
-        tracing::debug!(
-            symbol = %req.symbol,
-            side = ?req.side,
-            qty = %qty,
-            price = %price,
+            symbol = %fill.symbol,
+            side = ?fill.side,
+            qty = %fill.qty,
+            price = %fill.price,
             notional = %notional,
-            fee = %fee,
-            leverage = req.leverage,
+            fee = %fill.fee,
+            leverage = fill.leverage,
             "paper fill"
         );
-        Ok(Fill {
-            symbol: req.symbol,
-            side: req.side,
-            qty,
-            price,
-            fee,
-            leverage: req.leverage,
-        })
+        Ok(fill)
     }
 }
 

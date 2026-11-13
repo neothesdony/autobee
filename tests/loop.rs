@@ -2960,7 +2960,7 @@ async fn an_unpriced_fill_is_not_booked_and_is_journalled_as_unbooked() {
 }
 
 #[tokio::test]
-async fn book_exit_books_a_guard_close_once() {
+async fn apply_exit_books_a_guard_close_once() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     memory
         .upsert_thesis(&Thesis {
@@ -3002,7 +3002,7 @@ async fn book_exit_books_a_guard_close_once() {
         leverage: 1.0,
     };
 
-    let pnl = queen.book_exit(&fill, "test").await;
+    let pnl = queen.apply_exit(&fill, "test").await;
 
     assert_eq!(pnl, Decimal::from(-5) - Decimal::new(5, 2));
     assert!(queen.ledger.read().await.positions.is_empty());
@@ -3012,7 +3012,7 @@ async fn book_exit_books_a_guard_close_once() {
 }
 
 #[tokio::test]
-async fn book_exit_persists_the_paper_snapshot() {
+async fn apply_exit_persists_the_paper_snapshot() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let queen = build(
         memory.clone(),
@@ -3037,7 +3037,7 @@ async fn book_exit_persists_the_paper_snapshot() {
         leverage: 1.0,
     };
 
-    queen.book_exit(&fill, "test").await;
+    queen.apply_exit(&fill, "test").await;
 
     let saved = memory.load_ledger("paper").unwrap().expect("paper snapshot");
     assert!(saved.ledger.positions.is_empty());
@@ -4096,7 +4096,7 @@ async fn a_close_on_a_flat_book_invents_nothing() {
     *queen.ledger.write().await = local_book(1_000, Vec::new());
 
     let pnl = queen
-        .book_exit(
+        .apply_exit(
             &Fill {
                 symbol: "BTCUSDT".into(),
                 side: Side::Short,
