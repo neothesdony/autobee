@@ -13,7 +13,7 @@ against the code. Updated after the gap-fix pass.
 | No memory retrieval | `Memory::context_pack` (playbook, theses, journal, calibration) fed into the brain each cycle |
 | Perception not called | `cycle` calls `perceive` when `TYPESAFE_API_KEY` is set; journaled as `perception` |
 | Tool stubs | `indicators` (SMA/EMA/RSI/ATR), `news` (RSS: Cointelegraph/Decrypt/CoinDesk, 45m TTL, keyword sentiment), `calibration` (summary + buckets) |
-| Evolution only a gate | Real `shadow_run` paper replay; cadence emits `playbook_change`; `playbook_write` stores inactive candidates. Automatic shadow→promote is still not loop-driven. |
+| Evolution only a gate | Loop-driven end to end: cadence or degradation calls `propose_playbook`, the body is validated and stored inactive, a forward window records live and candidate intents on the same marks, and the code gate promotes. The gate is two-dimensional by decision (ADR-0005). |
 | Dashboard placeholders | Snapshot carries `closed_trades`, `calibration`, `shadow`; readiness strip reads them |
 | Shallow replay | `tests/replay.rs` replays the full cycle and compares decisions + book |
 | Executor no rounding/stops | `round_step` for tick/lot, bracket-aware leverage, `STOP_MARKET`/`TAKE_PROFIT_MARKET`, `SIM_FEE_BPS` paper fees |
@@ -29,12 +29,12 @@ against the code. Updated after the gap-fix pass.
 - **Reasoning level** is set with `REASONING_EFFORT` (`none`, `low`, `medium`, `high`; unset = the provider's own default). It rides on the request as the OpenAI-compatible `reasoning_effort` field, not in the model name, so a level change never changes which model answers. A level the model does not support resolves to that model's default rather than failing; a misspelt level refuses to boot.
 - **Orders are not a model tool.** The Queen returns validated `actions`; giving the model a direct `order` tool would bypass `check_decision` + `physical_validate`.
 - **Paper account survives restarts.** Every successful fill snapshots the ledger to SQLite (`meta` key `ledger:paper`); boot restores cash, margin, positions, and stops when `AUTOBEES_START_CASH` matches. **Live boots from the venue**, not from the snapshot: positions, size, protection and wallet balance are adopted from `positionRisk` / `account` / `openOrders`, and a live engine that cannot read the account refuses new risk.
-- **Evolution**: the cadence marks a proposal due and the `playbook_write` tool stores a candidate; the promotion gate is code-owned and tested, but a full automatic propose→shadow→promote cycle still needs a model-authored body.
+- **Evolution**: loop-driven. `maybe_evolve` proposes through a model turn, validates and stores the body inactive, opens a forward window that records live and candidate intents on the same marks, and replays both when the window fills. Known gaps, tracked: the proposal carries no evidence or reason beyond a fixed string (#3), a failed proposal retries every cycle instead of waiting for the cadence (#4), and the candidate's model calls are not attributed to a `shadow` spend bucket (#5). The gate itself is two-dimensional by decision (`docs/adr/0005`).
 - **Paper starting equity** comes from `AUTOBEES_START_CASH` (default 10000); it is not reconciled from a venue balance.
 - **Daily USD cap** needs `AGENT_USD_PER_MTOK_IN` / `AGENT_USD_PER_MTOK_OUT` to be priced. With either at `0` the cap cannot trip, and the engine says so at boot and on the dashboard (`spend_unpriced`).
 - **Funding** arrives inside the venue's wallet balance, so reconciliation is what books it; the engine also reads `income?incomeType=FUNDING_FEE` between reconciles and journals the amount for attribution rather than adding it to cash a second time.
 - **Position-management heuristics** from beebots are not ported; the Queen owns entry/exit.
-- **`AGENT_SHADOW_TRADES`** is displayed and used by the gate, but a real shadow re-decision window is not loop-driven.
+- **`AGENT_SHADOW_TRADES`** is wired: inside a window each cycle records the live and candidate intents, and the window fills when it has that many *decisions*. It is not a trade count, and the promotion gate's trade floor is what prevents a thin sample from being promoted.
 
 ## Fixed on 2026-10-20
 

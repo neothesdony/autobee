@@ -1,7 +1,9 @@
 # autobees — The Queen Design
 
 **Date:** 2026-10-18
-**Status:** Design, awaiting approval. No code.
+**Status:** Implemented. Prose corrected 2026-11-14 to match shipped behaviour; where this document
+and the code disagree, the code is the truth. See `GLOSSARY.md` for the vocabulary and `docs/adr/`
+for the load-bearing decisions.
 **Repo:** `thesdony/autobees` (Rust port of the beebots design, v2026.9.26)
 **Owner ask:** "one queen-bee that thinks, analyzes and reasons for itself like a human pro trader, evolves, and can spawn other bees to help it analyze — paper by default, switchable to live."
 
@@ -158,7 +160,6 @@ pub enum Action { Open, Add, Trim, Close, Hold }
 pub enum Side { Long, Short }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct QueenIntent {
     pub action: Action,
     pub coin: Option<String>,
@@ -175,7 +176,9 @@ pub struct QueenIntent {
 }
 ```
 
-`Decimal` is `rust_decimal::Decimal`. The `size_usd`, `stop_px`, `take_profit_px` fields are money and are `Decimal`; `leverage` and `confidence` are ratios and are `f64`. `edge_class` is a Rust enum, so an unknown class fails deserialization instead of passing a bad string.
+`Decimal` is `rust_decimal::Decimal`. The `size_usd`, `stop_px`, `take_profit_px` fields are money and are `Decimal`; `leverage` and `confidence` are ratios and are `f64`. Field names are the serde default (snake_case).
+
+`edge_class` is a Rust enum. An unknown or missing class maps to `Other` rather than failing deserialization, so a sloppy label costs attribution quality and never a cycle. An unknown `action` becomes `Unknown` and is dropped by schema validation, which turns the turn into a hold.
 
 ### 8.2 The loop
 
@@ -206,8 +209,8 @@ pub struct WorkerSpec {
     pub name: String,
     pub question: String,
     pub tools: Vec<ToolName>,
-    pub budget_tokens: Option<u32>,
-    pub deadline_ms: Option<u64>,
+    pub budget_tokens: u32,       // 0 means the configured default
+    pub deadline_ms: u64,         // 0 means the configured default
 }
 ```
 
@@ -240,9 +243,11 @@ Why this shape: "spawn anything it wants" is powerful and expensive. Purpose-bou
 | `journal_read/write` | memory tables | ✓ | read only |
 | `lesson_write` | memory table | ✓ | — |
 | `spawn_worker` | §8.3 | ✓ | — |
-| `order(intent)` | `src/exec/…` | ✓ | ✗ |
+| `order(intent)` | — refused by design | ✗ | ✗ |
 
 Design rule: **no tool encodes a trading judgment.** If a tool can answer "should I?", it is wrong. The only judgment in the system is the Queen's.
+
+`order` is the exception that proves it: the name is recognised so that asking for it returns an explicit refusal, and it is absent from the advertised tool list. Actions are the only route to an order (ADR-0001).
 
 ### 8.5 Triggers
 
@@ -261,12 +266,20 @@ Two layers, neither of which is a risk opinion:
 - **Schema** — the decision is well-formed: required fields present, `edge_class` a known variant, sizes finite and positive. A malformed decision **holds**; it is never guessed at. (Serde rejects unknown enum variants and non-finite/negative `Decimal` at the type boundary; explicit invariants catch the rest.)
 - **Physical** — the venue can accept it.
 
-`validate(intent, queen, venue)` may only reject or clamp on those grounds:
+Schema and physical validation are implemented as three stages, not one function: `partition_actions`
+(drop `Unknown`), `partition_invalid` (drop intents missing required fields) and `physical_validate`.
+If nothing survives, the turn is a hold. Physical validation may only reject or clamp on venue
+grounds:
 
-- instrument exists and is tradeable at the venue (`/fapi/v1/exchangeInfo` filters)
+- instrument exists and is tradeable at the venue (`/fapi/v1/exchangeInfo` filters), and new exposure is USDT-quoted only
+- the open-position ceiling (`AGENT_MAX_POSITIONS`) is not exceeded by an `open`
+- `add` requires a position that is actually held; an opposing-side open on the same symbol is refused
 - notional ≥ venue minimum; **remaining account margin covers the initial margin** after every earlier action in the same decision
-- leverage ≤ the **venue's bracket maximum** for the notional tier the position lands in (`brackets.rs`)
-- `close`/`trim` are `reduceOnly` and ≤ that position's size
+- leverage ≤ the **venue's bracket maximum**, itself capped at 20×
+- a stop is mandatory, and it sits on the losing side of the entry
+- the round-trip cost ratio is acceptable at the size proposed
+- `close`/`trim` are `reduceOnly` and ≤ that position's size, with the side taken from the venue
+- a discretionary `close`/`trim` in profit below the minimum-R exit floor is vetoed
 - rounding to lot size / tick size
 
 **Position count is operational, not editorial.** `AGENT_MAX_POSITIONS` (default 10) exists for API rate limits, one stop order per position, and reconciliation cost. Inside that ceiling the Queen opens as many as its calculation justifies and margin allows. **Isolated margin** per position means one position cannot liquidate another; `MARGIN_MODE=isolated` is already beebots' default and is kept. Binance one-way mode means one net position per symbol, so breadth comes from symbol count, not from stacking sides on the same coin.
@@ -279,7 +292,7 @@ Rejections are recorded with a reason and fed into the next thought, so the Quee
 
 New SQLite tables (WAL, same DB), via `rusqlite`:
 
-- `queen_journal` — append-only: ts, kind (thought/thesis/review/lesson/**hold**), coin, text, tags, decision_id
+- `queen_journal` — append-only: ts, kind, coin, text, tags, decision_id. Kinds are `perception`, `thesis`, `hold`, `protect`, `protection`, `code_veto`, `reconcile`, `unbooked_pnl`, `unbooked_fill`, `close_recovered`, `guard`, `engine_defect`, `playbook_change`, `flatten`, `lesson`, `thought`. There is no `review` kind.
 - `queen_thesis` — one live row per open position: thesis, invalidation, created, last_reviewed
 - `queen_playbook` — versioned process document: version, body, reason, created, active. The body is **structured, with required sections**: `edge_thesis` (§2.1), `risk_model`, `selection`, `invalidation`, `tool_preferences`
 - `queen_workers` — name, question, tokens, cost, outcome, memo_id, created
@@ -295,19 +308,25 @@ Every write passes through `redact()` before persistence and SSE.
 
 | Loop | Cadence | What changes | Gate |
 |---|---|---|---|
-| Awareness | every trigger | perception, live thesis | none |
-| Lesson | per closed trade | journal, tool stats | none |
-| Process | every `AGENT_EVOLVE_TRADES` (50) closed trades | **playbook version** | forward-test |
-| Code | never | — | — |
+| Perception | every cycle | opportunity reading | perception gate |
+| Lesson | per closed trade | journal, calibration, tool stats | none |
+| Process | every `AGENT_EVOLVE_TRADES` (50) closed trades, or on measured degradation (supersedure) | **playbook version** | shadow replay + promotion rule |
+| Code | never | — | owner only |
+
+Only the Process row is a loop in code. Perception is a per-cycle call, lessons are side effects of
+booking, and "Code" is the owner's. The four-row framing is a map, not a type hierarchy.
 
 Playbook promotion:
 
-1. The Queen proposes an edit with a stated reason and evidence (trade IDs).
+1. The Queen proposes an edit with a stated reason and evidence (trade IDs). As built, the reason is
+   the fixed string `queen proposal at cadence` and the evidence list is empty — issue #3.
 2. Stored as a new inactive version.
-3. Shadow-runs for `AGENT_SHADOW_TRADES` (25): intended actions recorded, not executed.
-4. A deterministic comparison — expectancy net of fees, calibration delta, selectivity, max drawdown — decides promote or discard. **Code makes this call, not the Queen**, because a system cannot be the sole judge of its own improvement.
+3. Shadow-runs for `AGENT_SHADOW_TRADES` (25): every cycle inside the window records both the live and the candidate intent against the same marks. The window counts **decisions**, not trades — a quiet window can hold two trades, a busy one thirty — so the trade-count floor below, not the window length, is what stops a thin sample from being promoted.
+4. A deterministic comparison decides promote or discard: **expectancy net of fees**, **max drawdown** against a tolerance of 25% of account equity, and a **minimum candidate trade floor** (default 5). A candidate that never traded cannot win regardless of how good its zero looks, and a window that fills with fewer than the floor is **inconclusive**: discarded, never promoted, and never left open. **Code makes this call, not the Queen**, because a system cannot be the sole judge of its own improvement.
+
+   Calibration delta and selectivity were in the original list and are deliberately **not** used: over a 25-decision replay a calibration delta is noise, and selectivity has no agreed definition in the code. A gate that computes a number it cannot defend is worse than a narrower gate that it can (ADR-0005).
 5. Rejected edits stay in history; the Queen can see what it tried and why it failed.
-6. **Edge-thesis edits need more.** A change to `edge_thesis` — the claim, the edge class, or the decay condition — is promoted only if the new version beats the old one out-of-sample on a **shifted regime window**, not merely on later trades. Changing why you believe you make money is the highest-stakes edit in the system.
+6. **Edge-thesis edits need more.** A change to `edge_thesis` — the claim, the edge class, or the decay condition — faces the stricter promotion rule. As built, that rule compares the candidate's and the live version's PnL over the same forward window, so an edge edit must beat the incumbent on identical marks rather than merely on later trades. Changing why you believe you make money is the highest-stakes edit in the system.
 
 ### 8.9 Engine integration
 
@@ -315,7 +334,7 @@ The beebots 10-second tick is replaced for the Queen. Shared position management
 
 ### 8.10 Dashboard
 
-New SSE events: `thought`, `thesis`, `tool_call`, `worker_spawned`, `worker_memo`, `playbook_change`, `validation_reject`.
+New SSE events: `thought`, `thesis`, `tool_call`, `worker_spawned`, `worker_memo`, `playbook_change`, `code_veto`.
 
 Queen panel: **the edge thesis sits above everything** — claim, edge class, evidence count, decay condition. Below it, **a positions list** (one row per open position, each carrying its own thesis, edge class and invalidation), aggregate exposure, margin used and free collateral, evidence used, last thought, journal stream, the staff (workers spawned, their questions and memos), calibration drift (predicted vs realized), tool usage, cost today, equity. Holds appear in the journal with their reason. A **readiness strip** shows closed trades, calibration and shadow results — information for the owner, not a gate on going live.
 
@@ -380,7 +399,7 @@ Cost fail-closed: when the daily cap trips, the deep model and paid workers are 
 - **Margin:** each order is placed `isolated`; a position's loss cannot be covered by another's collateral.
 - **Worker authority:** a worker that tries `order` or `journal_write` is refused and the attempt is logged.
 - **Edge contract:** an intent with a missing or unknown `edge_class` is schema-invalid and holds; every closed trade carries its class.
-- **Thesis promotion:** an edge-thesis edit that wins on later trades but fails on a shifted regime window is rejected.
+- **Thesis promotion:** an edge-thesis edit faces the stricter promotion rule — it must beat the incumbent on the same forward window, not on later trades.
 - **Deterministic harness:** scripted fake Queen emitting fixed tool calls, worker spawns and intents; asserts loop, persistence, execution order, rejection feedback.
 - **Replay:** historical candles + recorded transcript; decisions reproducible given a fixed transcript.
 - **Kill-switch:** `AGENT_ENABLED=false` is byte-identical to beebots.
