@@ -179,6 +179,7 @@ impl Replay {
         book: Ledger,
         model: crate::agent::book::PaperModel,
         lots: HashMap<String, Decimal>,
+        edges: HashMap<String, EdgeClass>,
         floor: crate::agent::book::FloorRules,
         start_at: i64,
     ) -> Self {
@@ -189,7 +190,7 @@ impl Replay {
             floor,
             start_at,
             entered_at: HashMap::new(),
-            edges: HashMap::new(),
+            edges,
             applied: Vec::new(),
             edge_pnl: HashMap::new(),
             edge_exits: HashMap::new(),
@@ -349,6 +350,7 @@ pub fn shadow_run_with_fees(
             slip_bps: Decimal::ZERO,
         },
         &HashMap::new(),
+        &HashMap::new(),
         crate::agent::book::FloorRules::default(),
         0,
     )
@@ -368,11 +370,12 @@ fn replay_on(
     start: &Ledger,
     model: crate::agent::book::PaperModel,
     lots: &HashMap<String, Decimal>,
+    edges: &HashMap<String, EdgeClass>,
     floor: crate::agent::book::FloorRules,
     start_at: i64,
 ) -> ShadowResult {
     let starting_cash = start.cash;
-    let mut replay = Replay::new(start.clone(), model, lots.clone(), floor, start_at);
+    let mut replay = Replay::new(start.clone(), model, lots.clone(), edges.clone(), floor, start_at);
     let mut peak = starting_cash;
     let mut max_drawdown = Decimal::ZERO;
 
@@ -490,6 +493,11 @@ pub struct ShadowWindow {
     /// a position the engine actually held is skipped by the replay.
     #[serde(default)]
     pub start: Ledger,
+    /// The edge each seeded position was opened under, from its thesis. A
+    /// stop on a position the window did not open still realises against the
+    /// story that opened it.
+    #[serde(default)]
+    pub start_edges: HashMap<String, EdgeClass>,
     /// When the window opened, in unix seconds. `0` means unknown.
     #[serde(default)]
     pub start_at: i64,
@@ -553,6 +561,13 @@ impl ShadowWindow {
     pub fn seeded_with(mut self, ledger: &Ledger, at: i64) -> Self {
         self.start = ledger.clone();
         self.start_at = at;
+        self
+    }
+
+    /// Carry the edge each seeded position was opened under.
+    #[must_use]
+    pub fn with_start_edges(mut self, edges: HashMap<String, EdgeClass>) -> Self {
+        self.start_edges = edges;
         self
     }
 
@@ -639,6 +654,7 @@ impl ShadowWindow {
             &start,
             model,
             &self.lot_sizes,
+            &self.start_edges,
             floor,
             self.start_at,
         );
@@ -650,6 +666,7 @@ impl ShadowWindow {
             &start,
             model,
             &self.lot_sizes,
+            &self.start_edges,
             floor,
             self.start_at,
         );

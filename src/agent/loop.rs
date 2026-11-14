@@ -2022,6 +2022,38 @@ impl QueenLoop {
     /// The inputs `evolution_due` is judged on: live closed trades for the
     /// cadence, the pooled record for degradation. One helper so the proposal
     /// and the `status: "due"` announcement cannot disagree.
+    /// Record one decision into the open shadow window.
+    ///
+    /// The window learns the venue's step for a coin it has not seen yet, so
+    /// a replayed fill for a coin the Queen named inside the window rounds
+    /// the way a paper fill rounds.
+    async fn record_shadow_decision(
+        &self,
+        live: &QueenDecision,
+        candidate: &QueenDecision,
+        marks: &HashMap<String, Decimal>,
+    ) {
+        let mut guard = self.shadow.lock().await;
+        let Some(window) = guard.as_mut() else {
+            return;
+        };
+        if let Some(venue) = &self.venue {
+            let mut coins: Vec<String> = Vec::new();
+            for decision in [live, candidate] {
+                for action in &decision.actions {
+                    if let Some(coin) = &action.coin {
+                        coins.push(coin.clone());
+                    }
+                }
+            }
+            window.learn_lots(venue.as_ref(), &coins);
+        }
+        window.record(live, candidate, marks);
+        if let Err(err) = self.memory.save_shadow(Some(&*window)) {
+            tracing::warn!(error = %err, "shadow window not saved");
+        }
+    }
+
     fn evolution_inputs(&self) -> (u64, i64, f64) {
         let pool = self.memory.pooled_calibration().unwrap_or_default();
         let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
@@ -2124,7 +2156,17 @@ impl QueenLoop {
                     }
                 }
             }
+            // A position the engine already holds was opened under a
+            // declared edge; its stop in the replay must realise against that
+            // story, not against `other`.
+            let mut start_edges = HashMap::new();
+            for symbol in start.positions.keys() {
+                let thesis = self.memory.open_thesis_by_coin(symbol).ok().flatten();
+                let (edge, _) = crate::agent::book::thesis_edge(thesis.as_ref());
+                start_edges.insert(symbol.clone(), edge);
+            }
             let window = evolution::ShadowWindow::new(version, body, self.cfg.shadow_trades)
+                .with_start_edges(start_edges)
                 .with_fee_bps(self.cfg.sim_fee_bps)
                 .with_slip_bps(self.cfg.sim_slip_bps)
                 .with_lot_sizes(lot_sizes)
@@ -2152,42 +2194,40 @@ impl QueenLoop {
             );
         }
 
-        let body = {
+        // A window restored at its limit was recorded and never judged: the
+        // process stopped between saving it and evaluating it. Skipping it
+        // would freeze the cadence forever, so only the recording half is
+        // skipped — the verdict still happens below.
+        let recorded_full = {
             let window = self.shadow.lock().await;
-            window
-                .as_ref()
-                .filter(|w| !w.is_full())
-                .map(|w| w.body.clone())
+            window.as_ref().is_some_and(evolution::ShadowWindow::is_full)
         };
-        let Some(body) = body else {
-            return;
-        };
-        let candidate = self.decide_under(marks, &body).await;
+        if !recorded_full {
+            let body = {
+                let window = self.shadow.lock().await;
+                window
+                    .as_ref()
+                    .filter(|w| !w.is_full())
+                    .map(|w| w.body.clone())
+            };
+            let Some(body) = body else {
+                return;
+            };
+            let candidate = self.decide_under(marks, &body).await;
+            self.record_shadow_decision(live, &candidate, marks).await;
+            let full = {
+                let window = self.shadow.lock().await;
+                window.as_ref().is_some_and(evolution::ShadowWindow::is_full)
+            };
+            if !full {
+                return;
+            }
+        }
 
         let mut guard = self.shadow.lock().await;
         let Some(window) = guard.as_mut() else {
             return;
         };
-        // A coin the Queen names for the first time inside the window still
-        // needs the venue's step, or the replay books a size paper refuses.
-        if let Some(venue) = &self.venue {
-            let mut coins: Vec<String> = Vec::new();
-            for decision in [live, &candidate] {
-                for action in &decision.actions {
-                    if let Some(coin) = &action.coin {
-                        coins.push(coin.clone());
-                    }
-                }
-            }
-            window.learn_lots(venue.as_ref(), &coins);
-        }
-        window.record(live, &candidate, marks);
-        if let Err(err) = self.memory.save_shadow(Some(&*window)) {
-            tracing::warn!(error = %err, "shadow window not saved");
-        }
-        if !window.is_full() {
-            return;
-        }
 
         let (live_result, candidate_result) = window.evaluate(self.cfg.start_cash);
         let version = window.version;

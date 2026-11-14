@@ -810,3 +810,46 @@ fn a_coin_first_traded_inside_the_window_is_stepped_like_paper() {
     // refuses it and the replay must too.
     assert_eq!(live.trades, 0, "the stepped fill is refused");
 }
+
+#[test]
+fn a_stop_on_a_seeded_position_keeps_the_edge_that_opened_it() {
+    use autobees::agent::evolution::ShadowWindow;
+    use autobees::ledger::{Ledger, Position};
+
+    let mut start = Ledger {
+        cash: Decimal::from(1_000),
+        ..Ledger::default()
+    };
+    start.positions.insert(
+        "BTCUSDT".into(),
+        Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::from(10),
+            entry: Decimal::from(100),
+            leverage: 1.0,
+            stop_px: Some(Decimal::from(95)),
+            take_profit_px: None,
+        },
+    );
+    start.reindex_margin();
+
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let mut window = ShadowWindow::new(1, "body", 1)
+        .with_start_edges(HashMap::from([("BTCUSDT".to_string(), EdgeClass::Funding)]))
+        .seeded_with(&start, 1);
+    window.record(
+        &QueenDecision { actions: vec![hold.clone()], rationale: "hold".into() },
+        &QueenDecision { actions: vec![hold], rationale: "hold".into() },
+        &step(94),
+    );
+
+    let (live, _cand) = window.evaluate(Decimal::from(1_000));
+    // The position was opened before the window under `funding`, so its stop
+    // is a funding loss, not an unexplained one.
+    assert_eq!(
+        live.edge_pnl.get(&EdgeClass::Funding).copied(),
+        Some(Decimal::from(-60))
+    );
+    assert!(!live.edge_pnl.contains_key(&EdgeClass::Other));
+}

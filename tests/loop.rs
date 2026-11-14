@@ -5141,3 +5141,32 @@ async fn a_close_without_a_thesis_is_still_held_to_the_floor() {
         "{vetoes:?}"
     );
 }
+
+#[tokio::test]
+async fn a_full_window_restored_from_a_crash_is_judged_not_frozen() {
+    use autobees::agent::evolution::ShadowWindow;
+
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    // A window that was recorded to its limit and never judged: the process
+    // stopped between the save and the evaluation. Ignoring it would freeze
+    // the evolution cadence forever.
+    let mut window = ShadowWindow::new(1, "candidate body", 1);
+    window.decisions = 1;
+    memory.save_shadow(Some(&window)).unwrap();
+
+    let maker = QueueMaker(Mutex::new(VecDeque::from([QueenDecision::hold("nothing")])));
+    let queen = build(memory.clone(), Box::new(maker), Arc::new(NoopExec), true);
+    assert!(queen.shadow.lock().await.is_some(), "the full window is restored");
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        queen.shadow.lock().await.is_none(),
+        "the full window was judged and cleared"
+    );
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        log.iter().any(|e| e.text.contains("discarded v1")),
+        "the verdict is journalled"
+    );
+}
