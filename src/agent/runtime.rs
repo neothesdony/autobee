@@ -631,6 +631,8 @@ pub fn init(
             sim_fee_bps: cfg.sim_fee_bps,
             sim_slip_bps: cfg.sim_slip_bps,
             perception_gate: cfg.agent_perception_gate,
+            perception_coins: cfg.agent_perception_coins,
+            perception_max_headlines: cfg.agent_perception_headlines,
             reconcile_secs: cfg.agent_reconcile_secs,
         },
     )

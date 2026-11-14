@@ -146,6 +146,10 @@ pub struct Config {
     /// base prompt, tool schemas, and message allowance.
     pub agent_request_tokens: usize,
     pub agent_perception_gate: f64,
+    /// How many watchlist coins the perception state senses per cycle.
+    pub agent_perception_coins: usize,
+    /// How many headline titles the perception state carries.
+    pub agent_perception_headlines: usize,
     pub agent_workers_max: usize,
     pub agent_workers_per_decision: usize,
     /// Coins a single decision may add to the post-decision evidence sweep.
@@ -393,7 +397,9 @@ impl Config {
             agent_review_min: parse_or("AGENT_REVIEW_MIN", 60)?,
             agent_context_tokens: parse_or("AGENT_CONTEXT_TOKENS", 4000)?,
             agent_request_tokens: parse_or("AGENT_REQUEST_TOKENS", 8000)?,
-            agent_perception_gate: parse_or("AGENT_PERCEPTION_GATE", 0.5)?,
+            agent_perception_gate: parse_or("AGENT_PERCEPTION_GATE", 0.7)?,
+            agent_perception_coins: parse_or("AGENT_PERCEPTION_COINS", 6)?,
+            agent_perception_headlines: parse_or("AGENT_PERCEPTION_HEADLINES", 12)?,
             agent_workers_max: parse_or("AGENT_WORKERS_MAX", 4)?,
             agent_workers_per_decision: parse_or("AGENT_WORKERS_PER_DECISION", 4)?,
             agent_decision_max_coins: parse_or("AGENT_DECISION_MAX_COINS", 2)?,

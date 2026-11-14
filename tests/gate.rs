@@ -1,10 +1,12 @@
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
+use autobees::agent::perception::{ChoiceOutcome, FakeJudge, Judge, NoulOutcome};
 use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::Memory;
-use autobees::agent::perception::{ChoiceOutcome, FakeJudge};
 use autobees::agent::tools::ToolCtx;
 use autobees::agent::types::QueenDecision;
 use autobees::agent::validate::VenueView;
@@ -62,36 +64,89 @@ impl DecisionMaker for CountingMaker {
     }
 }
 
-fn judge(label: &str, confidence: f64, opportunity: f64) -> FakeJudge {
+/// A reading over the two perception labels. `confidence` is the entropy
+/// concentration the wire also carries; the gate no longer reads it.
+fn choice(label: &str, probabilities: &[(&str, f64)]) -> ChoiceOutcome {
+    let probabilities: HashMap<String, f64> = probabilities
+        .iter()
+        .map(|(name, p)| ((*name).to_string(), *p))
+        .collect();
+    let top = probabilities.values().copied().fold(0.0, f64::max);
+    ChoiceOutcome {
+        label: label.into(),
+        confidence: top,
+        probabilities,
+    }
+}
+
+fn judge(label: &str, opportunity: f64) -> FakeJudge {
     FakeJudge {
-        choice: Some(ChoiceOutcome {
-            label: label.into(),
-            confidence,
-            probabilities: [
-                ("opportunity".into(), opportunity),
-                ("no_edge".into(), 1.0 - opportunity),
-            ]
-            .into_iter()
-            .collect(),
-        }),
+        choice: Some(choice(
+            label,
+            &[("opportunity", opportunity), ("no_edge", 1.0 - opportunity)],
+        )),
         ..Default::default()
     }
 }
 
-fn queen(judge: FakeJudge, calls: Arc<AtomicUsize>) -> QueenLoop {
+/// A judge that answers from a script, one `choice` call at a time.
+struct SeqJudge {
+    answers: Mutex<VecDeque<Result<ChoiceOutcome, String>>>,
+    asked: AtomicUsize,
+}
+
+impl SeqJudge {
+    fn new(answers: Vec<Result<ChoiceOutcome, String>>) -> Self {
+        Self {
+            answers: Mutex::new(answers.into()),
+            asked: AtomicUsize::new(0),
+        }
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::Relaxed)
+    }
+}
+
+#[async_trait]
+impl Judge for SeqJudge {
+    async fn noul(&self, _state: &str, _instructions: &str) -> Result<NoulOutcome, String> {
+        Err("no noul scripted".into())
+    }
+
+    async fn choice(
+        &self,
+        _state: &str,
+        _instructions: &str,
+        _labels: &[&str],
+    ) -> Result<ChoiceOutcome, String> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        self.answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Err("script exhausted".into()))
+    }
+}
+
+fn build(judge: Arc<dyn Judge>, calls: Arc<AtomicUsize>) -> QueenLoop {
     QueenLoop::new(
         Arc::new(Memory::in_memory().unwrap()),
         Arc::new(NoopExec),
         Box::new(CountingMaker { calls }),
         LoopConfig::default(),
     )
-    .with_judge(Arc::new(judge))
+    .with_judge(judge)
+}
+
+fn queen(judge: FakeJudge, calls: Arc<AtomicUsize>) -> QueenLoop {
+    build(Arc::new(judge), calls)
 }
 
 #[tokio::test]
 async fn gate_skips_deep_loop_on_confident_no_edge() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("no_edge", 0.9, 0.1), calls.clone());
+    let queen = queen(judge("no_edge", 0.1), calls.clone());
 
     let decision = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
 
@@ -99,85 +154,45 @@ async fn gate_skips_deep_loop_on_confident_no_edge() {
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
-/// The gate fires on the opportunity probability alone.
-///
-/// Under the old rule the gate also required `confidence >= 0.8`, and for
-/// a two-option Choice the confidence is `2 * p_max - 1`. So the gate
-/// could only ever fire when P(opportunity) was at or below 0.10 — it was
-/// a near-certain-nothing detector, not a no-edge detector, and everything
-/// between 0.10 and 0.50 reached the deep loop by accident rather than by
-/// design. It now fires across the whole band.
-///
-/// P(opportunity) = 0.30 with the honest confidence for that probability
-/// (the winner is `no_edge` at 0.70, so confidence = 2 * 0.70 - 1 = 0.40).
-/// The old rule would not fire; the new one must.
+/// A reading below the gate is not a veto. P(no_edge) = 0.69 at a 0.70 gate
+/// is a coin the judge leans against but will not call.
 #[tokio::test]
-async fn the_gate_fires_across_the_whole_no_edge_band() {
+async fn a_moderate_no_edge_reading_reaches_the_deep_loop() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("no_edge", 0.4, 0.3), calls.clone());
-
-    let decision = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
-
-    assert!(
-        decision.actions.is_empty(),
-        "the gate must skip the deep loop"
-    );
-    assert_eq!(
-        calls.load(Ordering::Relaxed),
-        0,
-        "the maker must not be called when the gate fires"
-    );
-}
-
-/// Above the gate, the deep loop runs. The confidence does not change this.
-#[tokio::test]
-async fn the_gate_does_not_fire_above_the_gate() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("opportunity", 0.6, 0.6), calls.clone());
+    let queen = queen(judge("no_edge", 0.31), calls.clone());
 
     let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
 
     assert_eq!(
         calls.load(Ordering::Relaxed),
         1,
-        "the maker must be called when the opportunity is above the gate"
+        "a lean, not a call, must reach the deep loop"
     );
 }
 
-/// The gate reads the opportunity probability, so a judge that is unsure
-/// but still sees an opportunity reaches the deep loop.
-///
-/// This replaces the old `gate_does_not_skip_when_confidence_low`, which
-/// asserted that a low confidence kept the deep loop running. That was
-/// true only because the old rule also required `confidence >= 0.8`, which
-/// a two-option Choice can only reach when P(opportunity) is at or below
-/// 0.10. The confidence is now recorded, not gated on.
-///
-/// The opportunity is 0.55, ABOVE the 0.5 gate: the deep loop must run.
-/// The confidence is 0.4, so the judge is unsure — and the uncertainty
-/// must not be what stops the deep loop.
+/// A 0.5/0.5 reading is not a screening result. The old rule passed it
+/// (`opportunity < 0.5` is false) and spent a full deep loop on a coin flip.
 #[tokio::test]
-async fn the_gate_does_not_fire_when_the_opportunity_is_above_the_gate() {
+async fn a_coin_flip_reaches_the_deep_loop() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("opportunity", 0.4, 0.55), calls.clone());
+    let queen = queen(judge("no_edge", 0.5), calls.clone());
 
     let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
 
-    assert_eq!(
-        calls.load(Ordering::Relaxed),
-        1,
-        "an uncertain judge that still sees an opportunity must reach the deep loop"
-    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn the_gate_does_not_fire_when_the_opportunity_wins() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let queen = queen(judge("opportunity", 0.6), calls.clone());
+
+    let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
+
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
 /// With NO judge there is NO judgement, so the gate must not fire.
-///
-/// The old rule was protected by accident: a default confidence of 0.0
-/// could never clear `confidence >= 0.8`, so a missing judge never
-/// skipped the deep loop. Gating on the opportunity alone removes that
-/// protection — the default opportunity is 0.0, which is below the gate,
-/// so a missing judge would skip EVERY cycle and the engine would never
-/// trade again.
 #[tokio::test]
 async fn the_gate_does_not_fire_without_a_judge() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -202,7 +217,7 @@ async fn the_gate_does_not_fire_without_a_judge() {
 #[tokio::test]
 async fn gate_does_not_skip_when_positions_open() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("no_edge", 0.9, 0.1), calls.clone());
+    let queen = queen(judge("no_edge", 0.1), calls.clone());
     queen.ledger.write().await.positions.insert(
         "BTCUSDT".into(),
         Position {
@@ -222,16 +237,98 @@ async fn gate_does_not_skip_when_positions_open() {
 }
 
 /// A scheduled review is the Queen's own review cadence. A single-shot
-/// judge's confidence must not be able to veto it, or the Queen silently
-/// stops reviewing its own book.
+/// judgement must not be able to veto it, or the Queen silently stops
+/// reviewing its own book.
 #[tokio::test]
 async fn gate_does_not_skip_a_scheduled_review() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("no_edge", 0.9, 0.1), calls.clone());
+    let queen = queen(judge("no_edge", 0.1), calls.clone());
 
     let _ = queen
         .cycle_with(&NoVenue, Decimal::from(10_000), true)
         .await;
 
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+/// The confirm call is what makes a veto a reading rather than a coincidence.
+/// The same state, encoded the other way round, must also say no_edge.
+#[tokio::test]
+async fn a_veto_needs_both_encodings_to_agree() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let scripted = Arc::new(SeqJudge::new(vec![
+        Ok(choice(
+            "no_edge",
+            &[("opportunity", 0.05), ("no_edge", 0.95)],
+        )),
+        Ok(choice(
+            "opportunity",
+            &[("opportunity", 0.75), ("no_edge", 0.25)],
+        )),
+    ]));
+    let queen = build(scripted.clone(), calls.clone());
+
+    let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
+
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        1,
+        "an unconfirmed veto must reach the deep loop"
+    );
+    assert_eq!(scripted.asked(), 2, "the probe must have been asked");
+}
+
+/// A failed second reading is not agreement.
+#[tokio::test]
+async fn a_failed_confirm_call_does_not_veto() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let scripted = Arc::new(SeqJudge::new(vec![
+        Ok(choice(
+            "no_edge",
+            &[("opportunity", 0.05), ("no_edge", 0.95)],
+        )),
+        Err("timeout".into()),
+    ]));
+    let queen = build(scripted.clone(), calls.clone());
+
+    let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
+
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+/// The guard costs nothing on the common path: a reading that does not veto
+/// is not confirmed.
+#[tokio::test]
+async fn a_reading_that_does_not_veto_asks_the_judge_once() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let scripted = Arc::new(SeqJudge::new(vec![Ok(choice(
+        "opportunity",
+        &[("opportunity", 0.8), ("no_edge", 0.2)],
+    ))]));
+    let queen = build(scripted.clone(), calls.clone());
+
+    let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
+
+    assert_eq!(scripted.asked(), 1, "a pass must not pay for a confirm call");
+}
+
+/// A confirmed veto is still skipped.
+#[tokio::test]
+async fn a_confirmed_veto_skips_the_deep_loop() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let scripted = Arc::new(SeqJudge::new(vec![
+        Ok(choice(
+            "no_edge",
+            &[("opportunity", 0.05), ("no_edge", 0.95)],
+        )),
+        Ok(choice(
+            "no_edge",
+            &[("opportunity", 0.10), ("no_edge", 0.90)],
+        )),
+    ]));
+    let queen = build(scripted, calls.clone());
+
+    let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
+
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
 }

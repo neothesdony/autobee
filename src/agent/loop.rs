@@ -18,6 +18,7 @@ use crate::agent::levels;
 use crate::agent::memory::{Memory, PlaybookReview, WalletCheckpoint};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, perceive};
+use crate::agent::perception_state;
 use crate::agent::playbook_review::{
     PlaybookAnalyzer, PlaybookDiff, ReviewRequest, ReviewVerdict, build_tape, combine_verdict,
     diff_playbooks, tape_table,
@@ -136,6 +137,12 @@ pub struct LoopConfig {
     /// it so both books are filled at the cost the paper path pays.
     pub sim_slip_bps: Decimal,
     pub perception_gate: f64,
+    /// How many watchlist coins the perception state senses per cycle. The
+    /// tape is what lets the gate name a structure; the bound is what keeps
+    /// the venue calls to a fixed cost.
+    pub perception_coins: usize,
+    /// How many headline titles the perception state carries.
+    pub perception_max_headlines: usize,
     /// How often a live engine reconciles its book with the venue.
     pub reconcile_secs: u64,
 }
@@ -179,7 +186,9 @@ impl Default for LoopConfig {
             playbook_export_dir: std::path::PathBuf::from("data/playbook"),
             sim_fee_bps: Decimal::from(4),
             sim_slip_bps: Decimal::from(2),
-            perception_gate: 0.5,
+            perception_gate: 0.7,
+            perception_coins: 6,
+            perception_max_headlines: 12,
             reconcile_secs: 300,
         }
     }
@@ -1279,20 +1288,48 @@ impl QueenLoop {
             "queen cycle start"
         );
 
-        let perception = match &self.judge {
+        // The gate reads a structured snapshot, never a formatted map: the
+        // encoding has to be the same on every process and for every insert
+        // order, or the reading is a function of the map's iteration order.
+        let (state, state_json, perception) = match &self.judge {
             Some(judge) => {
-                let snapshot = self.perception_snapshot(&marks).await;
-                perceive(judge.as_ref(), &snapshot, self.cfg.perception_gate).await
+                let state = self.perceive_state(&marks).await;
+                let state_json = state.to_json();
+                let reading =
+                    perceive(judge.as_ref(), &state_json, self.cfg.perception_gate).await;
+                (Some(state), state_json, reading)
             }
-            None => None,
+            None => (None, String::new(), None),
         };
+
+        // A veto is a reading the engine can state, so it has to survive being
+        // asked again in the other encoding. A failed confirm is not agreement.
+        let veto = match (&self.judge, &state, &perception) {
+            (Some(judge), Some(state), Some(first))
+                if first.vetoes(self.cfg.perception_gate) =>
+            {
+                perceive(
+                    judge.as_ref(),
+                    &state.permuted().to_json(),
+                    self.cfg.perception_gate,
+                )
+                .await
+                .is_some_and(|second| second.vetoes(self.cfg.perception_gate))
+            }
+            _ => false,
+        };
+
         if let Some(perception) = &perception {
             let _ = self.memory.append_journal(
                 "perception",
                 None,
                 &format!(
-                    "opportunity={:.2} confidence={:.2} flags={:?}",
-                    perception.opportunity, perception.confidence, perception.flags
+                    "label={} answer_confidence={:.2} opportunity={:.2} confidence={:.2} flags={:?}",
+                    perception.label,
+                    perception.answer_confidence,
+                    perception.opportunity,
+                    perception.confidence,
+                    perception.flags
                 ),
                 "",
                 None,
@@ -1302,55 +1339,50 @@ impl QueenLoop {
                     "perception",
                     &serde_json::json!({
                         "ts": chrono::Utc::now().to_rfc3339(),
+                        "state": state_json,
+                        "label": perception.label,
+                        "answer_confidence": perception.answer_confidence,
                         "opportunity": perception.opportunity,
                         "confidence": perception.confidence,
                         "flags": perception.flags,
+                        "vetoed": veto,
                     }),
                 );
             }
         }
 
-        // Opportunity-gated fast path: a "no edge" reading skips the deep
-        // loop. The gate reads the OPPORTUNITY probability, not the
-        // confidence: for a two-option Choice the confidence is
-        // `2 * p_max - 1`, so gating on both was gating twice, and the
-        // confidence clause could only be met below P(opportunity) = 0.10.
-        // The confidence is still recorded in the journal and the archive.
-        // Open positions always reach the deep loop so risk review is
-        // never gated out, and a scheduled review always reaches it too.
+        // Opportunity-gated fast path: a CONFIRMED "no edge" reading skips the
+        // deep loop. Open positions always reach it so risk review is never
+        // gated out, and a scheduled review always reaches it too.
         //
-        // The gate only fires when there IS a judgement. Without a judge —
-        // or when the judge failed — there is no reading, and the default
-        // opportunity of 0.0 is below the gate. Gating on it alone would
-        // skip every cycle and the engine would never trade.
+        // The gate only fires when there IS a confirmable reading. Without a
+        // judge, when the judge failed, or when the second encoding disagreed,
+        // the tick reaches the deep loop.
         let open_positions = !self.ledger.read().await.positions.is_empty();
-        if let Some(perception) = &perception {
-            if !open_positions
-                && !scheduled_review
-                && perception.opportunity < self.cfg.perception_gate
-            {
-                let reason = "perception gate: no edge";
-                tracing::debug!(
-                    opportunity = perception.opportunity,
-                    confidence = perception.confidence,
-                    gate = self.cfg.perception_gate,
-                    "{reason}"
-                );
-                let _ = self.memory.append_journal("hold", None, reason, "", None);
-                self.bus
-                    .publish("thought", serde_json::json!({ "rationale": reason }));
-                self.refresh_snapshot().await;
-                self.snapshot.write().await.last_thought = Some(reason.into());
-                self.archive_equity().await;
-                self.archive_metrics().await;
-                return QueenDecision::hold(reason);
-            }
+        if veto && !open_positions && !scheduled_review {
+            let reason = "perception gate: no edge";
+            tracing::debug!(
+                label = perception.as_ref().map(|p| p.label.as_str()),
+                opportunity = perception.as_ref().map(|p| p.opportunity),
+                answer_confidence = perception.as_ref().map(|p| p.answer_confidence),
+                gate = self.cfg.perception_gate,
+                "{reason}"
+            );
+            let _ = self.memory.append_journal("hold", None, reason, "", None);
+            self.bus
+                .publish("thought", serde_json::json!({ "rationale": reason }));
+            self.refresh_snapshot().await;
+            self.snapshot.write().await.last_thought = Some(reason.into());
+            self.archive_equity().await;
+            self.archive_metrics().await;
+            return QueenDecision::hold(reason);
         }
 
         let spawned = AtomicUsize::new(0);
         tracing::debug!(
+            label = perception.as_ref().map(|p| p.label.as_str()),
             opportunity = perception.as_ref().map(|p| p.opportunity),
-            confidence = perception.as_ref().map(|p| p.confidence),
+            answer_confidence = perception.as_ref().map(|p| p.answer_confidence),
             open_positions,
             scheduled_review,
             "perception gate passed"
@@ -2460,14 +2492,43 @@ impl QueenLoop {
         );
     }
 
-    async fn perception_snapshot(&self, marks: &HashMap<String, Decimal>) -> String {
-        let ledger = self.ledger.read().await;
-        format!(
-            "equity={} free_margin={} positions={} marks={:?}",
-            ledger.equity(marks),
-            ledger.free_margin(marks),
-            ledger.positions.len(),
-            marks
+    /// The structured snapshot the perception judge reads.
+    ///
+    /// Built from the book, the marks, a bounded structure read per watched
+    /// coin, and the latest headlines. The tape is what gives the gate
+    /// something to judge; a snapshot of price levels alone cannot name an
+    /// edge, which is why the old one read as a coin flip.
+    async fn perceive_state(
+        &self,
+        marks: &HashMap<String, Decimal>,
+    ) -> perception_state::PerceptionState {
+        let coins = self.cfg.watchlist.clone();
+        let tape = match &self.market {
+            Some(market) => {
+                perception_state::sense(market.as_ref(), &coins, self.cfg.perception_coins).await
+            }
+            None => Vec::new(),
+        };
+        let headlines = match &self.news {
+            Some(news) => news.headlines().await,
+            None => Vec::new(),
+        };
+        let (equity, free_margin, positions) = {
+            let ledger = self.ledger.read().await;
+            (
+                ledger.equity(marks),
+                ledger.free_margin(marks),
+                ledger.positions.values().cloned().collect::<Vec<_>>(),
+            )
+        };
+        perception_state::build_state(
+            equity,
+            free_margin,
+            &positions,
+            marks,
+            tape,
+            &headlines,
+            self.cfg.perception_max_headlines,
         )
     }
 
