@@ -332,3 +332,40 @@ async fn a_confirmed_veto_skips_the_deep_loop() {
 
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
+
+/// The archive keeps the exact state the judge read, so a threshold can be
+/// fitted from real readings instead of guessed from a log line.
+#[tokio::test]
+async fn a_perception_record_carries_the_exact_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let queen = QueenLoop::new(
+        Arc::new(Memory::in_memory().unwrap()),
+        Arc::new(NoopExec),
+        Box::new(CountingMaker {
+            calls: calls.clone(),
+        }),
+        LoopConfig::default(),
+    )
+    .with_judge(Arc::new(judge("no_edge", 0.1)))
+    .with_archive(Arc::new(autobees::archive::Archive::new(
+        dir.path(),
+        "paper",
+        365,
+    )));
+
+    let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
+
+    let path = dir.path().join(format!(
+        "market-paper/perception-{}.jsonl",
+        autobees::archive::utc_day()
+    ));
+    let body = std::fs::read_to_string(path).unwrap();
+    let record: serde_json::Value = serde_json::from_str(body.lines().next().unwrap()).unwrap();
+    assert_eq!(record["label"], "no_edge");
+    assert_eq!(record["vetoed"], true);
+    let state = record["state"].as_str().unwrap();
+    assert!(state.contains("\"tape\""), "the state is archived: {state}");
+    assert!(state.contains("\"account\""));
+    assert!(state.contains("\"marks\""));
+}
