@@ -10,7 +10,8 @@ use std::sync::atomic::Ordering;
 use rust_decimal::Decimal;
 
 use crate::agent::levels;
-use crate::agent::r#loop::{QueenLoop, client_order_id, to_order};
+use crate::agent::book::{client_order_id, to_order};
+use crate::agent::r#loop::QueenLoop;
 use crate::agent::memory::Thesis;
 use crate::agent::risk::RiskContext;
 use crate::agent::sizing;
@@ -425,54 +426,46 @@ impl QueenLoop {
                         take_profit_px = ?clamped.take_profit_px,
                         "physical validation passed"
                     );
-                    // A discretionary close below the minimum profit is the
-                    // +0.02R exit that turned a 2.43 R:R plan into a losing
-                    // book: it books a win that cannot pay for the losses.
-                    // A trim the venue will clamp to the whole position is a
-                    // close and is judged as one.
-                    if matches!(clamped.action, Action::Close | Action::Trim) {
-                        if let Some(coin) = clamped.coin.as_deref() {
-                            let position = self.ledger.read().await.positions.get(coin).cloned();
-                            if let Some(pos) = position {
-                                let mark = marks.get(coin).copied().unwrap_or(pos.entry);
-                                let full_trim = clamped.action == Action::Trim
-                                    && clamped
-                                        .size_usd
-                                        .is_some_and(|n| n >= pos.qty.abs() * mark);
-                                let action = if full_trim {
-                                    Action::Close
-                                } else {
-                                    clamped.action
-                                };
-                                if let Some(thesis) =
-                                    self.memory.open_thesis_by_coin(coin).ok().flatten()
-                                {
-                                    let hours = u64::try_from(
-                                        (chrono::Utc::now().timestamp() - thesis.created).max(0)
-                                            / 3_600,
+                    // The exit floor is book mechanics: it refuses a close
+                    // that cannot pay for the losses, whether or not a thesis
+                    // row exists. A position without a thesis has an unknown
+                    // age, so it gets no stale escape.
+                    if let Some(coin) = clamped.coin.as_deref() {
+                        let position = self.ledger.read().await.positions.get(coin).cloned();
+                        if let Some(pos) = position {
+                            let mark = marks.get(coin).copied().unwrap_or(pos.entry);
+                            let held_hours = self
+                                .memory
+                                .open_thesis_by_coin(coin)
+                                .ok()
+                                .flatten()
+                                .map_or(0, |t| {
+                                    u64::try_from(
+                                        (chrono::Utc::now().timestamp() - t.created).max(0) / 3_600,
                                     )
-                                    .unwrap_or(u64::MAX);
-                                    if sizing::would_veto_close(
-                                        &pos,
-                                        mark,
-                                        action,
-                                        self.cfg.min_profit_r,
-                                        hours,
-                                        self.cfg.stale_bars,
-                                    ) {
-                                        if let Some(r) = sizing::profit_r(&pos, mark) {
-                                            self.record_code_veto(
-                                                coin,
-                                                &format!(
-                                                    "exit veto: profit below min R ({:.2} < {:.2})",
-                                                    r, self.cfg.min_profit_r
-                                                ),
-                                                decision_id,
-                                            );
-                                        }
-                                        continue;
-                                    }
-                                }
+                                    .unwrap_or(u64::MAX)
+                                });
+                            let floor = crate::agent::book::FloorRules {
+                                min_profit_r: self.cfg.min_profit_r,
+                                stale_hours: self.cfg.stale_bars,
+                            };
+                            if let Some(r) = crate::agent::book::floor_veto(
+                                &pos,
+                                mark,
+                                clamped.action,
+                                clamped.size_usd,
+                                held_hours,
+                                floor,
+                            ) {
+                                self.record_code_veto(
+                                    coin,
+                                    &format!(
+                                        "exit veto: profit below min R ({:.2} < {:.2})",
+                                        r, self.cfg.min_profit_r
+                                    ),
+                                    decision_id,
+                                );
+                                continue;
                             }
                         }
                     }
@@ -735,7 +728,7 @@ impl QueenLoop {
                             // the book that now exists.
                             self.sync_venue_protection(&fill.symbol).await;
                             if matches!(clamped.action, Action::Close | Action::Trim) {
-                                self.book_applied(
+                                self.record_exit(
                                     &fill,
                                     cash_before,
                                     "queen",

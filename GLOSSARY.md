@@ -38,6 +38,12 @@ _Avoid_: execution, trade
 Size expressed in quote currency rather than base quantity. An order may be given as either.
 _Avoid_: size, value, amount
 
+**Book step**:
+The application of one admitted action, or one stop breach, to the ledger: the fills it produces, the
+cash it realises, and the protection the book now carries. The cycle and the shadow replay cross the
+same seam, so a rule that changes what the book holds lives in `agent::book`.
+_Avoid_: execution step, trade handling
+
 **Stop**:
 The price at which a position is closed to cap its loss. Every position has one from the moment it
 opens.

@@ -31,7 +31,7 @@ use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use crate::alerts;
 use crate::archive::Archive;
 use crate::events::EventBus;
-use crate::exchange::types::{Executor, Fill, MarketApi, OrderReq, Side, VenueAccount};
+use crate::exchange::types::{Executor, Fill, MarketApi, Side, VenueAccount};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
 use crate::market::trend_cal::TrendCalCache;
@@ -132,6 +132,9 @@ pub struct LoopConfig {
     /// The paper fee rate in basis points. The shadow replay uses it so both
     /// books are compared net of the same fees the live path pays.
     pub sim_fee_bps: Decimal,
+    /// The paper slippage per side, in basis points. The shadow replay uses
+    /// it so both books are filled at the cost the paper path pays.
+    pub sim_slip_bps: Decimal,
     pub perception_gate: f64,
     /// How often a live engine reconciles its book with the venue.
     pub reconcile_secs: u64,
@@ -175,6 +178,7 @@ impl Default for LoopConfig {
             start_cash: Decimal::from(10_000),
             playbook_export_dir: std::path::PathBuf::from("data/playbook"),
             sim_fee_bps: Decimal::from(4),
+            sim_slip_bps: Decimal::from(2),
             perception_gate: 0.5,
             reconcile_secs: 300,
         }
@@ -1105,7 +1109,7 @@ impl QueenLoop {
             if fill.qty > pos.qty.abs() {
                 continue;
             }
-            let pnl = self.book_exit(&fill, "guard").await;
+            let pnl = self.apply_exit(&fill, "guard").await;
             tracing::debug!(symbol = %fill.symbol, pnl = %pnl, "guard close booked");
             closed += 1;
         }
@@ -1161,7 +1165,7 @@ impl QueenLoop {
             fee: venue.fee,
             leverage: pos.leverage,
         };
-        let pnl = self.book_exit(&fill, "recovered").await;
+        let pnl = self.apply_exit(&fill, "recovered").await;
         let _ = self.memory.append_journal(
             "close_recovered",
             Some(coin),
@@ -1217,7 +1221,7 @@ impl QueenLoop {
                 fee: venue.fee,
                 leverage: pos.leverage,
             };
-            self.book_exit(&fill, "reconcile").await;
+            self.apply_exit(&fill, "reconcile").await;
             booked.push(symbol.clone());
         }
         booked
@@ -2030,6 +2034,29 @@ impl QueenLoop {
 
     async fn maybe_evolve(&self, marks: &HashMap<String, Decimal>, live: &QueenDecision) {
         let (closed, samples, brier) = self.evolution_inputs();
+        // A window recorded under rules the replay no longer uses is not a
+        // measurement: half of it was booked one way and half another. Drop
+        // it and say so, rather than evaluating a mixed book.
+        let stale = self
+            .shadow
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|window| !window.is_current_fidelity());
+        if stale {
+            tracing::debug!("shadow window restarted: the replay rules changed");
+            let _ = self.memory.append_journal(
+                "playbook_change",
+                None,
+                "shadow restart: the replay rules changed",
+                "auto",
+                None,
+            );
+            *self.shadow.lock().await = None;
+            if let Err(err) = self.memory.save_shadow(None) {
+                tracing::warn!(error = %err, "stale shadow window not cleared");
+            }
+        }
         let idle = self.shadow.lock().await.is_none();
 
         if idle
@@ -2078,14 +2105,39 @@ impl QueenLoop {
             let _ = self
                 .memory
                 .set_meta_mode("evolution:last_closed", &closed.to_string());
+            // Both books start from the book the engine holds, and the
+            // window carries the paper path's costs and the venue's steps so
+            // a replayed fill matches a paper fill.
+            let start = self.ledger.read().await.clone();
+            let mut lot_sizes = HashMap::new();
+            if let Some(venue) = &self.venue {
+                let mut coins = self.cfg.watchlist.clone();
+                for symbol in start.positions.keys() {
+                    if !coins.contains(symbol) {
+                        coins.push(symbol.clone());
+                    }
+                }
+                for coin in coins {
+                    let lot = venue.lot_size(&coin);
+                    if lot > Decimal::ZERO {
+                        lot_sizes.insert(coin, lot);
+                    }
+                }
+            }
             let window = evolution::ShadowWindow::new(version, body, self.cfg.shadow_trades)
-                .with_fee_bps(self.cfg.sim_fee_bps);
+                .with_fee_bps(self.cfg.sim_fee_bps)
+                .with_slip_bps(self.cfg.sim_slip_bps)
+                .with_lot_sizes(lot_sizes)
+                .with_floor(self.cfg.min_profit_r, self.cfg.stale_bars)
+                .seeded_with(&start, chrono::Utc::now().timestamp());
             tracing::debug!(
                 version,
                 shadow_trades = self.cfg.shadow_trades,
                 "playbook shadow window started"
             );
-            let _ = self.memory.save_shadow(Some(&window));
+            if let Err(err) = self.memory.save_shadow(Some(&window)) {
+                tracing::warn!(version, error = %err, "shadow window not saved");
+            }
             let _ = self.memory.append_journal(
                 "playbook_change",
                 None,
@@ -2116,8 +2168,23 @@ impl QueenLoop {
         let Some(window) = guard.as_mut() else {
             return;
         };
+        // A coin the Queen names for the first time inside the window still
+        // needs the venue's step, or the replay books a size paper refuses.
+        if let Some(venue) = &self.venue {
+            let mut coins: Vec<String> = Vec::new();
+            for decision in [live, &candidate] {
+                for action in &decision.actions {
+                    if let Some(coin) = &action.coin {
+                        coins.push(coin.clone());
+                    }
+                }
+            }
+            window.learn_lots(venue.as_ref(), &coins);
+        }
         window.record(live, &candidate, marks);
-        let _ = self.memory.save_shadow(Some(&*window));
+        if let Err(err) = self.memory.save_shadow(Some(&*window)) {
+            tracing::warn!(error = %err, "shadow window not saved");
+        }
         if !window.is_full() {
             return;
         }
@@ -2209,7 +2276,9 @@ impl QueenLoop {
         }
         *guard = None;
         drop(guard);
-        let _ = self.memory.save_shadow(None);
+        if let Err(err) = self.memory.save_shadow(None) {
+            tracing::warn!(error = %err, "shadow window not cleared");
+        }
 
         let status = if should_promote {
             "promoted"
@@ -3137,83 +3206,10 @@ fn materially_different(a: Decimal, b: Decimal) -> bool {
 
 /// The venue-side idempotency key for one action.
 ///
-/// A decision is persisted before any order is sent, so `(decision_id, index)`
-/// names exactly one intended order. If the response is lost and the engine
-/// retries, the venue rejects the duplicate instead of filling it twice, and
-/// the engine can look the order up by this id instead of guessing.
-pub(crate) fn client_order_id(decision_id: Option<i64>, index: usize) -> String {
-    format!("ab{}-{index}", decision_id.unwrap_or(0))
-}
-
-pub(crate) fn floor_to(value: Decimal, step: Decimal) -> Decimal {
-    if step <= Decimal::ZERO {
-        value
-    } else {
-        (value / step).floor() * step
-    }
-}
-
-pub(crate) fn to_order(
-    intent: &QueenIntent,
-    ledger: &Ledger,
-    marks: &HashMap<String, Decimal>,
-    venue: &dyn VenueView,
-    client_order_id: Option<String>,
-) -> Result<OrderReq, String> {
-    let coin = intent.coin.clone().ok_or_else(|| "no coin".to_string())?;
-    let position = ledger.positions.get(&coin);
-    // An exit must not be blocked because the feed has not reached the coin:
-    // the entry price is the documented fallback for a position's price. New
-    // risk is different — it is sized at a price someone actually saw.
-    let mark = marks
-        .get(&coin)
-        .copied()
-        .or_else(|| position.map(|pos| pos.entry));
-    let reduction = matches!(intent.action, Action::Close | Action::Trim);
-    let qty = match intent.action {
-        Action::Close => position
-            .map(|pos| pos.qty.abs())
-            .ok_or_else(|| format!("no {coin} position to close"))?,
-        Action::Hold => return Err("a hold is not an order".into()),
-        _ => {
-            let mark = mark.ok_or_else(|| format!("no mark for {coin}"))?;
-            let notional = intent.size_usd.unwrap_or(Decimal::ZERO);
-            let sized = floor_to(notional / mark, venue.lot_size(&coin));
-            if intent.action == Action::Trim {
-                sized.min(position.map_or(Decimal::ZERO, |pos| pos.qty.abs()))
-            } else {
-                sized
-            }
-        }
-    };
-    if qty <= Decimal::ZERO {
-        return Err("quantity rounds below the venue step".into());
-    }
-    if intent.action != Action::Close {
-        let price = mark.ok_or_else(|| format!("no mark for {coin}"))?;
-        if qty * price < venue.min_notional(&coin) {
-            return Err("rounded size is under the venue minimum".into());
-        }
-    }
-    Ok(OrderReq {
-        symbol: coin,
-        side: intent.side.unwrap_or(Side::Long),
-        notional: intent
-            .size_usd
-            .unwrap_or_else(|| qty * mark.unwrap_or(Decimal::ZERO)),
-        qty,
-        leverage: intent.leverage.unwrap_or(1.0),
-        client_order_id,
-        stop_px: intent.stop_px,
-        take_profit_px: intent.take_profit_px,
-        reduce_only: reduction,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::booking::thesis_edge;
+    use crate::agent::book::thesis_edge;
     use crate::agent::memory::Thesis;
     use crate::agent::types::EdgeClass;
 
@@ -3266,53 +3262,6 @@ mod tests {
             confidence: 0.6,
             evidence: Vec::new(),
         }
-    }
-
-    struct TestVenue;
-
-    impl VenueView for TestVenue {
-        fn symbol_exists(&self, _symbol: &str) -> bool {
-            true
-        }
-
-        fn min_notional(&self, _symbol: &str) -> Decimal {
-            Decimal::from(5)
-        }
-
-        fn bracket_max_leverage(&self, _symbol: &str, _notional: Decimal) -> f64 {
-            20.0
-        }
-
-        fn lot_size(&self, _symbol: &str) -> Decimal {
-            Decimal::new(1, 3)
-        }
-
-        fn tick_size(&self, _symbol: &str) -> Decimal {
-            Decimal::new(1, 1)
-        }
-
-        fn position_qty(&self, _symbol: &str) -> Decimal {
-            Decimal::ZERO
-        }
-
-        fn position_mark(&self, _symbol: &str) -> Decimal {
-            Decimal::ZERO
-        }
-
-        fn position_side(&self, _symbol: &str) -> Option<Side> {
-            None
-        }
-    }
-
-    /// An order size the venue cannot express is not a small order: it is no
-    /// order. Sending it would be rejected by the venue after the decision,
-    /// the journal and the margin check all said yes.
-    #[test]
-    fn an_order_that_rounds_to_zero_is_refused() {
-        let marks = HashMap::from([("BTCUSDT".to_string(), Decimal::from(100_000))]);
-        let intent = open_intent("BTCUSDT", Decimal::from(6));
-        let err = to_order(&intent, &Ledger::default(), &marks, &TestVenue, None).unwrap_err();
-        assert!(err.contains("step"), "{err}");
     }
 
     #[test]
@@ -3390,7 +3339,7 @@ mod tests {
     impl Executor for StubExec {
         async fn place(
             &self,
-            _req: OrderReq,
+            _req: crate::exchange::types::OrderReq,
         ) -> Result<crate::exchange::types::Fill, crate::exchange::types::ExchangeError> {
             Err(crate::exchange::types::ExchangeError::Other(
                 "unused".into(),

@@ -683,6 +683,10 @@ async fn evolution_promotes_a_better_candidate() {
         },
     );
 
+    // A booted account holds its starting cash; the shadow window is seeded
+    // from the book, so a zero-cash ledger would give the drawdown tolerance
+    // no account to be a fraction of.
+    queen.ledger.write().await.cash = Decimal::from(10_000);
     queen
         .marks
         .write()
@@ -735,6 +739,7 @@ async fn a_queen_proposal_is_not_active_until_the_shadow_completes() {
             ..LoopConfig::default()
         },
     );
+    queen.ledger.write().await.cash = Decimal::from(10_000);
     queen.marks.write().await.insert("BTCUSDT".into(), Decimal::from(100));
     queen.cycle(&StubVenue, Decimal::from(10_000)).await;
 
@@ -2960,7 +2965,7 @@ async fn an_unpriced_fill_is_not_booked_and_is_journalled_as_unbooked() {
 }
 
 #[tokio::test]
-async fn book_exit_books_a_guard_close_once() {
+async fn apply_exit_books_a_guard_close_once() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     memory
         .upsert_thesis(&Thesis {
@@ -3002,7 +3007,7 @@ async fn book_exit_books_a_guard_close_once() {
         leverage: 1.0,
     };
 
-    let pnl = queen.book_exit(&fill, "test").await;
+    let pnl = queen.apply_exit(&fill, "test").await;
 
     assert_eq!(pnl, Decimal::from(-5) - Decimal::new(5, 2));
     assert!(queen.ledger.read().await.positions.is_empty());
@@ -3012,7 +3017,7 @@ async fn book_exit_books_a_guard_close_once() {
 }
 
 #[tokio::test]
-async fn book_exit_persists_the_paper_snapshot() {
+async fn apply_exit_persists_the_paper_snapshot() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let queen = build(
         memory.clone(),
@@ -3037,7 +3042,7 @@ async fn book_exit_persists_the_paper_snapshot() {
         leverage: 1.0,
     };
 
-    queen.book_exit(&fill, "test").await;
+    queen.apply_exit(&fill, "test").await;
 
     let saved = memory.load_ledger("paper").unwrap().expect("paper snapshot");
     assert!(saved.ledger.positions.is_empty());
@@ -4096,7 +4101,7 @@ async fn a_close_on_a_flat_book_invents_nothing() {
     *queen.ledger.write().await = local_book(1_000, Vec::new());
 
     let pnl = queen
-        .book_exit(
+        .apply_exit(
             &Fill {
                 symbol: "BTCUSDT".into(),
                 side: Side::Short,
@@ -5058,6 +5063,81 @@ async fn an_unreadable_1h_feed_refuses_a_long() {
         vetoes
             .iter()
             .any(|entry| entry.text.contains("1h structure could not be read")),
+        "{vetoes:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_old_shadow_window_is_restarted_not_evaluated() {
+    use autobees::agent::evolution::ShadowWindow;
+
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    // A window recorded before the replay rules changed: no fidelity stamp,
+    // so evaluating it would compare two different rule sets.
+    let mut window = ShadowWindow::new(9, "candidate body", 2);
+    window.fidelity = 0;
+    memory.save_shadow(Some(&window)).unwrap();
+
+    let maker = QueueMaker(Mutex::new(VecDeque::from([QueenDecision::hold("nothing")])));
+    let queen = build(memory.clone(), Box::new(maker), Arc::new(NoopExec), true);
+    *queen.shadow.lock().await = Some(window);
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(queen.shadow.lock().await.is_none(), "the stale window was dropped");
+    assert!(memory.load_shadow().is_none(), "and cleared from the store");
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        log.iter().any(|e| e.text.contains("shadow restart")),
+        "the restart is journalled"
+    );
+}
+
+#[tokio::test]
+async fn a_close_without_a_thesis_is_still_held_to_the_floor() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let maker = QueueMaker(Mutex::new(VecDeque::from([
+        QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        },
+        QueenDecision {
+            actions: vec![close(50)],
+            rationale: "exit".into(),
+        },
+    ])));
+    let mut queen = build(memory.clone(), Box::new(maker), exec.clone(), true);
+    queen.cfg.min_profit_r = 1.0;
+    queen.cfg.stale_bars = 8;
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    assert_eq!(exec.orders.lock().unwrap().len(), 1, "the open filled");
+
+    // A position the book holds with no thesis — reconcile-adopted, or a
+    // write that failed — used to skip the floor entirely.
+    memory.close_thesis("BTCUSDT").unwrap();
+    assert!(memory.open_thesis_by_coin("BTCUSDT").unwrap().is_none());
+
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::new(1002, 1));
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "the +0.02R close must not execute without a thesis"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes.iter().any(|e| e.text.contains("profit below min R")),
         "{vetoes:?}"
     );
 }

@@ -2,7 +2,7 @@
 //! path initialises none of it.
 
 pub mod attribution;
-pub mod booking;
+pub mod book;
 pub mod brain;
 pub mod channels;
 pub mod diagnose;

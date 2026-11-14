@@ -494,3 +494,319 @@ fn open_positions_leave_attribution_realised_only() {
     );
     assert_eq!(result.pnl, Decimal::from(10) - Decimal::new(4, 2));
 }
+
+// ---------------------------------------------------------------------------
+// The replay obeys the book rules the live path obeys: a stop closes the
+// position, a trim is sized at the mark, and every booked fill counts.
+// ---------------------------------------------------------------------------
+
+fn intent_at(action: Action, coin: &str, size: Option<i64>) -> QueenIntent {
+    QueenIntent {
+        action,
+        coin: Some(coin.into()),
+        side: Some(Side::Long),
+        size_usd: size.map(Decimal::from),
+        leverage: Some(1.0),
+        stop_px: None,
+        take_profit_px: None,
+        edge_class: EdgeClass::Trend,
+        thesis: "t".into(),
+        invalidation: "i".into(),
+        confidence: 0.5,
+        evidence: Vec::new(),
+    }
+}
+
+fn step(mark: i64) -> HashMap<String, Decimal> {
+    HashMap::from([("BTCUSDT".to_string(), Decimal::from(mark))])
+}
+
+#[test]
+fn the_replay_closes_a_position_at_its_stop() {
+    use autobees::agent::evolution::shadow_run;
+
+    let mut open = intent_at(Action::Open, "BTCUSDT", Some(1_000));
+    open.stop_px = Some(Decimal::from(90));
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let marks = vec![step(100), step(89)];
+
+    let result = shadow_run(1, 2, &[open, hold], &marks, Decimal::from(1_000));
+
+    // 10 units opened at 100 and stopped at 89: -110 realised, no fee.
+    assert_eq!(result.pnl, Decimal::from(-110), "the stop caps the loss");
+    assert_eq!(result.ending_equity, Decimal::from(890));
+    assert_eq!(result.max_drawdown, Decimal::from(110));
+    // The open and the stop close are two fills; the hold is not one.
+    assert_eq!(result.trades, 2);
+}
+
+#[test]
+fn the_replay_books_nothing_when_the_stop_is_not_breached() {
+    use autobees::agent::evolution::shadow_run;
+
+    let mut open = intent_at(Action::Open, "BTCUSDT", Some(1_000));
+    open.stop_px = Some(Decimal::from(90));
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let marks = vec![step(100), step(95)];
+
+    let result = shadow_run(1, 2, &[open, hold], &marks, Decimal::from(1_000));
+
+    assert_eq!(result.trades, 1, "only the open filled");
+    assert_eq!(result.ending_equity, Decimal::from(950), "the position is open");
+}
+
+#[test]
+fn the_replay_sizes_a_trim_at_the_mark() {
+    use autobees::agent::evolution::shadow_run;
+
+    let open = intent_at(Action::Open, "BTCUSDT", Some(1_000));
+    // 500 of quote at a mark of 50 is the whole 10-unit position, not half.
+    let trim = intent_at(Action::Trim, "BTCUSDT", Some(500));
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let marks = vec![step(100), step(50), step(40)];
+
+    let result = shadow_run(1, 3, &[open, trim, hold], &marks, Decimal::from(1_000));
+
+    // Trimmed at the mark the book is flat, so the move to 40 costs nothing.
+    // Sizing at the entry would leave five units and end at 450.
+    assert_eq!(result.ending_equity, Decimal::from(500));
+    assert_eq!(result.trades, 2);
+}
+
+#[test]
+fn a_stop_close_is_attributed_to_the_edge_that_opened_it() {
+    use autobees::agent::evolution::shadow_run;
+
+    let mut open = intent_at(Action::Open, "BTCUSDT", Some(1_000));
+    open.stop_px = Some(Decimal::from(90));
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let marks = vec![step(100), step(89)];
+
+    let result = shadow_run(1, 2, &[open, hold], &marks, Decimal::from(1_000));
+
+    assert_eq!(
+        result.edge_pnl.get(&EdgeClass::Trend).copied(),
+        Some(Decimal::from(-110)),
+        "a stop close realises against the entry's declared edge"
+    );
+    assert_eq!(result.edge_exits.get(&EdgeClass::Trend).copied(), Some(1));
+}
+
+#[test]
+fn a_seeded_window_books_the_close_of_a_position_it_started_with() {
+    use autobees::agent::evolution::ShadowWindow;
+    use autobees::ledger::{Ledger, Position};
+
+    let mut start = Ledger {
+        cash: Decimal::from(1_000),
+        ..Ledger::default()
+    };
+    start.positions.insert(
+        "BTCUSDT".into(),
+        Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::from(10),
+            entry: Decimal::from(100),
+            leverage: 1.0,
+            stop_px: Some(Decimal::from(90)),
+            take_profit_px: None,
+        },
+    );
+    start.reindex_margin();
+
+    let close = intent_at(Action::Close, "BTCUSDT", None);
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let mut window = ShadowWindow::new(1, "body", 2).seeded_with(&start, 0);
+    window.record(
+        &QueenDecision {
+            actions: vec![close],
+            rationale: "close".into(),
+        },
+        &QueenDecision {
+            actions: vec![hold.clone()],
+            rationale: "hold".into(),
+        },
+        &step(110),
+    );
+    window.record(
+        &QueenDecision {
+            actions: vec![hold.clone()],
+            rationale: "hold".into(),
+        },
+        &QueenDecision {
+            actions: vec![hold],
+            rationale: "hold".into(),
+        },
+        &step(100),
+    );
+
+    let (live, cand) = window.evaluate(Decimal::from(1_000));
+    // The position started the window, so the close realises +100 in both
+    // books. A replay that starts flat skips it and reports zero.
+    assert_eq!(live.pnl, Decimal::from(100), "the seeded close books");
+    assert_eq!(cand.pnl, Decimal::from(0), "the candidate held");
+}
+
+#[test]
+fn a_window_from_before_the_rules_changed_is_not_current() {
+    use autobees::agent::evolution::ShadowWindow;
+
+    assert!(
+        !ShadowWindow::default().is_current_fidelity(),
+        "a window written before the stamp has no fidelity"
+    );
+    assert!(
+        ShadowWindow::new(1, "body", 5).is_current_fidelity(),
+        "a new window is current"
+    );
+}
+
+#[test]
+fn the_replay_vetoes_the_close_the_live_floor_vetoes() {
+    use autobees::agent::evolution::ShadowWindow;
+
+    let mut open = intent_at(Action::Open, "BTCUSDT", Some(1_000));
+    open.stop_px = Some(Decimal::from(90));
+    let close = intent_at(Action::Close, "BTCUSDT", None);
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+
+    let small_profit = HashMap::from([("BTCUSDT".to_string(), Decimal::new(1002, 1))]);
+    let mut window = ShadowWindow::new(1, "body", 2).with_floor(1.0, 8);
+    window.record(
+        &QueenDecision { actions: vec![open], rationale: "open".into() },
+        &QueenDecision { actions: vec![hold.clone()], rationale: "hold".into() },
+        &step(100),
+    );
+    window.record(
+        &QueenDecision { actions: vec![close], rationale: "exit".into() },
+        &QueenDecision { actions: vec![hold], rationale: "hold".into() },
+        &small_profit.clone(),
+    );
+
+    let (live, _cand) = window.evaluate(Decimal::from(1_000));
+    // The close would realise +0.02R, below the 1R floor, so it is not
+    // booked: the position is still open and the book holds one fill.
+    assert_eq!(live.trades, 1, "the floor refused the close");
+    assert_eq!(live.pnl, Decimal::from(2), "the position is still open");
+}
+
+#[test]
+fn a_seeded_book_with_no_cash_is_not_repriced_to_the_start_cash() {
+    use autobees::agent::evolution::ShadowWindow;
+    use autobees::ledger::{Ledger, Position};
+
+    // A live book can genuinely hold no realised cash while it holds a
+    // position. Repricing it to the configured start cash would compute the
+    // window on a book that does not exist.
+    let mut start = Ledger::default();
+    start.positions.insert(
+        "BTCUSDT".into(),
+        Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::from(10),
+            entry: Decimal::from(100),
+            leverage: 1.0,
+            stop_px: None,
+            take_profit_px: None,
+        },
+    );
+    let window = ShadowWindow::new(1, "body", 1).seeded_with(&start, 1);
+
+    let (live, _cand) = window.evaluate(Decimal::from(1_000));
+    assert_eq!(live.starting_equity, Decimal::ZERO, "the seed is the book");
+}
+
+#[test]
+fn a_stop_on_a_position_that_is_not_a_lot_multiple_still_clears_it() {
+    use autobees::agent::evolution::ShadowWindow;
+    use autobees::ledger::{Ledger, Position};
+
+    let mut start = Ledger {
+        cash: Decimal::from(1_000),
+        ..Ledger::default()
+    };
+    start.positions.insert(
+        "BTCUSDT".into(),
+        Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::from(10),
+            entry: Decimal::from(100),
+            leverage: 1.0,
+            stop_px: Some(Decimal::from(95)),
+            take_profit_px: None,
+        },
+    );
+    start.reindex_margin();
+
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let mut window = ShadowWindow::new(1, "body", 1)
+        .with_lot_sizes(HashMap::from([(
+            "BTCUSDT".to_string(),
+            Decimal::new(3, 1),
+        )]))
+        .seeded_with(&start, 1);
+    window.record(
+        &QueenDecision { actions: vec![hold.clone()], rationale: "hold".into() },
+        &QueenDecision { actions: vec![hold], rationale: "hold".into() },
+        &step(94),
+    );
+
+    let (live, _cand) = window.evaluate(Decimal::from(1_000));
+    // The close is the whole position: flooring it to the lot would leave
+    // dust that the next decision stops again.
+    assert_eq!(live.trades, 1, "one stop close, not two");
+    assert_eq!(live.pnl, Decimal::from(-60), "the whole position is out");
+}
+
+#[test]
+fn a_coin_first_traded_inside_the_window_is_stepped_like_paper() {
+    use autobees::agent::evolution::ShadowWindow;
+    use autobees::agent::validate::VenueView;
+
+    struct LotVenue;
+    impl VenueView for LotVenue {
+        fn symbol_exists(&self, _symbol: &str) -> bool {
+            true
+        }
+        fn min_notional(&self, _symbol: &str) -> Decimal {
+            Decimal::ZERO
+        }
+        fn bracket_max_leverage(&self, _symbol: &str, _notional: Decimal) -> f64 {
+            20.0
+        }
+        fn lot_size(&self, _symbol: &str) -> Decimal {
+            Decimal::new(1, 3)
+        }
+        fn tick_size(&self, _symbol: &str) -> Decimal {
+            Decimal::ZERO
+        }
+        fn position_qty(&self, _symbol: &str) -> Decimal {
+            Decimal::ZERO
+        }
+        fn position_mark(&self, _symbol: &str) -> Decimal {
+            Decimal::ZERO
+        }
+        fn position_side(&self, _symbol: &str) -> Option<Side> {
+            None
+        }
+    }
+
+    let open = intent_at(Action::Open, "BTCUSDT", Some(6));
+    let mut window = ShadowWindow::new(1, "body", 1);
+    // The symbol is not in the watchlist and was not held when the window
+    // opened, so its step has to be learned when the Queen names it.
+    window.learn_lots(&LotVenue, &["BTCUSDT".to_string()]);
+    window.record(
+        &QueenDecision { actions: vec![open], rationale: "open".into() },
+        &QueenDecision { actions: vec![], rationale: "hold".into() },
+        &step(100_000),
+    );
+
+    let (live, _cand) = window.evaluate(Decimal::from(1_000));
+    // 6 quote at 100k is 0.00006 BTC: below the venue's 0.001 step, so paper
+    // refuses it and the replay must too.
+    assert_eq!(live.trades, 0, "the stepped fill is refused");
+}
