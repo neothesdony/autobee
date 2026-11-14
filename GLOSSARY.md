@@ -163,7 +163,8 @@ _Avoid_: sensing, screening, sentiment
 
 **Perception gate**:
 The `no_edge` label's own probability threshold. A veto stands only when the same judge answers
-`no_edge` above the gate twice, over two encodings of the same state; a failure or a disagreement
+`no_edge` above the gate twice, over two encodings of the same question (the state's lists reversed and
+the option order swapped); a failure or a disagreement
 reaches the deep loop. The only gate that can prevent the Queen from being asked.
 _Avoid_: gate, filter
 

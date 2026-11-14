@@ -47,9 +47,10 @@ The gate keeps a judge, but the state it reads and the rule that fires are code-
   `confidence` is `1 - H(p)/log(k)`, a shape of the distribution, and is recorded, never gated on.
 - A veto is `label == "no_edge"` **and** `answer_confidence >= gate`. A 0.5/0.5 reading never vetoes
   at any gate above 0.5.
-- A veto must survive a second reading over `permuted()` — the same state with the tape and news
-  reversed. A failure, an error, or a different verdict means no veto. The confirm is asked only when
-  the first reading would veto, so the common path still costs one call.
+- A veto must survive a second reading with both encodings perturbed: the tape and news reversed, and the
+  two options offered in the other order (Laya's docs say labels pull the answer). A failure, an error,
+  or a different verdict means no veto. The confirm is asked only when the first reading would veto, so
+  the common path still costs one call.
 - The exact state and the confirmed verdict are archived, so a threshold can be fitted from real
   readings instead of guessed.
 - `AGENT_PERCEPTION_GATE` defaults to `0.7`; `AGENT_PERCEPTION_COINS` (6) bounds the structure read

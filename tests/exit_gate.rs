@@ -13,7 +13,10 @@ fn a_profit_short_of_one_r_cannot_be_closed_discretionarily() {
         Decimal::from(90),
         Decimal::ONE,
     );
-    assert_eq!(profit_r(&pos, Decimal::new(998, 1)), Some(Decimal::new(1, 1)));
+    assert_eq!(
+        profit_r(&pos, Decimal::new(998, 1)),
+        Some(Decimal::new(1, 1))
+    );
     assert!(would_veto_close(
         &pos,
         Decimal::new(998, 1),

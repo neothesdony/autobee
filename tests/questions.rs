@@ -19,7 +19,12 @@ async fn a_failing_judge_fails_the_whole_batch() {
         err: true,
         ..Default::default()
     };
-    assert!(judge.nouls("state", &[NoulAsk::noul("a", "q")]).await.is_err());
+    assert!(
+        judge
+            .nouls("state", &[NoulAsk::noul("a", "q")])
+            .await
+            .is_err()
+    );
 }
 
 #[test]
@@ -61,9 +66,11 @@ async fn a_failed_judgment_is_an_error_not_a_clean_result() {
         err: true,
         ..Default::default()
     };
-    assert!(engine_rule_sentences(&judge, &["a rule.".into()])
-        .await
-        .is_err());
+    assert!(
+        engine_rule_sentences(&judge, &["a rule.".into()])
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -126,9 +133,10 @@ async fn the_sync_validator_still_reports_its_own_reasons() {
     let err = validate_playbook_body_with_judge(Some(&judge), "## edge_thesis\nx\n")
         .await
         .unwrap_err();
-    assert!(err
-        .iter()
-        .any(|reason| reason.contains("missing required section")));
+    assert!(
+        err.iter()
+            .any(|reason| reason.contains("missing required section"))
+    );
 }
 
 #[tokio::test]
@@ -145,9 +153,11 @@ async fn a_judged_breach_refuses_the_body() {
 
 #[tokio::test]
 async fn no_judge_keeps_the_textual_contract() {
-    assert!(validate_playbook_body_with_judge(None, EVADING_BODY)
-        .await
-        .is_ok());
+    assert!(
+        validate_playbook_body_with_judge(None, EVADING_BODY)
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -159,7 +169,8 @@ async fn a_judge_failure_refuses_the_body() {
     let err = validate_playbook_body_with_judge(Some(&judge), EVADING_BODY)
         .await
         .unwrap_err();
-    assert!(err
-        .iter()
-        .any(|reason| reason.contains("judgment unavailable")));
+    assert!(
+        err.iter()
+            .any(|reason| reason.contains("judgment unavailable"))
+    );
 }

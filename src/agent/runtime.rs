@@ -575,12 +575,10 @@ pub fn init(
         auto_approve_pending_playbook(&memory, archive.as_deref());
     }
 
-    let guard = cfg
-        .agent_enabled
-        .then(|| {
-            crate::agent::guard::Guard::new(exec.clone())
-                .with_take_profit(cfg.agent_enforce_take_profit)
-        });
+    let guard = cfg.agent_enabled.then(|| {
+        crate::agent::guard::Guard::new(exec.clone())
+            .with_take_profit(cfg.agent_enforce_take_profit)
+    });
     let trend_cal = Arc::new(crate::market::trend_cal::TrendCalCache::new());
     let mut queen = QueenLoop::new(
         memory,
@@ -632,7 +630,7 @@ pub fn init(
             sim_slip_bps: cfg.sim_slip_bps,
             perception_gate: cfg.agent_perception_gate,
             perception_coins: cfg.agent_perception_coins,
-            perception_max_headlines: cfg.agent_perception_headlines,
+            perception_headlines: cfg.agent_perception_headlines,
             reconcile_secs: cfg.agent_reconcile_secs,
         },
     )

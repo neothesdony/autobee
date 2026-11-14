@@ -577,8 +577,7 @@ fn leverage_is_capped_at_twenty() {
     v.bracket_max = 125.0;
     let mut i = intent(Action::Open, Decimal::from(100), 50.0);
     i.stop_px = Some(Decimal::from(99));
-    let ok =
-        physical_validate(i, &v, 0, 10, &StubMargin(Decimal::from(1000)), &risk()).unwrap();
+    let ok = physical_validate(i, &v, 0, 10, &StubMargin(Decimal::from(1000)), &risk()).unwrap();
     assert_eq!(ok.leverage, Some(20.0));
 }
 
@@ -586,9 +585,15 @@ fn leverage_is_capped_at_twenty() {
 fn leverage_below_the_cap_is_kept() {
     let mut i = intent(Action::Open, Decimal::from(100), 10.0);
     i.stop_px = Some(Decimal::from(99));
-    let ok =
-        physical_validate(i, &venue(), 0, 10, &StubMargin(Decimal::from(1000)), &risk())
-            .unwrap();
+    let ok = physical_validate(
+        i,
+        &venue(),
+        0,
+        10,
+        &StubMargin(Decimal::from(1000)),
+        &risk(),
+    )
+    .unwrap();
     assert_eq!(ok.leverage, Some(10.0));
 }
 
@@ -598,8 +603,7 @@ fn the_venue_bracket_wins_below_the_cap() {
     v.bracket_max = 5.0;
     let mut i = intent(Action::Open, Decimal::from(100), 20.0);
     i.stop_px = Some(Decimal::from(99));
-    let ok =
-        physical_validate(i, &v, 0, 10, &StubMargin(Decimal::from(1000)), &risk()).unwrap();
+    let ok = physical_validate(i, &v, 0, 10, &StubMargin(Decimal::from(1000)), &risk()).unwrap();
     assert_eq!(ok.leverage, Some(5.0));
 }
 

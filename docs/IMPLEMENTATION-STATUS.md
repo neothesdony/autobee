@@ -310,6 +310,10 @@ now returns `Option<Perception>`: `None` means NO JUDGEMENT, which is a
 different thing from a reading of "no edge", and the gate fires only on a
 real reading.
 
+Superseded on 2026-11-14: the gate reads a structured state (account, marks,
+tape, headlines) and vetoes only on a `no_edge` reading confirmed in a second
+encoding. See ADR-0007.
+
 **The edge classifier.** `classify_edges` overwrote the Queen's edge class
 with a seven-way Choice, a taxonomy the setup-reading plan had already
 measured and rejected: the judge agreed with the Queen 8/9 times, but the

@@ -39,9 +39,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         db: PathBuf::from(
             std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "data/autobees.sqlite".into()),
         ),
-        data: PathBuf::from(
-            std::env::var("AUTOBEES_DATA_DIR").unwrap_or_else(|_| "data".into()),
-        ),
+        data: PathBuf::from(std::env::var("AUTOBEES_DATA_DIR").unwrap_or_else(|_| "data".into())),
         mode: std::env::var("MODE").unwrap_or_else(|_| "live".into()),
         venue: None,
         wallet: None,
@@ -168,12 +166,13 @@ fn main() -> ExitCode {
 
     let requested_demo = args.venue.as_deref().map(|venue| venue == "demo");
     let snapshot = latest_snapshot(&args.data, &args.mode, requested_demo);
-    let venue = args.venue.clone().unwrap_or_else(|| {
-        match snapshot.map(|s| s.demo) {
+    let venue = args
+        .venue
+        .clone()
+        .unwrap_or_else(|| match snapshot.map(|s| s.demo) {
             Some(true) => "demo".into(),
             Some(false) | None => "mainnet".into(),
-        }
-    });
+        });
     let Some(wallet) = args.wallet.or_else(|| snapshot.map(|s| s.wallet)) else {
         eprintln!(
             "no wallet: pass --wallet, or let {} hold a {} snapshot",
@@ -206,9 +205,7 @@ fn main() -> ExitCode {
     println!("wallet     {wallet}");
     println!("booked     {booked}");
     println!("  of which adjustments {adjustments}");
-    println!(
-        "note       the book is mode-global; demo and mainnet rows share it"
-    );
+    println!("note       the book is mode-global; demo and mainnet rows share it");
     match checkpoint {
         Some(c) => {
             println!(
@@ -275,7 +272,8 @@ fn repair(
         eprintln!("active venue not written: {err}");
         return ExitCode::from(1);
     }
-    let text = format!("unbooked_pnl: repair booked {drift} by hand; wallet {wallet}, book {booked}");
+    let text =
+        format!("unbooked_pnl: repair booked {drift} by hand; wallet {wallet}, book {booked}");
     let _ = memory.append_journal("unbooked_pnl", None, &text, "repair", None);
     println!("repaired   booked {drift} as an adjustment; the totals now agree");
     ExitCode::SUCCESS
@@ -361,6 +359,10 @@ mod tests {
         assert_eq!(demo.wallet.to_string(), "2808.94");
 
         assert!(super::latest_snapshot(dir.path(), "live", Some(false)).is_some());
-        assert!(!super::latest_snapshot(dir.path(), "paper", None).unwrap().demo);
+        assert!(
+            !super::latest_snapshot(dir.path(), "paper", None)
+                .unwrap()
+                .demo
+        );
     }
 }

@@ -49,7 +49,7 @@ pub struct PerceptionState {
     pub account: AccountState,
     /// Decimal rendered with `Display`, keyed by symbol. `BTreeMap` sorts it.
     pub marks: BTreeMap<String, String>,
-    /// One row per sensed coin, sorted by symbol.
+    /// One row per sampled coin, sorted by symbol.
     pub tape: Vec<crate::agent::playbook_review::TapeRow>,
     /// Headline titles, newest first, capped by the caller.
     pub news: Vec<String>,
@@ -96,9 +96,9 @@ pub fn build_state(
     max_headlines: usize,
 ) -> PerceptionState;
 
-/// Sense the first `max_coins` of `coins`. A coin with no completed candle is
-/// dropped, never emitted with a fabricated price.
-pub async fn sense(
+/// Build the tape for the first `max_coins` of `coins`. A row with no reading
+/// at all is dropped, never emitted with a fabricated price.
+pub async fn tape_rows(
     market: &dyn MarketApi,
     coins: &[String],
     max_coins: usize,
@@ -147,9 +147,9 @@ fn a_held_position_renders_without_a_mark() {
 }
 
 #[tokio::test]
-async fn sense_drops_a_coin_with_no_candles_and_caps_the_list() {
+async fn tape_rows_drop_a_readingless_coin_and_cap_the_list() {
     let market = NoCandleMarket; // candles() returns Err for every symbol
-    assert!(sense(&market, &["BTCUSDT".into()], 6).await.is_empty());
+    assert!(tape_rows(&market, &["BTCUSDT".into()], 6).await.is_empty());
 }
 ```
 
@@ -160,7 +160,7 @@ Expected: FAIL — `perception_state` module does not exist.
 
 - [ ] **Step 3: Implement the module**
 
-`to_json` is `serde_json::to_string(self).expect("PerceptionState is infallible")`. `build_state` sorts `positions` by symbol and inserts marks with `format!("{mark}")`. `sense` takes `&coins[..max_coins.min(coins.len())]`, calls `build_tape`, and retains only rows whose `last` came from a real candle — `build_tape` sets `last: 0.0` when both fetches fail, so filter on the row having any non-`None` reading (`rsi_1h.is_some() || vs_ema_1h_pct.is_some()`), not on `last != 0.0`.
+`to_json` is `serde_json::to_string(self).expect("PerceptionState is infallible")`. `build_state` sorts `positions` by symbol and inserts marks with `format!("{mark}")`. `tape_rows` takes `&coins[..max_coins.min(coins.len())]`, calls `build_tape`, and keeps a row only when it carries a real reading (`has_reading`: `rsi_1h`, `vs_ema_1h_pct`, `slope_1h_pct` or `vs_ema_15m_pct` is `Some`). `build_tape` sets `last: 0.0` when both fetches fail, so the predicate is on the readings, never on the price.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -260,7 +260,7 @@ git commit -m "feat(perception): gate on the chosen label's own probability"
 
 ---
 
-### Task 3: The cycle senses first, then vetoes only a confirmed reading
+### Task 3: The cycle samples the tape first, then vetoes only a confirmed reading
 
 **Files:**
 - Modify: `src/agent/loop.rs` — delete `perception_snapshot` (lines 2463-2472), rewrite the gate block (lines 1282-1357)
@@ -270,8 +270,8 @@ git commit -m "feat(perception): gate on the chosen label's own probability"
 - Test: `tests/gate.rs`
 
 **Interfaces:**
-- Consumes: `perception_state::{build_state, sense, PerceptionState}`, `perception::{perceive, Perception::vetoes}`.
-- Produces: `LoopConfig { perception_gate: f64, perception_coins: usize, perception_max_headlines: usize }`; `Config { agent_perception_gate: f64, agent_perception_coins: usize, agent_perception_headlines: usize }`, read from `AGENT_PERCEPTION_GATE` (default `0.7`), `AGENT_PERCEPTION_COINS` (default `6`) and `AGENT_PERCEPTION_HEADLINES` (default `12`).
+- Consumes: `perception_state::{build_state, tape_rows, PerceptionState}`, `perception::{perceive, perceive_with, Perception::vetoes, PERCEPTION_LABELS}`.
+- Produces: `LoopConfig { perception_gate: f64, perception_coins: usize, perception_headlines: usize }`; `Config { agent_perception_gate: f64, agent_perception_coins: usize, agent_perception_headlines: usize }`, read from `AGENT_PERCEPTION_GATE` (default `0.7`), `AGENT_PERCEPTION_COINS` (default `6`) and `AGENT_PERCEPTION_HEADLINES` (default `12`).
 
 - [ ] **Step 1: Write the failing tests** (replace the `judge()` helper's semantics and add these to `tests/gate.rs`)
 
@@ -341,7 +341,7 @@ Replace the block at `src/agent/loop.rs:1282-1357` with:
 ```rust
 let coins = self.cfg.watchlist.clone();
 let tape = match &self.market {
-    Some(market) => perception_state::sense(market.as_ref(), &coins, self.cfg.perception_coins).await,
+    Some(market) => perception_state::tape_rows(market.as_ref(), &coins, self.cfg.perception_coins).await,
     None => Vec::new(),
 };
 let (equity, free_margin, positions) = {
@@ -349,21 +349,27 @@ let (equity, free_margin, positions) = {
     (ledger.equity(&marks), ledger.free_margin(&marks), ledger.positions.values().cloned().collect::<Vec<_>>())
 };
 let headlines = match &self.news { Some(news) => news.headlines().await, None => Vec::new() };
-let state = perception_state::build_state(equity, free_margin, &positions, &marks, tape, &headlines, self.cfg.perception_max_headlines);
+let state = perception_state::build_state(equity, free_margin, &positions, &marks, tape, &headlines, self.cfg.perception_headlines);
 let state_json = state.to_json();
 let perception = match &self.judge { Some(judge) => perceive(judge.as_ref(), &state_json, self.cfg.perception_gate).await, None => None };
-let veto = match (&self.judge, &perception) {
-    (Some(judge), Some(first)) if first.vetoes(self.cfg.perception_gate) => {
-        match perceive(judge.as_ref(), &state.permuted().to_json(), self.cfg.perception_gate).await {
-            Some(second) => second.vetoes(self.cfg.perception_gate),
-            None => false,
-        }
+let veto = match (&self.judge, &state, &perception) {
+    (Some(judge), Some(state), Some(first)) if first.vetoes(self.cfg.perception_gate) => {
+        // Both encodings move: the lists reverse, and the options are offered
+        // in the other order (the perturbation that always exists).
+        perceive_with(
+            judge.as_ref(),
+            &state.permuted().to_json(),
+            self.cfg.perception_gate,
+            [PERCEPTION_LABELS[1], PERCEPTION_LABELS[0]],
+        )
+        .await
+        .is_some_and(|second| second.vetoes(self.cfg.perception_gate))
     }
     _ => false,
 };
 ```
 
-Keep the journal/archive write, then replace the skip condition with `if !open_positions && !scheduled_review && veto`. Log `label`, `answer_confidence`, `opportunity` and `veto` in the skip line and the pass line. The journal's `flags` describe the raw first reading; the archive's `vetoed` is the confirmed verdict, and the two can differ. Add `perception_max_headlines: usize` to `LoopConfig` (default 12, `AGENT_PERCEPTION_HEADLINES`) — the builder needs a bound and the prompt budget owns it. In `LoopConfig::default()` set `perception_gate: 0.7`, `perception_coins: 6`, `perception_max_headlines: 12`; the 0.5 default would let a coin flip veto in every test that builds the default config.
+Keep the journal/archive write, then replace the skip condition with `if !open_positions && !scheduled_review && veto`. Log `label`, `answer_confidence`, `opportunity` and `veto` in the skip line and the pass line. The journal's `flags` describe the raw first reading; the archive's `vetoed` is the confirmed verdict, and the two can differ. Add `perception_headlines: usize` to `LoopConfig` (default 12, `AGENT_PERCEPTION_HEADLINES`) — the builder needs a bound and the prompt budget owns it. In `LoopConfig::default()` set `perception_gate: 0.7`, `perception_coins: 6`, `perception_headlines: 12`; the 0.5 default would let a coin flip veto in every test that builds the default config.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -463,7 +469,7 @@ Expected: FAIL — no `perception_cases`.
 
 - [ ] **Step 3: Seed the dataset from the investigation**
 
-`docs/eval/perception.json` holds the twelve states captured from `data/logs` on 2026-11-14 — the ones in the investigation's table — each with the label the deep loop returned within 60 s of that reading. Six `no_edge` (the 0.00/1.00 and 0.41 readings), six `opportunity` (the 0.92/0.61/0.62 readings). Split 8 tune / 4 hold. The state is stored as the raw string the engine sent, and the eval sends it verbatim: this task measures the **checkpoint on the question**, not the new encoding.
+`docs/eval/perception.json` holds the ten states captured from `data/logs` on 2026-11-14 whose deep loop returned a verdict within 120 s. The label is the engine's own EVIDENCE arithmetic, not the model's reading: `opportunity` when any coin carried two agreeing voting channels (`Allow`), `no_edge` when every name read `TooWeak`. Four `no_edge`, six `opportunity`; split 6 tune / 4 hold. Grading the model against its own reading would measure nothing. The state is stored as the raw string the engine sent, and the eval sends it verbatim: this task measures the **checkpoint on the question**, not the new encoding.
 
 - [ ] **Step 4: Implement the target**
 

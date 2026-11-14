@@ -86,9 +86,9 @@ fn a_thesis_gains_the_confidence_column_on_open() {
         created: 0,
         closed: false,
         confidence: 0.66,
-    entry_px: None,
-    stop_px: None,
-    size_usd: None,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
     })
     .unwrap();
     drop(m);
@@ -166,9 +166,9 @@ fn the_open_thesis_lookup_ignores_a_closed_row() {
         created: 0,
         closed: false,
         confidence: 0.6,
-    entry_px: None,
-    stop_px: None,
-    size_usd: None,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
     })
     .expect("upsert");
     assert!(m.open_thesis_by_coin("ATOMUSDT").unwrap().is_some());
@@ -328,9 +328,9 @@ fn thesis_upsert_open() {
         created: 0,
         closed: false,
         confidence: 0.6,
-    entry_px: None,
-    stop_px: None,
-    size_usd: None,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
     })
     .unwrap();
     assert_eq!(m.open_theses().unwrap().len(), 1);
@@ -360,9 +360,9 @@ fn context_pack_includes_memory_and_respects_budget() {
         created: 0,
         closed: false,
         confidence: 0.6,
-    entry_px: None,
-    stop_px: None,
-    size_usd: None,
+        entry_px: None,
+        stop_px: None,
+        size_usd: None,
     })
     .unwrap();
     m.append_journal("thought", Some("BTCUSDT"), "looked at funding", "", None)
@@ -389,15 +389,14 @@ fn paper_ledger_round_trips_with_positions_and_stops() {
         cash: Decimal::from(500),
         ..Default::default()
     };
-    ledger
-        .apply_fill(&Fill {
-            symbol: "BTCUSDT".into(),
-            side: Side::Long,
-            qty: Decimal::new(1, 2),
-            price: Decimal::from(80_000),
-            fee: Decimal::new(5, 1),
-            leverage: 5.0,
-        });
+    ledger.apply_fill(&Fill {
+        symbol: "BTCUSDT".into(),
+        side: Side::Long,
+        qty: Decimal::new(1, 2),
+        price: Decimal::from(80_000),
+        fee: Decimal::new(5, 1),
+        leverage: 5.0,
+    });
     ledger.positions.get_mut("BTCUSDT").unwrap().stop_px = Some(Decimal::from(79_000));
 
     m.save_ledger("paper", Decimal::from(500), &ledger).unwrap();
@@ -526,15 +525,14 @@ fn boot_ledger_restores_only_matching_paper_snapshot() {
         cash: Decimal::from(500),
         ..Default::default()
     };
-    ledger
-        .apply_fill(&Fill {
-            symbol: "ETHUSDT".into(),
-            side: Side::Long,
-            qty: Decimal::new(1, 1),
-            price: Decimal::from(2_000),
-            fee: Decimal::ZERO,
-            leverage: 2.0,
-        });
+    ledger.apply_fill(&Fill {
+        symbol: "ETHUSDT".into(),
+        side: Side::Long,
+        qty: Decimal::new(1, 1),
+        price: Decimal::from(2_000),
+        fee: Decimal::ZERO,
+        leverage: 2.0,
+    });
     m.save_ledger("paper", Decimal::from(500), &ledger).unwrap();
 
     let restored = load_boot_ledger(&m, "paper", Decimal::from(500));
@@ -823,12 +821,26 @@ fn context_pack_labels_the_playbook_as_subordinate() {
 fn a_version_body_is_immutable() {
     let m = Memory::in_memory().unwrap();
     m.save_playbook_version(&Playbook {
-        version: 1, body: book("a"), reason: "t".into(), created: 0, active: true,
-    }).unwrap();
-    let err = m.save_playbook_version(&Playbook {
-        version: 1, body: book("b"), reason: "t".into(), created: 0, active: true,
-    }).unwrap_err();
-    assert!(matches!(err, autobees::agent::memory::PlaybookError::Immutable { version: 1 }));
+        version: 1,
+        body: book("a"),
+        reason: "t".into(),
+        created: 0,
+        active: true,
+    })
+    .unwrap();
+    let err = m
+        .save_playbook_version(&Playbook {
+            version: 1,
+            body: book("b"),
+            reason: "t".into(),
+            created: 0,
+            active: true,
+        })
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        autobees::agent::memory::PlaybookError::Immutable { version: 1 }
+    ));
     assert_eq!(m.current_playbook().unwrap().body, book("a"));
 }
 
@@ -843,8 +855,13 @@ fn activation_writes_an_audit_row_and_exports() {
     let m = Memory::in_memory().unwrap();
     let body = valid_body();
     m.save_playbook_version(&Playbook {
-        version: 1, body: body.clone(), reason: "t".into(), created: 0, active: false,
-    }).unwrap();
+        version: 1,
+        body: body.clone(),
+        reason: "t".into(),
+        created: 0,
+        active: false,
+    })
+    .unwrap();
     m.activate_playbook(1, "owner", "test").unwrap();
     assert_eq!(m.playbook_audit().unwrap().len(), 1);
     autobees::agent::memory::export_playbook(1, &body, &dir).unwrap();
@@ -887,7 +904,8 @@ fn review(version: i64, verdict: &str, status: &str) -> PlaybookReview {
 #[test]
 fn a_review_lands_and_reads_back() {
     let m = mem();
-    m.save_playbook_review(&review(8, "reject", "pending")).unwrap();
+    m.save_playbook_review(&review(8, "reject", "pending"))
+        .unwrap();
 
     let row = m.playbook_review(8).unwrap().expect("the row is stored");
     assert_eq!(row.version, 8);

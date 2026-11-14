@@ -72,7 +72,9 @@ pub enum PlaybookError {
     Db(rusqlite::Error),
     /// A version already exists with a different body. Versions are
     /// immutable; a change needs a new version.
-    Immutable { version: i64 },
+    Immutable {
+        version: i64,
+    },
     /// The body failed the section, length, or contradiction contract.
     Validation(Vec<String>),
 }
@@ -672,8 +674,7 @@ impl Memory {
             .optional()?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)?
         };
-        crate::agent::playbook::validate_playbook_body(&body)
-            .map_err(PlaybookError::Validation)?;
+        crate::agent::playbook::validate_playbook_body(&body).map_err(PlaybookError::Validation)?;
         let body_sha256 = hex::encode(Sha256::digest(body.as_bytes()));
         let mut conn = self.guard();
         let tx = conn.transaction()?;
@@ -1219,13 +1220,12 @@ impl Memory {
     /// weight only means something in the mode that is missing history.
     pub fn pooled_calibration(&self) -> rusqlite::Result<CalibrationPool> {
         let (live_samples, live_hits, live_brier) = self.calibration_stats(&self.mode)?;
-        let (paper_samples, paper_hits, paper_brier) = if self.mode == "paper"
-            || self.paper_weight == 0.0
-        {
-            (0, 0, 0.0)
-        } else {
-            self.calibration_stats("paper")?
-        };
+        let (paper_samples, paper_hits, paper_brier) =
+            if self.mode == "paper" || self.paper_weight == 0.0 {
+                (0, 0, 0.0)
+            } else {
+                self.calibration_stats("paper")?
+            };
         let w = if self.mode == "paper" {
             0.0
         } else {
@@ -1273,10 +1273,9 @@ impl Memory {
             "SELECT said, realised, brier FROM queen_calibration
              WHERE mode = ?1 ORDER BY ts DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(
-            params![mode, i64::try_from(n).unwrap_or(i64::MAX)],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
+        let rows = stmt.query_map(params![mode, i64::try_from(n).unwrap_or(i64::MAX)], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
         rows.collect()
     }
 
@@ -1313,10 +1312,7 @@ impl Memory {
         if text.chars().count() <= Self::MAX_JOURNAL_PROMPT_CHARS {
             return text.to_string();
         }
-        let mut truncated: String = text
-            .chars()
-            .take(Self::MAX_JOURNAL_PROMPT_CHARS)
-            .collect();
+        let mut truncated: String = text.chars().take(Self::MAX_JOURNAL_PROMPT_CHARS).collect();
         truncated.push('…');
         truncated
     }
@@ -1546,8 +1542,7 @@ impl Memory {
     /// statistic.
     pub fn booked_total(&self) -> rusqlite::Result<Decimal> {
         let conn = self.guard();
-        let mut stmt =
-            conn.prepare("SELECT pnl FROM queen_trades WHERE mode = ?1")?;
+        let mut stmt = conn.prepare("SELECT pnl FROM queen_trades WHERE mode = ?1")?;
         let rows = stmt.query_map(params![self.mode], |row| row.get::<_, String>(0))?;
         let mut total = Decimal::ZERO;
         for row in rows {
@@ -1571,10 +1566,7 @@ impl Memory {
     }
 
     /// The wallet and booked total at the last parity check for one venue.
-    pub fn wallet_checkpoint(
-        &self,
-        venue: &str,
-    ) -> rusqlite::Result<Option<WalletCheckpoint>> {
+    pub fn wallet_checkpoint(&self, venue: &str) -> rusqlite::Result<Option<WalletCheckpoint>> {
         let key = format!("wallet:{}:{venue}", self.mode);
         let Some(raw) = self.meta(&key)? else {
             return Ok(None);
@@ -1669,9 +1661,8 @@ impl Memory {
             ..GateSummary::default()
         };
 
-        let mut stmt = conn.prepare(
-            "SELECT actions FROM decisions WHERE mode = ?1 AND ts >= ?2",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT actions FROM decisions WHERE mode = ?1 AND ts >= ?2")?;
         let mut rows = stmt.query(params![self.mode, since])?;
         while let Some(row) = rows.next()? {
             let actions: String = row.get(0)?;
@@ -1804,13 +1795,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (live, paper) = paper_and_live(dir.path());
         paper
-            .append_journal(
-                "lesson",
-                None,
-                "never short into support",
-                "auto",
-                None,
-            )
+            .append_journal("lesson", None, "never short into support", "auto", None)
             .unwrap();
         paper
             .upsert_thesis(&Thesis {
@@ -1823,9 +1808,9 @@ mod tests {
                 created: 0,
                 closed: false,
                 confidence: 0.6,
-            entry_px: None,
-            stop_px: None,
-            size_usd: None,
+                entry_px: None,
+                stop_px: None,
+                size_usd: None,
             })
             .unwrap();
 
@@ -1843,13 +1828,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (_live, paper) = paper_and_live(dir.path());
         paper
-            .append_journal(
-                "lesson",
-                None,
-                "never short into support",
-                "auto",
-                None,
-            )
+            .append_journal("lesson", None, "never short into support", "auto", None)
             .unwrap();
 
         let pack = paper.context_pack(None, 8_000, 0).unwrap();
@@ -1900,7 +1879,10 @@ mod tests {
             pack.contains("CALIBRATION: 27 samples, mean brier 0.250"),
             "{pack}"
         );
-        assert!(!pack.contains("paper"), "no blend on a paper handle: {pack}");
+        assert!(
+            !pack.contains("paper"),
+            "no blend on a paper handle: {pack}"
+        );
     }
 
     #[test]
@@ -2022,9 +2004,9 @@ mod tests {
             created: 0,
             closed: false,
             confidence: 0.6,
-        entry_px: None,
-        stop_px: None,
-        size_usd: None,
+            entry_px: None,
+            stop_px: None,
+            size_usd: None,
         }
     }
 

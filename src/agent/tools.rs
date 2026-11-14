@@ -1117,7 +1117,10 @@ mod tests {
         assert_eq!(out.0["paper_samples"], json!(27));
         assert_eq!(out.0["samples"], json!(12));
         let effective = out.0["effective_samples"].as_f64().unwrap();
-        assert!((effective - 12.1).abs() < 1e-9, "effective samples {effective}");
+        assert!(
+            (effective - 12.1).abs() < 1e-9,
+            "effective samples {effective}"
+        );
         let brier = out.0["mean_brier"].as_f64().unwrap();
         assert!((brier - 0.277_81).abs() < 1e-4, "pooled brier {brier}");
     }

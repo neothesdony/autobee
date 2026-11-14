@@ -9,16 +9,14 @@ use std::sync::atomic::Ordering;
 
 use rust_decimal::Decimal;
 
-use crate::agent::levels;
 use crate::agent::book::{client_order_id, to_order};
+use crate::agent::levels;
 use crate::agent::r#loop::QueenLoop;
 use crate::agent::memory::Thesis;
 use crate::agent::risk::RiskContext;
 use crate::agent::sizing;
 use crate::agent::types::{Action, QueenDecision, Side};
-use crate::agent::validate::{
-    MarginView, RejectReason, VenueView, physical_validate,
-};
+use crate::agent::validate::{MarginView, RejectReason, VenueView, physical_validate};
 use crate::agent::workers::WorkerMemo;
 use crate::alerts;
 use crate::exchange::types::ExchangeError;
@@ -487,8 +485,7 @@ impl QueenLoop {
                     if clamped.action == Action::Hold {
                         if clamped.stop_px.is_some() || clamped.take_profit_px.is_some() {
                             let symbol = clamped.coin.clone().unwrap_or_default();
-                            let position =
-                                self.ledger.read().await.positions.get(&symbol).cloned();
+                            let position = self.ledger.read().await.positions.get(&symbol).cloned();
                             let Some(position) = position else {
                                 tracing::debug!(
                                     symbol = %symbol,
@@ -526,9 +523,7 @@ impl QueenLoop {
                                 crate::agent::protection::ProtectionDecision::NoChange => {
                                     continue;
                                 }
-                                crate::agent::protection::ProtectionDecision::Reject(
-                                    reject,
-                                ) => {
+                                crate::agent::protection::ProtectionDecision::Reject(reject) => {
                                     self.record_code_veto(&symbol, reject.code(), decision_id);
                                     continue;
                                 }
@@ -564,9 +559,7 @@ impl QueenLoop {
                                         self.cfg.start_cash,
                                         &ledger,
                                     ) {
-                                        tracing::warn!(
-                                            "paper ledger snapshot not saved: {err}"
-                                        );
+                                        tracing::warn!("paper ledger snapshot not saved: {err}");
                                     }
                                 }
                                 let _ = self.memory.append_journal(
@@ -674,21 +667,21 @@ impl QueenLoop {
                             // position tied up. Credit it before the next
                             // action, or a close-then-open decision at the
                             // position cap reads as unfunded.
-                            let released =
-                                if matches!(clamped.action, Action::Close | Action::Trim) {
-                                    let ledger = self.ledger.read().await;
-                                    ledger.positions.get(&fill.symbol).map_or(
-                                        Decimal::ZERO,
-                                        |pos| {
-                                            let lev = Decimal::try_from(pos.leverage)
-                                                .unwrap_or(Decimal::ONE)
-                                                .max(Decimal::ONE);
-                                            pos.entry * fill.qty.min(pos.qty.abs()) / lev
-                                        },
-                                    )
-                                } else {
-                                    Decimal::ZERO
-                                };
+                            let released = if matches!(clamped.action, Action::Close | Action::Trim)
+                            {
+                                let ledger = self.ledger.read().await;
+                                ledger
+                                    .positions
+                                    .get(&fill.symbol)
+                                    .map_or(Decimal::ZERO, |pos| {
+                                        let lev = Decimal::try_from(pos.leverage)
+                                            .unwrap_or(Decimal::ONE)
+                                            .max(Decimal::ONE);
+                                        pos.entry * fill.qty.min(pos.qty.abs()) / lev
+                                    })
+                            } else {
+                                Decimal::ZERO
+                            };
                             let cash_before = self.ledger.read().await.cash;
                             {
                                 let mut ledger = self.ledger.write().await;
@@ -714,11 +707,10 @@ impl QueenLoop {
                             remaining += released;
                             if self.cfg.mode == "paper" {
                                 let ledger = self.ledger.read().await.clone();
-                                if let Err(err) = self.memory.save_ledger(
-                                    "paper",
-                                    self.cfg.start_cash,
-                                    &ledger,
-                                ) {
+                                if let Err(err) =
+                                    self.memory
+                                        .save_ledger("paper", self.cfg.start_cash, &ledger)
+                                {
                                     tracing::warn!("paper ledger snapshot not saved: {err}");
                                 }
                             }
@@ -746,22 +738,16 @@ impl QueenLoop {
                                     // the risk that backs the whole position is
                                     // the ledger's weighted entry times the
                                     // total size, not this order's notional.
-                                    let position = self
-                                        .ledger
-                                        .read()
-                                        .await
-                                        .positions
-                                        .get(coin)
-                                        .cloned();
+                                    let position =
+                                        self.ledger.read().await.positions.get(coin).cloned();
                                     let prior_stop = self
                                         .memory
                                         .open_thesis_by_coin(coin)
                                         .ok()
                                         .flatten()
                                         .and_then(|t| t.stop_px);
-                                    let entry_px = position
-                                        .as_ref()
-                                        .map_or(fill.price, |p| p.entry);
+                                    let entry_px =
+                                        position.as_ref().map_or(fill.price, |p| p.entry);
                                     let size_usd = position
                                         .as_ref()
                                         .map(|p| p.qty.abs() * p.entry)

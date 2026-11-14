@@ -147,9 +147,7 @@ const CONTRACT_RULES: [ContractRule; 3] = [
 pub fn contract_asks() -> Vec<NoulAsk> {
     CONTRACT_RULES
         .iter()
-        .map(|rule| {
-            NoulAsk::noul(rule.name, rule.instructions).with_criteria(rule.yes, rule.no)
-        })
+        .map(|rule| NoulAsk::noul(rule.name, rule.instructions).with_criteria(rule.yes, rule.no))
         .collect()
 }
 

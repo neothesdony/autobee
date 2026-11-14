@@ -27,7 +27,10 @@ fn ties_break_on_symbol() {
 
 #[test]
 fn an_empty_shortlist_is_empty() {
-    assert!(shortlist(&[], 3).is_empty(), "an empty universe scores nothing");
+    assert!(
+        shortlist(&[], 3).is_empty(),
+        "an empty universe scores nothing"
+    );
 }
 
 #[test]
@@ -49,8 +52,5 @@ fn the_universe_is_the_watchlist_and_the_book_plus_a_capped_ranked_list() {
     assert_eq!(opened, vec!["BTCUSDT", "SOLUSDT", "XRPUSDT"]);
 
     let wider = universe(&watchlist, &held, &ranked, 3);
-    assert_eq!(
-        wider,
-        vec!["BTCUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"]
-    );
+    assert_eq!(wider, vec!["BTCUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"]);
 }

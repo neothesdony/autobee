@@ -211,8 +211,7 @@ impl Replay {
             .values()
             .filter_map(|pos| {
                 let mark = marks.get(&pos.symbol).copied()?;
-                crate::agent::guard::stop_breached(pos, mark)
-                    .then(|| (pos.symbol.clone(), mark))
+                crate::agent::guard::stop_breached(pos, mark).then(|| (pos.symbol.clone(), mark))
             })
             .collect();
         for (symbol, mark) in breached {
@@ -312,7 +311,10 @@ impl Replay {
             self.ledger
                 .set_protection(&coin, req.stop_px, req.take_profit_px);
         }
-        *self.edge_pnl.entry(intent.edge_class).or_insert(Decimal::ZERO) += pnl - fill.fee;
+        *self
+            .edge_pnl
+            .entry(intent.edge_class)
+            .or_insert(Decimal::ZERO) += pnl - fill.fee;
         if reducing {
             *self.edge_exits.entry(intent.edge_class).or_insert(0) += 1;
         }
@@ -375,7 +377,14 @@ fn replay_on(
     start_at: i64,
 ) -> ShadowResult {
     let starting_cash = start.cash;
-    let mut replay = Replay::new(start.clone(), model, lots.clone(), edges.clone(), floor, start_at);
+    let mut replay = Replay::new(
+        start.clone(),
+        model,
+        lots.clone(),
+        edges.clone(),
+        floor,
+        start_at,
+    );
     let mut peak = starting_cash;
     let mut max_drawdown = Decimal::ZERO;
 

@@ -236,11 +236,7 @@ async fn an_ack_and_a_read_without_a_price_are_priced_from_the_trade_rows() {
         .filter(|r| r.path == "/fapi/v1/userTrades")
         .collect();
     assert_eq!(trades.len(), 2, "one price read, one commission read");
-    assert!(
-        trades[0].query.contains("orderId=7"),
-        "{}",
-        trades[0].query
-    );
+    assert!(trades[0].query.contains("orderId=7"), "{}", trades[0].query);
 }
 
 /// A failed order read is not a failed fill: the acknowledgement already said
@@ -795,9 +791,11 @@ async fn the_last_fill_is_the_newest_row_not_the_first() {
     assert_eq!(fill.ts_ms, 1_794_261_666_817, "the newest row must win");
     assert_eq!(fill.price, Decimal::new(750_261, 1));
     assert!(
-        stub.requests().iter().any(|r| r.path == "/fapi/v1/userTrades"
-            && r.query.contains("symbol=BTCUSDT")
-            && r.query.contains("limit=10")),
+        stub.requests()
+            .iter()
+            .any(|r| r.path == "/fapi/v1/userTrades"
+                && r.query.contains("symbol=BTCUSDT")
+                && r.query.contains("limit=10")),
         "the read must name the symbol and ask for a window"
     );
 }

@@ -40,14 +40,14 @@ pub struct HeldPosition {
 }
 
 /// The whole screen: what the book holds, where the market is, and what the
-/// tape says about structure, flow and funding for the sensed coins.
+/// tape says about structure, flow and funding for the sampled coins.
 #[derive(Debug, Clone, Serialize)]
 pub struct PerceptionState {
     pub account: AccountState,
     /// Mark price per symbol. `BTreeMap` sorts the keys, so the encoding is
     /// the same whatever order the caller inserted them in.
     pub marks: BTreeMap<String, String>,
-    /// One row per sensed coin, sorted by symbol.
+    /// One row per sampled coin, sorted by symbol.
     pub tape: Vec<TapeRow>,
     /// Headline titles, newest first, capped by the caller.
     pub news: Vec<String>,
@@ -106,8 +106,10 @@ pub fn build_state(
         .collect();
     held.sort_by(|a, b| a.symbol.cmp(&b.symbol));
 
-    let mut marks: Vec<(String, Decimal)> =
-        marks.iter().map(|(symbol, mark)| (symbol.clone(), *mark)).collect();
+    let mut marks: Vec<(String, Decimal)> = marks
+        .iter()
+        .map(|(symbol, mark)| (symbol.clone(), *mark))
+        .collect();
     marks.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut tape = tape;
@@ -135,12 +137,22 @@ pub fn build_state(
     }
 }
 
-/// Sense the first `max_coins` of `coins`.
+/// True when the row carries at least one real reading.
 ///
-/// A coin whose candles cannot be read is dropped. `build_tape` leaves such a
-/// row at `last: 0.0`, and presenting that as a price would tell the judge the
-/// coin trades at zero.
-pub async fn sense(market: &dyn MarketApi, coins: &[String], max_coins: usize) -> Vec<TapeRow> {
+/// `build_tape` leaves `last` at `0.0` and every derived field `None` when
+/// both fetches fail, so the predicate is on the readings: a price a failed
+/// fetch cannot supply is not evidence the coin was read.
+fn has_reading(row: &TapeRow) -> bool {
+    row.rsi_1h.is_some()
+        || row.vs_ema_1h_pct.is_some()
+        || row.slope_1h_pct.is_some()
+        || row.vs_ema_15m_pct.is_some()
+}
+
+/// Build the tape the judge reads: the first `max_coins` of `coins`.
+///
+/// A row with no reading at all is not a row.
+pub async fn tape_rows(market: &dyn MarketApi, coins: &[String], max_coins: usize) -> Vec<TapeRow> {
     let take = max_coins.min(coins.len());
     if take == 0 {
         return Vec::new();
@@ -148,7 +160,7 @@ pub async fn sense(market: &dyn MarketApi, coins: &[String], max_coins: usize) -
     build_tape(market, &coins[..take])
         .await
         .into_iter()
-        .filter(|row| row.last > 0.0)
+        .filter(has_reading)
         .collect()
 }
 
@@ -168,7 +180,10 @@ mod tests {
     fn state_with(order: &[&str]) -> PerceptionState {
         let mut marks = HashMap::new();
         for symbol in order {
-            marks.insert((*symbol).to_string(), Decimal::from_str_exact("100.5").unwrap());
+            marks.insert(
+                (*symbol).to_string(),
+                Decimal::from_str_exact("100.5").unwrap(),
+            );
         }
         let tape = vec![tape_row("BTCUSDT"), tape_row("ETHUSDT")];
         let news = vec![
@@ -211,7 +226,11 @@ mod tests {
     fn two_states_built_in_opposite_order_serialize_identically() {
         let a = state_with(&["BTCUSDT", "ETHUSDT"]);
         let b = state_with(&["ETHUSDT", "BTCUSDT"]);
-        assert_eq!(a.to_json(), b.to_json(), "map key order must not reach the wire");
+        assert_eq!(
+            a.to_json(),
+            b.to_json(),
+            "map key order must not reach the wire"
+        );
     }
 
     #[test]
@@ -245,15 +264,7 @@ mod tests {
             "FXSUSDT".to_string(),
             Decimal::from_str_exact("0.303500").unwrap(),
         )]);
-        let state = build_state(
-            Decimal::ONE,
-            Decimal::ONE,
-            &[],
-            &marks,
-            Vec::new(),
-            &[],
-            10,
-        );
+        let state = build_state(Decimal::ONE, Decimal::ONE, &[], &marks, Vec::new(), &[], 10);
         let json: Value = serde_json::from_str(&state.to_json()).unwrap();
         assert_eq!(json["marks"]["FXSUSDT"], "0.303500");
     }
@@ -313,6 +324,27 @@ mod tests {
         assert_eq!(state.news, vec!["new".to_string(), "middle".to_string()]);
     }
 
+    #[test]
+    fn a_row_with_no_reading_is_not_a_row() {
+        let mut empty = tape_row("BTCUSDT");
+        empty.last = 0.0;
+        empty.rsi_1h = None;
+        empty.vs_ema_1h_pct = None;
+        empty.slope_1h_pct = None;
+        empty.range_1h = None;
+        empty.vs_ema_15m_pct = None;
+        assert!(!has_reading(&empty), "no reading at all is not a row");
+
+        let mut quarter_only = empty.clone();
+        quarter_only.vs_ema_15m_pct = Some(-0.3);
+        assert!(
+            has_reading(&quarter_only),
+            "a 15m reading is a reading even when the 1h fetch failed"
+        );
+
+        assert!(has_reading(&tape_row("BTCUSDT")));
+    }
+
     struct RecordingMarket {
         requested: Mutex<Vec<String>>,
     }
@@ -351,14 +383,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sense_drops_a_coin_with_no_candles_and_caps_the_list() {
+    async fn tape_rows_drop_a_coin_with_no_readings_and_cap_the_list() {
         let market = RecordingMarket::new();
         let coins: Vec<String> = ["BTCUSDT", "ETHUSDT", "BNBUSDT"]
             .iter()
             .map(|coin| (*coin).to_string())
             .collect();
 
-        let rows = sense(&market, &coins, 2).await;
+        let rows = tape_rows(&market, &coins, 2).await;
 
         assert!(rows.is_empty(), "a coin with no price is not a row");
         let mut requested = market.requested.lock().unwrap().clone();

@@ -17,10 +17,10 @@ pub const FLOW_BARS: usize = 24;
 #[must_use]
 pub fn taker_flow(candles: &[Candle], now_ms: i64) -> Option<f64> {
     let completed = completed_bars(candles, now_ms);
-    let window = completed.len().checked_sub(FLOW_BARS).map_or_else(
-        || None,
-        |start| Some(&completed[start..]),
-    )?;
+    let window = completed
+        .len()
+        .checked_sub(FLOW_BARS)
+        .map_or_else(|| None, |start| Some(&completed[start..]))?;
     let mut buy = Decimal::ZERO;
     let mut sell = Decimal::ZERO;
     for candle in window {
@@ -31,5 +31,7 @@ pub fn taker_flow(candles: &[Candle], now_ms: i64) -> Option<f64> {
     if total <= Decimal::ZERO {
         return None;
     }
-    (buy - sell).to_f64().map(|d| d / total.to_f64().unwrap_or(1.0))
+    (buy - sell)
+        .to_f64()
+        .map(|d| d / total.to_f64().unwrap_or(1.0))
 }

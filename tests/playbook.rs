@@ -112,7 +112,10 @@ fn accepts_a_valid_parameter_block() {
 fn rejects_an_unknown_parameter() {
     let b = with_block("selection.short_flor: 0.22\n");
     let err = validate_playbook_body(&b).unwrap_err();
-    assert!(err.iter().any(|e| e.contains("unknown parameter")), "{err:?}");
+    assert!(
+        err.iter().any(|e| e.contains("unknown parameter")),
+        "{err:?}"
+    );
 }
 
 #[test]

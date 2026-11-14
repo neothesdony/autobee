@@ -24,9 +24,7 @@ pub struct ScanRow {
 /// no weight beyond the explicit half on `hl_run` is applied.
 #[must_use]
 pub fn score_of(volume_ratio: f64, hl_run: usize, rsi_1h: Option<f64>) -> f64 {
-    volume_ratio
-        + 0.5 * hl_run as f64
-        + rsi_1h.map_or(0.0, |r| (r - 50.0).abs() / 50.0)
+    volume_ratio + 0.5 * hl_run as f64 + rsi_1h.map_or(0.0, |r| (r - 50.0).abs() / 50.0)
 }
 
 /// The coins a scan may look at: the watchlist and the book always qualify,
@@ -90,8 +88,8 @@ pub async fn scan(market: &dyn MarketApi, coins: &[String]) -> Vec<ScanRow> {
         let hl_run = crate::agent::playbook_review::higher_lows(completed);
         let closes: Vec<rust_decimal::Decimal> = completed.iter().map(|c| c.close).collect();
         let rsi_1h = crate::market::indicators::rsi(&closes, 14).and_then(|r| r.to_f64());
-        let range_pos_1h = crate::market::indicators::range_position(completed)
-            .and_then(|r| r.to_f64());
+        let range_pos_1h =
+            crate::market::indicators::range_position(completed).and_then(|r| r.to_f64());
         let score = score_of(volume_ratio, hl_run, rsi_1h);
         rows.push(ScanRow {
             coin: coin.clone(),

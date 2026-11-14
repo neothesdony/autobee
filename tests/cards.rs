@@ -130,9 +130,9 @@ async fn a_guard_exit_leaves_a_calibration_sample() {
             created: 0,
             closed: false,
             confidence: 0.6,
-        entry_px: None,
-        stop_px: None,
-        size_usd: None,
+            entry_px: None,
+            stop_px: None,
+            size_usd: None,
         })
         .unwrap();
 
@@ -200,9 +200,9 @@ async fn a_guard_exit_is_scored_against_the_stated_confidence() {
             created: 0,
             closed: false,
             confidence: 0.6,
-        entry_px: None,
-        stop_px: None,
-        size_usd: None,
+            entry_px: None,
+            stop_px: None,
+            size_usd: None,
         })
         .unwrap();
 
@@ -320,9 +320,9 @@ async fn a_thesis_keeps_the_stated_confidence() {
             created: 0,
             closed: false,
             confidence: 0.72,
-        entry_px: None,
-        stop_px: None,
-        size_usd: None,
+            entry_px: None,
+            stop_px: None,
+            size_usd: None,
         })
         .unwrap();
 

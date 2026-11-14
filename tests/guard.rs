@@ -267,7 +267,10 @@ struct NoMaker;
 
 #[async_trait]
 impl autobees::agent::r#loop::DecisionMaker for NoMaker {
-    async fn decide(&self, _ctx: &autobees::agent::tools::ToolCtx<'_>) -> autobees::agent::types::QueenDecision {
+    async fn decide(
+        &self,
+        _ctx: &autobees::agent::tools::ToolCtx<'_>,
+    ) -> autobees::agent::types::QueenDecision {
         autobees::agent::types::QueenDecision::hold("guard test")
     }
 }

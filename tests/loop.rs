@@ -716,12 +716,20 @@ async fn evolution_promotes_a_better_candidate() {
 #[tokio::test]
 async fn a_queen_proposal_is_not_active_until_the_shadow_completes() {
     let memory = Arc::new(Memory::in_memory().unwrap());
-    memory.record_trade("BTCUSDT", "trend", Decimal::from(1), None).unwrap();
+    memory
+        .record_trade("BTCUSDT", "trend", Decimal::from(1), None)
+        .unwrap();
     memory.append_calibration(0.9, 0.0, 0.9).unwrap();
     let maker = EvolvingMaker {
         cand: Mutex::new(VecDeque::from([
-            QueenDecision { actions: vec![open(100)], rationale: "open".into() },
-            QueenDecision { actions: vec![close(110)], rationale: "close".into() },
+            QueenDecision {
+                actions: vec![open(100)],
+                rationale: "open".into(),
+            },
+            QueenDecision {
+                actions: vec![close(110)],
+                rationale: "close".into(),
+            },
         ])),
         proposals: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     };
@@ -740,13 +748,21 @@ async fn a_queen_proposal_is_not_active_until_the_shadow_completes() {
         },
     );
     queen.ledger.write().await.cash = Decimal::from(10_000);
-    queen.marks.write().await.insert("BTCUSDT".into(), Decimal::from(100));
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
     queen.cycle(&StubVenue, Decimal::from(10_000)).await;
 
     // The proposal is stored but inactive; the window has one decision.
     assert_eq!(memory.current_playbook().unwrap().version, 0);
-    let v1 = memory.playbook_versions().unwrap()
-        .into_iter().find(|p| p.version == 1).unwrap();
+    let v1 = memory
+        .playbook_versions()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.version == 1)
+        .unwrap();
     assert!(!v1.active);
     let snap = queen.snapshot.read().await;
     assert_eq!(snap.shadow_version, 1);
@@ -779,7 +795,11 @@ async fn a_queen_proposal_is_not_active_until_the_shadow_completes() {
         assert_eq!(restored.decisions, 1);
     }
 
-    queen.marks.write().await.insert("BTCUSDT".into(), Decimal::from(110));
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(110));
     queen.cycle(&StubVenue, Decimal::from(10_000)).await;
 
     let playbook = memory.current_playbook().unwrap();
@@ -1292,9 +1312,9 @@ async fn a_trim_records_partial_pnl_and_keeps_the_thesis() {
             created: 0,
             closed: false,
             confidence: 0.5,
-        entry_px: None,
-        stop_px: None,
-        size_usd: None,
+            entry_px: None,
+            stop_px: None,
+            size_usd: None,
         })
         .unwrap();
     let exec = Arc::new(RecordingExec {
@@ -1750,10 +1770,11 @@ impl autobees::agent::workers::WorkerService for TwoAgreeOneOpposes {
         let numbers = match spec.name.as_str() {
             "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
             // Positioning says no, but it is telemetry and does not vote.
-            "positioning" => {
-                std::collections::HashMap::from([("oi_delta_sign".to_string(), -1.0)])
-            }
-            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0), ("mentions".to_string(), 3.0)]),
+            "positioning" => std::collections::HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
+            _ => std::collections::HashMap::from([
+                ("news_sentiment".to_string(), 1.0),
+                ("mentions".to_string(), 3.0),
+            ]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -2148,10 +2169,11 @@ impl autobees::agent::workers::WorkerService for ConflictedWorkers {
         let numbers = match spec.name.as_str() {
             "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
             // Open interest rising supports a long, but it is telemetry.
-            "positioning" => {
-                std::collections::HashMap::from([("oi_delta_sign".to_string(), 1.0)])
-            }
-            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0), ("mentions".to_string(), 3.0)]),
+            "positioning" => std::collections::HashMap::from([("oi_delta_sign".to_string(), 1.0)]),
+            _ => std::collections::HashMap::from([
+                ("news_sentiment".to_string(), 1.0),
+                ("mentions".to_string(), 3.0),
+            ]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -2174,10 +2196,11 @@ impl autobees::agent::workers::WorkerService for NetBullishButConflictedWorkers 
         let numbers = match spec.name.as_str() {
             "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
             // Open interest falling: the positioning channel says no.
-            "positioning" => {
-                std::collections::HashMap::from([("oi_delta_sign".to_string(), -1.0)])
-            }
-            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0), ("mentions".to_string(), 3.0)]),
+            "positioning" => std::collections::HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
+            _ => std::collections::HashMap::from([
+                ("news_sentiment".to_string(), 1.0),
+                ("mentions".to_string(), 3.0),
+            ]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -2385,7 +2408,10 @@ impl autobees::agent::workers::WorkerService for OversoldWithDowntrendWorkers {
                 ("funding_sign".to_string(), -1.0),
                 ("oi_delta_sign".to_string(), 0.0),
             ]),
-            _ => std::collections::HashMap::from([("news_sentiment".to_string(), 1.0), ("mentions".to_string(), 3.0)]),
+            _ => std::collections::HashMap::from([
+                ("news_sentiment".to_string(), 1.0),
+                ("mentions".to_string(), 3.0),
+            ]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -2978,9 +3004,9 @@ async fn apply_exit_books_a_guard_close_once() {
             created: 0,
             closed: false,
             confidence: 0.6,
-        entry_px: None,
-        stop_px: None,
-        size_usd: None,
+            entry_px: None,
+            stop_px: None,
+            size_usd: None,
         })
         .unwrap();
     let exec = Arc::new(NoopExec);
@@ -2995,7 +3021,12 @@ async fn apply_exit_books_a_guard_close_once() {
         margin_used: Decimal::ZERO,
         positions: HashMap::from([(
             "BTCUSDT".to_string(),
-            position("BTCUSDT", Decimal::ONE, Decimal::from(100), Some(Decimal::from(90))),
+            position(
+                "BTCUSDT",
+                Decimal::ONE,
+                Decimal::from(100),
+                Some(Decimal::from(90)),
+            ),
         )]),
     };
     let fill = Fill {
@@ -3013,7 +3044,10 @@ async fn apply_exit_books_a_guard_close_once() {
     assert!(queen.ledger.read().await.positions.is_empty());
     assert_eq!(memory.closed_count().unwrap(), 1);
     assert_eq!(memory.calibration_rows(4).unwrap().len(), 1);
-    assert_eq!(queen.marks.read().await.get("BTCUSDT"), Some(&Decimal::from(95)));
+    assert_eq!(
+        queen.marks.read().await.get("BTCUSDT"),
+        Some(&Decimal::from(95))
+    );
 }
 
 #[tokio::test]
@@ -3044,9 +3078,15 @@ async fn apply_exit_persists_the_paper_snapshot() {
 
     queen.apply_exit(&fill, "test").await;
 
-    let saved = memory.load_ledger("paper").unwrap().expect("paper snapshot");
+    let saved = memory
+        .load_ledger("paper")
+        .unwrap()
+        .expect("paper snapshot");
     assert!(saved.ledger.positions.is_empty());
-    assert_eq!(saved.ledger.cash, Decimal::from(1_000) - Decimal::from(5) - Decimal::new(5, 2));
+    assert_eq!(
+        saved.ledger.cash,
+        Decimal::from(1_000) - Decimal::from(5) - Decimal::new(5, 2)
+    );
 }
 
 /// A venue that rejects every reduce-only order — the shape of `-2022
@@ -3083,9 +3123,9 @@ async fn close_fixture(fill: Option<VenueFill>) -> (Arc<Memory>, QueenLoop, Arc<
             created: 0,
             closed: false,
             confidence: 0.6,
-        entry_px: None,
-        stop_px: None,
-        size_usd: None,
+            entry_px: None,
+            stop_px: None,
+            size_usd: None,
         })
         .unwrap();
     let exec = Arc::new(FailingCloseExec {
@@ -3118,8 +3158,7 @@ async fn close_fixture(fill: Option<VenueFill>) -> (Arc<Memory>, QueenLoop, Arc<
     (memory, queen, exec)
 }
 
-const REDUCE_ONLY_REJECTED: &str =
-    "binance /fapi/v1/order 400 Bad Request: {\"code\":-2022,\"msg\":\"ReduceOnly Order is rejected.\"}";
+const REDUCE_ONLY_REJECTED: &str = "binance /fapi/v1/order 400 Bad Request: {\"code\":-2022,\"msg\":\"ReduceOnly Order is rejected.\"}";
 
 fn venue_fill(qty: Decimal, price: Decimal, ts_ms: i64) -> VenueFill {
     VenueFill {
@@ -3144,12 +3183,12 @@ async fn a_rejected_reduce_only_close_is_booked_from_the_venue_fill() {
         queen.ledger.read().await.positions.is_empty(),
         "the close must land"
     );
-    assert_eq!(memory.closed_count().unwrap(), 1, "the trade must be recorded");
     assert_eq!(
-        memory.calibration_rows(4).unwrap().len(),
+        memory.closed_count().unwrap(),
         1,
-        "and scored"
+        "the trade must be recorded"
     );
+    assert_eq!(memory.calibration_rows(4).unwrap().len(), 1, "and scored");
     let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
     assert!(
         !vetoes.iter().any(|e| e.text.contains("ReduceOnly")),
@@ -3300,12 +3339,18 @@ async fn reconcile_books_a_position_the_venue_closed() {
         syncs: Mutex::new(Vec::new()),
     });
     let queen = live_queen(memory.clone(), exec);
-    *queen.ledger.write().await =
-        local_book(1_000, vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)]);
+    *queen.ledger.write().await = local_book(
+        1_000,
+        vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)],
+    );
 
     assert!(queen.reconcile().await);
 
-    assert_eq!(memory.closed_count().unwrap(), 1, "the vanished close is booked");
+    assert_eq!(
+        memory.closed_count().unwrap(),
+        1,
+        "the vanished close is booked"
+    );
     assert_eq!(queen.ledger.read().await.cash, Decimal::from(975));
     assert!(queen.ledger.read().await.positions.is_empty());
     let rows = memory.recent_journal(10, None).unwrap();
@@ -3325,8 +3370,10 @@ async fn reconcile_without_a_fill_reports_unbooked_pnl() {
         syncs: Mutex::new(Vec::new()),
     });
     let queen = live_queen(memory.clone(), exec);
-    *queen.ledger.write().await =
-        local_book(1_000, vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)]);
+    *queen.ledger.write().await = local_book(
+        1_000,
+        vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)],
+    );
 
     assert!(queen.reconcile().await);
 
@@ -3432,7 +3479,10 @@ async fn an_adjustment_is_not_a_strategy_trade() {
         "not a scored entry"
     );
     assert!(
-        !memory.context_pack(None, 8_000, 0).unwrap().contains("ADJUSTMENT"),
+        !memory
+            .context_pack(None, 8_000, 0)
+            .unwrap()
+            .contains("ADJUSTMENT"),
         "no edge class may be invented for it"
     );
 }
@@ -3498,8 +3548,10 @@ async fn a_second_reconcile_does_not_book_the_same_gap_twice() {
     let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
     set_wallet_checkpoint(&memory, "mainnet", 1_000, 0);
     let queen = live_queen(memory.clone(), flat_exec(venue_account(975)));
-    *queen.ledger.write().await =
-        local_book(1_000, vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)]);
+    *queen.ledger.write().await = local_book(
+        1_000,
+        vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)],
+    );
 
     assert!(queen.reconcile().await);
     assert_eq!(memory.adjustment_total().unwrap(), Decimal::from(-25));
@@ -3598,7 +3650,11 @@ async fn two_vanished_positions_are_not_attributed_to_one() {
         .expect("one unbooked row");
     assert!(unbooked.text.contains("BTCUSDT"), "{}", unbooked.text);
     assert!(unbooked.text.contains("ETHUSDT"), "{}", unbooked.text);
-    assert!(unbooked.text.contains("-60"), "the total: {}", unbooked.text);
+    assert!(
+        unbooked.text.contains("-60"),
+        "the total: {}",
+        unbooked.text
+    );
 }
 
 #[tokio::test]
@@ -3618,8 +3674,10 @@ async fn booking_a_vanished_position_places_no_market_order() {
         syncs: Mutex::new(Vec::new()),
     });
     let queen = live_queen(memory.clone(), exec.clone());
-    *queen.ledger.write().await =
-        local_book(1_000, vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)]);
+    *queen.ledger.write().await = local_book(
+        1_000,
+        vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)],
+    );
 
     assert!(queen.reconcile().await);
 
@@ -3766,7 +3824,9 @@ async fn the_approved_playbook_decides_whether_a_missing_reading_vetoes() {
     );
     let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
     assert!(
-        vetoes.iter().any(|e| e.text.contains("range reading missing")),
+        vetoes
+            .iter()
+            .any(|e| e.text.contains("range reading missing")),
         "{vetoes:?}"
     );
 }
@@ -3784,7 +3844,10 @@ impl autobees::agent::workers::WorkerService for MissingRangeWorkers {
         let numbers = match spec.name.as_str() {
             "price-structure" => HashMap::from([("trend".to_string(), -1.0)]),
             "positioning" => HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
-            _ => HashMap::from([("news_sentiment".to_string(), -1.0), ("mentions".to_string(), 3.0)]),
+            _ => HashMap::from([
+                ("news_sentiment".to_string(), -1.0),
+                ("mentions".to_string(), 3.0),
+            ]),
         };
         autobees::agent::workers::WorkerMemo {
             name: spec.name,
@@ -4042,9 +4105,9 @@ async fn an_invalid_open_does_not_block_a_risk_reducing_close() {
             created: 0,
             closed: false,
             confidence: 0.6,
-        entry_px: None,
-        stop_px: None,
-        size_usd: None,
+            entry_px: None,
+            stop_px: None,
+            size_usd: None,
         })
         .unwrap();
     let exec = Arc::new(RecordingExec {
@@ -4223,7 +4286,6 @@ async fn paper_degradation_can_force_a_live_playbook_proposal() {
     );
 }
 
-
 #[tokio::test]
 async fn a_live_only_record_does_not_force_a_playbook_proposal() {
     let dir = tempfile::tempdir().unwrap();
@@ -4282,9 +4344,9 @@ async fn a_generic_close_failure_does_not_book_an_old_fill() {
             created: 0,
             closed: false,
             confidence: 0.6,
-        entry_px: None,
-        stop_px: None,
-        size_usd: None,
+            entry_px: None,
+            stop_px: None,
+            size_usd: None,
         })
         .unwrap();
     let exec = Arc::new(FailingCloseExec {
@@ -4309,7 +4371,13 @@ async fn a_generic_close_failure_does_not_book_an_old_fill() {
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
     assert_eq!(
-        queen.ledger.read().await.positions.get("BTCUSDT").map(|p| p.qty),
+        queen
+            .ledger
+            .read()
+            .await
+            .positions
+            .get("BTCUSDT")
+            .map(|p| p.qty),
         Some(Decimal::ONE),
         "a 503 is not evidence that the close filled"
     );
@@ -4356,11 +4424,7 @@ async fn exit_cycle(
         memory.upsert_thesis(&thesis).unwrap();
     }
 
-    queen
-        .marks
-        .write()
-        .await
-        .insert("BTCUSDT".into(), mark);
+    queen.marks.write().await.insert("BTCUSDT".into(), mark);
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
     (memory, exec)
 }
@@ -4640,9 +4704,9 @@ async fn a_1h_lower_low_veto_blocks_a_15m_reclaim() {
     );
     let vetoes = memory.recent_journal_kinds(&["code_veto"], 10).unwrap();
     assert!(
-        vetoes
-            .iter()
-            .any(|entry| entry.text.contains("1h structure is still making lower lows")),
+        vetoes.iter().any(|entry| entry
+            .text
+            .contains("1h structure is still making lower lows")),
         "the refusal must name the 1h lower-low run: {vetoes:?}"
     );
 }
@@ -4967,7 +5031,10 @@ async fn an_avax_like_named_coin_opens_with_15m_reclaim_and_mark() {
     assert_eq!(orders.len(), 1, "the named coin must open: {orders:?}");
     assert_eq!(orders[0].symbol, "AVAXUSDT");
     let risk = risk_of(&orders[0], Decimal::new(8697, 3), Decimal::new(8545, 3));
-    assert!(risk < Decimal::from(10), "risk {risk} must stay under the 1% cap");
+    assert!(
+        risk < Decimal::from(10),
+        "risk {risk} must stay under the 1% cap"
+    );
 }
 
 fn risk_of(req: &OrderReq, mark: Decimal, stop: Decimal) -> Decimal {
@@ -5084,7 +5151,10 @@ async fn an_old_shadow_window_is_restarted_not_evaluated() {
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
-    assert!(queen.shadow.lock().await.is_none(), "the stale window was dropped");
+    assert!(
+        queen.shadow.lock().await.is_none(),
+        "the stale window was dropped"
+    );
     assert!(memory.load_shadow().is_none(), "and cleared from the store");
     let log = memory.recent_journal(20, None).unwrap();
     assert!(
@@ -5156,7 +5226,10 @@ async fn a_full_window_restored_from_a_crash_is_judged_not_frozen() {
 
     let maker = QueueMaker(Mutex::new(VecDeque::from([QueenDecision::hold("nothing")])));
     let queen = build(memory.clone(), Box::new(maker), Arc::new(NoopExec), true);
-    assert!(queen.shadow.lock().await.is_some(), "the full window is restored");
+    assert!(
+        queen.shadow.lock().await.is_some(),
+        "the full window is restored"
+    );
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 

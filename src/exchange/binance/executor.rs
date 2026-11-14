@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use crate::exchange::binance::parse::{
     assemble_account, parse_brackets, parse_dual_side, parse_exchange_info, parse_funding_income,
-    parse_leverage, parse_order_fill, parse_order_trades, parse_user_trade,
-    parse_user_trades_fee,
+    parse_leverage, parse_order_fill, parse_order_trades, parse_user_trade, parse_user_trades_fee,
 };
 use crate::exchange::binance::sign::{RequestSigner, signed_query};
 use crate::exchange::rate_limit::RateLimiter;
-use crate::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side, VenueAccount, VenueFill};
+use crate::exchange::types::{
+    ExchangeError, Executor, Fill, OrderReq, Side, VenueAccount, VenueFill,
+};
 
 /// Every authenticated call, order included, gives up after this long.
 ///
@@ -692,8 +693,8 @@ impl Executor for BinanceExecutor {
         // is still a fill. Resolve it from the order read, then the trade rows,
         // before treating a real fill as an error and leaving the position
         // naked.
-        let unresolved = order.price <= Decimal::ZERO
-            && (order.qty > Decimal::ZERO || order.status == "FILLED");
+        let unresolved =
+            order.price <= Decimal::ZERO && (order.qty > Decimal::ZERO || order.status == "FILLED");
         let order = if unresolved {
             self.resolve_fill(&req.symbol, req.client_order_id.as_deref(), order)
                 .await

@@ -785,10 +785,14 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             content = response.content.as_deref().unwrap_or(""),
             "brain repair response"
         );
-        response.content.as_deref().and_then(parse_decision).map_or_else(
-            || QueenDecision::hold("parse failure"),
-            |(decision, _)| decision,
-        )
+        response
+            .content
+            .as_deref()
+            .and_then(parse_decision)
+            .map_or_else(
+                || QueenDecision::hold("parse failure"),
+                |(decision, _)| decision,
+            )
     }
 }
 
@@ -810,9 +814,7 @@ fn parse_decision(content: &str) -> Option<(QueenDecision, bool)> {
     // The flag is true only when a repair produced the accepted form. A parse
     // that only survived via `.or(parsed)` is the original candidate, not a
     // repair.
-    if let Some(fixed) =
-        rebuild_decision_json(content).and_then(|fixed| parse_candidate(&fixed))
-    {
+    if let Some(fixed) = rebuild_decision_json(content).and_then(|fixed| parse_candidate(&fixed)) {
         return Some((fixed, true));
     }
     if let Some(fixed) = repair_decision_json(candidate).and_then(|fixed| parse_candidate(&fixed)) {
@@ -1056,13 +1058,20 @@ mod tests {
         assert_eq!(wire.len(), messages.len(), "no message may be dropped");
         let compacted = wire[1].content.as_deref().expect("the result is present");
         assert!(compacted.contains("\"compacted\":true"), "{compacted}");
-        assert!(compacted.contains('x'), "the preview keeps the opening data");
+        assert!(
+            compacted.contains('x'),
+            "the preview keeps the opening data"
+        );
         assert!(
             compacted.len() < body.len(),
             "an old result is compacted, not the whole body"
         );
         assert!(
-            wire[3].content.as_deref().unwrap().contains("\"compacted\":true"),
+            wire[3]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("\"compacted\":true"),
             "every result before the kept batches is compacted"
         );
         for index in [5, 7] {

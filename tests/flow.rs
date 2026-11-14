@@ -39,7 +39,10 @@ fn the_in_progress_bar_never_counts() {
     // The bar that opened at `now`'s hour is still forming and is 100% buys.
     bars.push(bar(30, 1_000.0, 1_000.0));
     let flow = taker_flow(&bars, now).unwrap();
-    assert!(flow < 0.0, "the in-progress bar must not be counted: {flow}");
+    assert!(
+        flow < 0.0,
+        "the in-progress bar must not be counted: {flow}"
+    );
 }
 
 #[test]

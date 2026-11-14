@@ -11,15 +11,11 @@ use autobees::agent::memory::{Memory, export_playbook};
 use autobees::agent::playbook::validate_playbook_body;
 
 fn db_path() -> PathBuf {
-    PathBuf::from(
-        std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "data/autobees.sqlite".into()),
-    )
+    PathBuf::from(std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "data/autobees.sqlite".into()))
 }
 
 fn export_dir() -> PathBuf {
-    PathBuf::from(
-        std::env::var("PLAYBOOK_EXPORT_DIR").unwrap_or_else(|_| "docs/playbook".into()),
-    )
+    PathBuf::from(std::env::var("PLAYBOOK_EXPORT_DIR").unwrap_or_else(|_| "docs/playbook".into()))
 }
 
 fn open_memory() -> Result<Memory, Box<dyn std::error::Error>> {

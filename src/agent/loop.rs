@@ -17,7 +17,7 @@ use crate::agent::guard::Guard;
 use crate::agent::levels;
 use crate::agent::memory::{Memory, PlaybookReview, WalletCheckpoint};
 use crate::agent::metrics;
-use crate::agent::perception::{Judge, perceive};
+use crate::agent::perception::{Judge, perceive, perceive_with};
 use crate::agent::perception_state;
 use crate::agent::playbook_review::{
     PlaybookAnalyzer, PlaybookDiff, ReviewRequest, ReviewVerdict, build_tape, combine_verdict,
@@ -142,7 +142,7 @@ pub struct LoopConfig {
     /// the venue calls to a fixed cost.
     pub perception_coins: usize,
     /// How many headline titles the perception state carries.
-    pub perception_max_headlines: usize,
+    pub perception_headlines: usize,
     /// How often a live engine reconciles its book with the venue.
     pub reconcile_secs: u64,
 }
@@ -188,7 +188,7 @@ impl Default for LoopConfig {
             sim_slip_bps: Decimal::from(2),
             perception_gate: 0.7,
             perception_coins: 6,
-            perception_max_headlines: 12,
+            perception_headlines: 12,
             reconcile_secs: 300,
         }
     }
@@ -731,8 +731,10 @@ impl QueenLoop {
             // unstable order would defeat it.
             gaps.sort();
             if !gaps.is_empty() {
-                let text =
-                    format!("protection_gap: {} held with no resting stop", gaps.join(", "));
+                let text = format!(
+                    "protection_gap: {} held with no resting stop",
+                    gaps.join(", ")
+                );
                 let _ = self
                     .memory
                     .append_journal("reconcile", None, &text, "", None);
@@ -1291,27 +1293,32 @@ impl QueenLoop {
         // The gate reads a structured snapshot, never a formatted map: the
         // encoding has to be the same on every process and for every insert
         // order, or the reading is a function of the map's iteration order.
-        let (state, state_json, perception) = match &self.judge {
+        let (state, perception) = match &self.judge {
             Some(judge) => {
                 let state = self.perceive_state(&marks).await;
-                let state_json = state.to_json();
                 let reading =
-                    perceive(judge.as_ref(), &state_json, self.cfg.perception_gate).await;
-                (Some(state), state_json, reading)
+                    perceive(judge.as_ref(), &state.to_json(), self.cfg.perception_gate).await;
+                (Some(state), reading)
             }
-            None => (None, String::new(), None),
+            None => (None, None),
         };
 
         // A veto is a reading the engine can state, so it has to survive being
         // asked again in the other encoding. A failed confirm is not agreement.
         let veto = match (&self.judge, &state, &perception) {
-            (Some(judge), Some(state), Some(first))
-                if first.vetoes(self.cfg.perception_gate) =>
-            {
-                perceive(
+            (Some(judge), Some(state), Some(first)) if first.vetoes(self.cfg.perception_gate) => {
+                // Both encodings are perturbed: the state's ordered lists are
+                // reversed, and the two options are offered in the other
+                // order. The label order is the part that always differs, and
+                // it is the one Laya's docs say pulls the answer.
+                perceive_with(
                     judge.as_ref(),
                     &state.permuted().to_json(),
                     self.cfg.perception_gate,
+                    [
+                        crate::agent::perception::PERCEPTION_LABELS[1],
+                        crate::agent::perception::PERCEPTION_LABELS[0],
+                    ],
                 )
                 .await
                 .is_some_and(|second| second.vetoes(self.cfg.perception_gate))
@@ -1319,7 +1326,7 @@ impl QueenLoop {
             _ => false,
         };
 
-        if let Some(perception) = &perception {
+        if let (Some(perception), Some(state)) = (&perception, &state) {
             let _ = self.memory.append_journal(
                 "perception",
                 None,
@@ -1335,19 +1342,7 @@ impl QueenLoop {
                 None,
             );
             if let Some(archive) = &self.archive {
-                archive.append_market(
-                    "perception",
-                    &serde_json::json!({
-                        "ts": chrono::Utc::now().to_rfc3339(),
-                        "state": state_json,
-                        "label": perception.label,
-                        "answer_confidence": perception.answer_confidence,
-                        "opportunity": perception.opportunity,
-                        "confidence": perception.confidence,
-                        "flags": perception.flags,
-                        "vetoed": veto,
-                    }),
-                );
+                archive.append_market("perception", &perception_record(state, perception, veto));
             }
         }
 
@@ -1447,8 +1442,7 @@ impl QueenLoop {
                             &ranked,
                             self.cfg.universe_max,
                         );
-                        let rows =
-                            crate::agent::scan::scan(market.as_ref(), &universe).await;
+                        let rows = crate::agent::scan::scan(market.as_ref(), &universe).await;
                         Some(crate::agent::scan::shortlist(&rows, self.cfg.scan_coins))
                     }
                     None => None,
@@ -2232,7 +2226,9 @@ impl QueenLoop {
         // skipped — the verdict still happens below.
         let recorded_full = {
             let window = self.shadow.lock().await;
-            window.as_ref().is_some_and(evolution::ShadowWindow::is_full)
+            window
+                .as_ref()
+                .is_some_and(evolution::ShadowWindow::is_full)
         };
         if !recorded_full {
             let body = {
@@ -2249,7 +2245,9 @@ impl QueenLoop {
             self.record_shadow_decision(live, &candidate, marks).await;
             let full = {
                 let window = self.shadow.lock().await;
-                window.as_ref().is_some_and(evolution::ShadowWindow::is_full)
+                window
+                    .as_ref()
+                    .is_some_and(evolution::ShadowWindow::is_full)
             };
             if !full {
                 return;
@@ -2505,7 +2503,8 @@ impl QueenLoop {
         let coins = self.cfg.watchlist.clone();
         let tape = match &self.market {
             Some(market) => {
-                perception_state::sense(market.as_ref(), &coins, self.cfg.perception_coins).await
+                perception_state::tape_rows(market.as_ref(), &coins, self.cfg.perception_coins)
+                    .await
             }
             None => Vec::new(),
         };
@@ -2528,7 +2527,7 @@ impl QueenLoop {
             marks,
             tape,
             &headlines,
-            self.cfg.perception_max_headlines,
+            self.cfg.perception_headlines,
         )
     }
 
@@ -3114,11 +3113,28 @@ impl LoopClock {
     }
 }
 
-/// The coins to sense this cycle.
+/// The archive record for one perception reading.
 ///
-/// The rotating coin keeps the Queen looking across its watchlist even when
-/// it holds nothing.
-///
+/// The state goes in as the exact string the judge read, so a threshold can be
+/// fitted later from what was actually asked; `vetoed` is the confirmed
+/// verdict, which can differ from the first reading's `flags`.
+fn perception_record(
+    state: &perception_state::PerceptionState,
+    perception: &crate::agent::perception::Perception,
+    veto: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "ts": chrono::Utc::now().to_rfc3339(),
+        "state": state.to_json(),
+        "label": perception.label,
+        "answer_confidence": perception.answer_confidence,
+        "opportunity": perception.opportunity,
+        "confidence": perception.confidence,
+        "flags": perception.flags,
+        "vetoed": veto,
+    })
+}
+
 /// The deterministic diff as stored JSON, scrubbed like every other model-
 /// adjacent string that reaches SQLite.
 fn stored_diff(diff: &PlaybookDiff) -> String {
@@ -3262,14 +3278,14 @@ fn divergence_notes(local: &Ledger, account: &VenueAccount) -> Vec<String> {
                 "{}: venue holds {} and the local book is flat",
                 venue.symbol, venue.qty
             )),
-            Some(position) if materially_different(position.qty.abs(), venue.qty) => notes.push(
-                format!(
+            Some(position) if materially_different(position.qty.abs(), venue.qty) => {
+                notes.push(format!(
                     "{}: venue {} vs local {}",
                     venue.symbol,
                     venue.qty,
                     position.qty.abs()
-                ),
-            ),
+                ))
+            }
             Some(_) => {}
         }
     }
@@ -3325,9 +3341,9 @@ mod tests {
             created: 0,
             closed: false,
             confidence,
-        entry_px: None,
-        stop_px: None,
-        size_usd: None,
+            entry_px: None,
+            stop_px: None,
+            size_usd: None,
         }
     }
 
@@ -3583,12 +3599,7 @@ mod tests {
     #[test]
     fn fanout_senses_every_shortlisted_coin() {
         let shortlist = vec!["XRPUSDT".to_string(), "DOGEUSDT".to_string()];
-        let specs = fanout_specs(
-            &Ledger::default(),
-            &["BTCUSDT".into()],
-            0,
-            Some(&shortlist),
-        );
+        let specs = fanout_specs(&Ledger::default(), &["BTCUSDT".into()], 0, Some(&shortlist));
         let coins: Vec<&str> = specs
             .iter()
             .map(|spec| spec.coin.as_str())

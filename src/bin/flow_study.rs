@@ -25,7 +25,11 @@ fn count(n: usize) -> f64 {
 }
 
 fn rate(part: usize, whole: usize) -> f64 {
-    if whole == 0 { 0.0 } else { count(part) / count(whole) }
+    if whole == 0 {
+        0.0
+    } else {
+        count(part) / count(whole)
+    }
 }
 
 #[tokio::main]
@@ -85,11 +89,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let hit_rate = if scored == 0 {
-        0.0
-    } else {
-        rate(hits, scored)
-    };
+    let hit_rate = if scored == 0 { 0.0 } else { rate(hits, scored) };
     println!("symbols: {}", volumes.len());
     println!("n: {scored}");
     println!("hit rate: {hit_rate:.4}");

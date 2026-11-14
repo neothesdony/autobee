@@ -69,7 +69,10 @@ pub trait Judge: Send + Sync {
     async fn nouls(&self, state: &str, asks: &[NoulAsk]) -> Result<HashMap<String, f64>, String> {
         let mut answers = HashMap::with_capacity(asks.len());
         for ask in asks {
-            answers.insert(ask.name.clone(), self.noul(state, &ask.instructions).await?.p);
+            answers.insert(
+                ask.name.clone(),
+                self.noul(state, &ask.instructions).await?.p,
+            );
         }
         Ok(answers)
     }
@@ -81,14 +84,11 @@ pub struct Perception {
     pub label: String,
     /// P("opportunity"), 0..1.
     pub opportunity: f64,
-    /// `P(label)` — the probability of the answer actually given. This is what
-    /// a veto may read: `confidence` below is a shape of the whole
-    /// distribution, not a probability of being right.
+    /// `P(label)` — the probability of the answer actually given.
     pub answer_confidence: f64,
-    /// Probability assigned to the winning label, 0..1.
-    ///
-    /// For a Laya `choice` this is `1 - H(p) / log(k)`: how concentrated the
-    /// distribution is, not `max(p)`. Recorded, never gated on.
+    /// How concentrated the whole distribution is: `1 - H(p) / log(k)`, not
+    /// `max(p)`. Recorded, never gated on; `answer_confidence` is the number
+    /// to gate on.
     pub confidence: f64,
     /// `["opportunity"]` unless the reading vetoes.
     pub flags: Vec<String>,
@@ -243,24 +243,40 @@ pub async fn judge_news(
     })
 }
 
+/// The two labels the gate asks about, in the order the question offers them.
+/// Swapping them is the second encoding the confirm call uses.
+pub const PERCEPTION_LABELS: [&str; 2] = ["opportunity", "no_edge"];
+
 /// Fail-closed perception: a judge error is an empty scan, never a trade.
 ///
 /// `None` means NO JUDGEMENT: the judge failed. That is a different thing
 /// from a reading of "no edge", and the caller must be able to tell them
 /// apart — a failed perception is not evidence of an absence of an edge.
 pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Option<Perception> {
+    perceive_with(judge, snapshot, gate, PERCEPTION_LABELS).await
+}
+
+/// [`perceive`] with the option order under the caller's control.
+///
+/// Laya's docs are explicit that option labels pull the answer, so the order
+/// the two options are offered in is a second encoding of the same question.
+/// The gate confirms a veto by asking once in each order.
+pub async fn perceive_with(
+    judge: &dyn Judge,
+    snapshot: &str,
+    gate: f64,
+    labels: [&str; 2],
+) -> Option<Perception> {
     let instructions = "Is there a tradable opportunity right now, or is there no edge?";
     tracing::debug!(
         target: crate::agent::brain::BRAIN_LOG_TARGET,
         gate,
+        labels = ?labels,
         state = %crate::redact::redact(snapshot),
         instructions,
         "perception request"
     );
-    match judge
-        .choice(snapshot, instructions, &["opportunity", "no_edge"])
-        .await
-    {
+    match judge.choice(snapshot, instructions, &labels).await {
         Ok(choice) => {
             let opportunity = choice
                 .probabilities
@@ -281,18 +297,17 @@ pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Option<Pe
                 .get(&choice.label)
                 .copied()
                 .unwrap_or(0.0);
-            let vetoes = choice.label == "no_edge" && answer_confidence >= gate;
-            let perception = Perception {
+            let mut perception = Perception {
                 label: choice.label.clone(),
                 opportunity,
                 answer_confidence,
                 confidence: choice.confidence,
-                flags: if vetoes {
-                    Vec::new()
-                } else {
-                    vec!["opportunity".into()]
-                },
+                flags: Vec::new(),
             };
+            if !perception.vetoes(gate) {
+                perception.flags = vec!["opportunity".into()];
+            }
+            let vetoes = perception.vetoes(gate);
             tracing::debug!(
                 target: crate::agent::brain::BRAIN_LOG_TARGET,
                 label = %perception.label,
@@ -689,7 +704,12 @@ mod tests {
             )),
             ..Default::default()
         };
-        assert!(!perceive(&judge, "equity=100", 0.7).await.unwrap().vetoes(0.7));
+        assert!(
+            !perceive(&judge, "equity=100", 0.7)
+                .await
+                .unwrap()
+                .vetoes(0.7)
+        );
     }
 
     /// A response that omits the winning label's probability cannot be read as
@@ -700,7 +720,56 @@ mod tests {
             choice: Some(choice("no_edge", 0.9, &[("opportunity", 0.1)])),
             ..Default::default()
         };
-        assert!(!perceive(&judge, "equity=100", 0.7).await.unwrap().vetoes(0.7));
+        assert!(
+            !perceive(&judge, "equity=100", 0.7)
+                .await
+                .unwrap()
+                .vetoes(0.7)
+        );
+    }
+
+    #[derive(Default)]
+    struct LabelJudge {
+        seen: std::sync::Mutex<Vec<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Judge for LabelJudge {
+        async fn noul(&self, _state: &str, _instructions: &str) -> Result<NoulOutcome, String> {
+            Err("no noul".into())
+        }
+
+        async fn choice(
+            &self,
+            _state: &str,
+            _instructions: &str,
+            labels: &[&str],
+        ) -> Result<ChoiceOutcome, String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(labels.iter().map(|label| (*label).to_string()).collect());
+            Ok(choice(
+                "no_edge",
+                0.8,
+                &[("opportunity", 0.1), ("no_edge", 0.9)],
+            ))
+        }
+    }
+
+    /// The confirm call's whole point is the other option order: it must reach
+    /// the judge, not be normalised away.
+    #[tokio::test]
+    async fn the_option_order_reaches_the_judge() {
+        let judge = LabelJudge::default();
+        let perception = perceive_with(&judge, "s", 0.7, ["no_edge", "opportunity"])
+            .await
+            .unwrap();
+        assert!(perception.vetoes(0.7));
+        assert_eq!(
+            judge.seen.lock().unwrap()[0],
+            vec!["no_edge", "opportunity"]
+        );
     }
 
     /// The judge ranks the candidates and reads the direction of the ones

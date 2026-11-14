@@ -240,7 +240,10 @@ fn a_close_with_confidence_above_one_is_not_refused() {
     let raw = json!({ "actions": [
         { "action": "close", "coin": "BTCUSDT", "confidence": 1.4 }
     ], "rationale": "x" });
-    assert!(schema_validate(raw).is_ok(), "a close does not use confidence");
+    assert!(
+        schema_validate(raw).is_ok(),
+        "a close does not use confidence"
+    );
 }
 
 #[test]

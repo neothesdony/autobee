@@ -20,7 +20,11 @@ fn a_parameter_block_overrides_the_defaults() {
 
 #[test]
 fn a_body_without_a_block_keeps_the_defaults() {
-    assert!(parse_gate_params("## selection\nno numbers here\n").unwrap().is_none());
+    assert!(
+        parse_gate_params("## selection\nno numbers here\n")
+            .unwrap()
+            .is_none()
+    );
     let defaults = GateParams::default();
     assert_eq!(defaults.volume_bars, 10);
     assert!((defaults.volume_ratio - 1.5).abs() < f64::EPSILON);
@@ -31,7 +35,10 @@ fn a_body_without_a_block_keeps_the_defaults() {
 fn a_misspelled_parameter_is_an_error_not_a_silent_default() {
     let body = "---\nselection.short_flor: 0.22\n---\n## selection\nx\n";
     let errors = parse_gate_params(body).unwrap_err();
-    assert!(errors.iter().any(|e| e.contains("unknown parameter")), "{errors:?}");
+    assert!(
+        errors.iter().any(|e| e.contains("unknown parameter")),
+        "{errors:?}"
+    );
 }
 
 #[test]

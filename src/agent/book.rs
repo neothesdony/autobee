@@ -14,9 +14,9 @@ use std::collections::HashMap;
 
 use rust_decimal::Decimal;
 
+use crate::agent::r#loop::QueenLoop;
 use crate::agent::memory::Thesis;
 use crate::agent::metrics;
-use crate::agent::r#loop::QueenLoop;
 use crate::agent::types::{Action, EdgeClass, QueenIntent};
 use crate::agent::validate::VenueView;
 use crate::exchange::types::{Fill, OrderReq, Side};
@@ -128,9 +128,7 @@ pub fn paper_fill(
         Side::Short => mark * (Decimal::ONE - slip),
     };
     if price <= Decimal::ZERO {
-        return Err(format!(
-            "slippage leaves a non-positive price for {symbol}"
-        ));
+        return Err(format!("slippage leaves a non-positive price for {symbol}"));
     }
     // The venue rejects a quantity that is not a multiple of its step size,
     // and a position carries far more precision than the venue trades in.
@@ -140,9 +138,7 @@ pub fn paper_fill(
         Some(lot) => {
             let rounded = (qty / lot).floor() * lot;
             if rounded.is_zero() {
-                return Err(format!(
-                    "quantity below the venue step size for {symbol}"
-                ));
+                return Err(format!("quantity below the venue step size for {symbol}"));
             }
             rounded
         }
@@ -190,8 +186,7 @@ pub fn floor_veto(
     }
     // A trim the venue would clamp to the whole position is a close, and is
     // judged as one.
-    let full_trim =
-        action == Action::Trim && size_usd.is_some_and(|n| n >= pos.qty.abs() * mark);
+    let full_trim = action == Action::Trim && size_usd.is_some_and(|n| n >= pos.qty.abs() * mark);
     let action = if full_trim { Action::Close } else { action };
     if crate::agent::sizing::would_veto_close(
         pos,
@@ -225,7 +220,13 @@ impl QueenLoop {
                 .await
                 .insert(fill.symbol.clone(), fill.price);
         }
-        if !self.ledger.read().await.positions.contains_key(&fill.symbol) {
+        if !self
+            .ledger
+            .read()
+            .await
+            .positions
+            .contains_key(&fill.symbol)
+        {
             // An exit fill for a coin the book does not hold is a race with
             // another exit or a stale instruction. Applying it would open a
             // position in the opposite direction, so nothing is booked.
@@ -261,7 +262,13 @@ impl QueenLoop {
         let (edge, stated) = thesis_edge(thesis.as_ref());
         let cash_after = self.ledger.read().await.cash;
         let pnl = cash_after - cash_before;
-        let flat = closed || !self.ledger.read().await.positions.contains_key(&fill.symbol);
+        let flat = closed
+            || !self
+                .ledger
+                .read()
+                .await
+                .positions
+                .contains_key(&fill.symbol);
         tracing::debug!(
             symbol = %fill.symbol,
             side = ?fill.side,
@@ -278,12 +285,12 @@ impl QueenLoop {
             // notional times the entry-to-stop distance as a fraction of
             // entry. Without a recorded entry, stop and size there is no
             // denominator, and `None` is the honest answer.
-            let risk = thesis.as_ref().and_then(|t| match (t.entry_px, t.stop_px, t.size_usd) {
-                (Some(e), Some(s), Some(n)) if !e.is_zero() => {
-                    Some(n * (e - s).abs() / e)
-                }
-                _ => None,
-            });
+            let risk = thesis
+                .as_ref()
+                .and_then(|t| match (t.entry_px, t.stop_px, t.size_usd) {
+                    (Some(e), Some(s), Some(n)) if !e.is_zero() => Some(n * (e - s).abs() / e),
+                    _ => None,
+                });
             let r = risk.filter(|r| !r.is_zero()).map(|r| pnl / r);
             let _ = self
                 .memory
@@ -296,9 +303,7 @@ impl QueenLoop {
             if let Some(confidence) = stated {
                 let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
                 let brier = metrics::brier(confidence, &[realised]);
-                let _ = self
-                    .memory
-                    .append_calibration(confidence, realised, brier);
+                let _ = self.memory.append_calibration(confidence, realised, brier);
                 if let Some(archive) = &self.archive {
                     archive.append_daily(
                         "calibration",
@@ -496,7 +501,10 @@ mod tests {
         .expect("a fill");
         assert_eq!(fill.qty, Decimal::new(123, 3), "floored to 0.001");
         assert!(fill.price > Decimal::from(100_000), "a buy pays up");
-        assert_eq!(fill.fee, fill.qty * fill.price * Decimal::from(4) / Decimal::from(10_000));
+        assert_eq!(
+            fill.fee,
+            fill.qty * fill.price * Decimal::from(4) / Decimal::from(10_000)
+        );
     }
 
     #[test]

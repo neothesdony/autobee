@@ -4,9 +4,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
-use autobees::agent::perception::{ChoiceOutcome, FakeJudge, Judge, NoulOutcome};
 use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::Memory;
+use autobees::agent::perception::{ChoiceOutcome, FakeJudge, Judge, NoulOutcome};
 use autobees::agent::tools::ToolCtx;
 use autobees::agent::types::QueenDecision;
 use autobees::agent::validate::VenueView;
@@ -93,6 +93,7 @@ fn judge(label: &str, opportunity: f64) -> FakeJudge {
 struct SeqJudge {
     answers: Mutex<VecDeque<Result<ChoiceOutcome, String>>>,
     asked: AtomicUsize,
+    seen: Mutex<Vec<Vec<String>>>,
 }
 
 impl SeqJudge {
@@ -100,11 +101,16 @@ impl SeqJudge {
         Self {
             answers: Mutex::new(answers.into()),
             asked: AtomicUsize::new(0),
+            seen: Mutex::new(Vec::new()),
         }
     }
 
     fn asked(&self) -> usize {
         self.asked.load(Ordering::Relaxed)
+    }
+
+    fn seen(&self) -> Vec<Vec<String>> {
+        self.seen.lock().unwrap().clone()
     }
 }
 
@@ -118,9 +124,13 @@ impl Judge for SeqJudge {
         &self,
         _state: &str,
         _instructions: &str,
-        _labels: &[&str],
+        labels: &[&str],
     ) -> Result<ChoiceOutcome, String> {
         self.asked.fetch_add(1, Ordering::Relaxed);
+        self.seen
+            .lock()
+            .unwrap()
+            .push(labels.iter().map(|label| (*label).to_string()).collect());
         self.answers
             .lock()
             .unwrap()
@@ -276,6 +286,14 @@ async fn a_veto_needs_both_encodings_to_agree() {
         "an unconfirmed veto must reach the deep loop"
     );
     assert_eq!(scripted.asked(), 2, "the probe must have been asked");
+    assert_eq!(
+        scripted.seen(),
+        vec![
+            vec!["opportunity".to_string(), "no_edge".to_string()],
+            vec!["no_edge".to_string(), "opportunity".to_string()],
+        ],
+        "the confirm asks the same question in the other option order"
+    );
 }
 
 /// A failed second reading is not agreement.
@@ -309,7 +327,11 @@ async fn a_reading_that_does_not_veto_asks_the_judge_once() {
 
     let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
 
-    assert_eq!(scripted.asked(), 1, "a pass must not pay for a confirm call");
+    assert_eq!(
+        scripted.asked(),
+        1,
+        "a pass must not pay for a confirm call"
+    );
 }
 
 /// A confirmed veto is still skipped.

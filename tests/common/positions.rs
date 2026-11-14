@@ -9,7 +9,12 @@ use autobees::ledger::Position;
 use rust_decimal::Decimal;
 
 #[must_use]
-pub fn position_short(entry: Decimal, stop: Decimal, take_profit: Decimal, qty: Decimal) -> Position {
+pub fn position_short(
+    entry: Decimal,
+    stop: Decimal,
+    take_profit: Decimal,
+    qty: Decimal,
+) -> Position {
     Position {
         symbol: "BTCUSDT".into(),
         side: Side::Short,
@@ -24,7 +29,12 @@ pub fn position_short(entry: Decimal, stop: Decimal, take_profit: Decimal, qty: 
 }
 
 #[must_use]
-pub fn position_long(entry: Decimal, stop: Decimal, take_profit: Decimal, qty: Decimal) -> Position {
+pub fn position_long(
+    entry: Decimal,
+    stop: Decimal,
+    take_profit: Decimal,
+    qty: Decimal,
+) -> Position {
     Position {
         symbol: "BTCUSDT".into(),
         side: Side::Long,

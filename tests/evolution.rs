@@ -552,7 +552,11 @@ fn the_replay_books_nothing_when_the_stop_is_not_breached() {
     let result = shadow_run(1, 2, &[open, hold], &marks, Decimal::from(1_000));
 
     assert_eq!(result.trades, 1, "only the open filled");
-    assert_eq!(result.ending_equity, Decimal::from(950), "the position is open");
+    assert_eq!(
+        result.ending_equity,
+        Decimal::from(950),
+        "the position is open"
+    );
 }
 
 #[test]
@@ -674,13 +678,25 @@ fn the_replay_vetoes_the_close_the_live_floor_vetoes() {
     let small_profit = HashMap::from([("BTCUSDT".to_string(), Decimal::new(1002, 1))]);
     let mut window = ShadowWindow::new(1, "body", 2).with_floor(1.0, 8);
     window.record(
-        &QueenDecision { actions: vec![open], rationale: "open".into() },
-        &QueenDecision { actions: vec![hold.clone()], rationale: "hold".into() },
+        &QueenDecision {
+            actions: vec![open],
+            rationale: "open".into(),
+        },
+        &QueenDecision {
+            actions: vec![hold.clone()],
+            rationale: "hold".into(),
+        },
         &step(100),
     );
     window.record(
-        &QueenDecision { actions: vec![close], rationale: "exit".into() },
-        &QueenDecision { actions: vec![hold], rationale: "hold".into() },
+        &QueenDecision {
+            actions: vec![close],
+            rationale: "exit".into(),
+        },
+        &QueenDecision {
+            actions: vec![hold],
+            rationale: "hold".into(),
+        },
         &small_profit.clone(),
     );
 
@@ -743,14 +759,17 @@ fn a_stop_on_a_position_that_is_not_a_lot_multiple_still_clears_it() {
 
     let hold = intent_at(Action::Hold, "BTCUSDT", None);
     let mut window = ShadowWindow::new(1, "body", 1)
-        .with_lot_sizes(HashMap::from([(
-            "BTCUSDT".to_string(),
-            Decimal::new(3, 1),
-        )]))
+        .with_lot_sizes(HashMap::from([("BTCUSDT".to_string(), Decimal::new(3, 1))]))
         .seeded_with(&start, 1);
     window.record(
-        &QueenDecision { actions: vec![hold.clone()], rationale: "hold".into() },
-        &QueenDecision { actions: vec![hold], rationale: "hold".into() },
+        &QueenDecision {
+            actions: vec![hold.clone()],
+            rationale: "hold".into(),
+        },
+        &QueenDecision {
+            actions: vec![hold],
+            rationale: "hold".into(),
+        },
         &step(94),
     );
 
@@ -800,8 +819,14 @@ fn a_coin_first_traded_inside_the_window_is_stepped_like_paper() {
     // opened, so its step has to be learned when the Queen names it.
     window.learn_lots(&LotVenue, &["BTCUSDT".to_string()]);
     window.record(
-        &QueenDecision { actions: vec![open], rationale: "open".into() },
-        &QueenDecision { actions: vec![], rationale: "hold".into() },
+        &QueenDecision {
+            actions: vec![open],
+            rationale: "open".into(),
+        },
+        &QueenDecision {
+            actions: vec![],
+            rationale: "hold".into(),
+        },
         &step(100_000),
     );
 
@@ -839,8 +864,14 @@ fn a_stop_on_a_seeded_position_keeps_the_edge_that_opened_it() {
         .with_start_edges(HashMap::from([("BTCUSDT".to_string(), EdgeClass::Funding)]))
         .seeded_with(&start, 1);
     window.record(
-        &QueenDecision { actions: vec![hold.clone()], rationale: "hold".into() },
-        &QueenDecision { actions: vec![hold], rationale: "hold".into() },
+        &QueenDecision {
+            actions: vec![hold.clone()],
+            rationale: "hold".into(),
+        },
+        &QueenDecision {
+            actions: vec![hold],
+            rationale: "hold".into(),
+        },
         &step(94),
     );
 

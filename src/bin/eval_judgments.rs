@@ -45,8 +45,7 @@ struct PerceptionCase {
 /// binary grade the same set.
 #[cfg(test)]
 fn perception_cases() -> Vec<PerceptionCase> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("docs/eval/perception.json");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/eval/perception.json");
     let raw = std::fs::read_to_string(&path).expect("docs/eval/perception.json is tracked");
     let data: Data = serde_json::from_str(&raw).expect("perception.json parses");
     data.perception
@@ -122,10 +121,7 @@ fn question(ask: &Ask) -> Question {
             labels
                 .iter()
                 .map(|(label, description)| {
-                    (
-                        label.clone(),
-                        Some(JsonContent::from(description.clone())),
-                    )
+                    (label.clone(), Some(JsonContent::from(description.clone())))
                 })
                 .collect::<Vec<_>>(),
         ),
@@ -317,11 +313,7 @@ fn auc(rows: &[Scored]) -> f64 {
             }
         }
     }
-    if total == 0.0 {
-        0.0
-    } else {
-        wins / total
-    }
+    if total == 0.0 { 0.0 } else { wins / total }
 }
 
 fn accuracy(rows: &[Scored], threshold: f64) -> (f64, usize, usize) {
@@ -351,7 +343,10 @@ fn best_threshold(tune: &[Scored]) -> f64 {
     let mut values: Vec<f64> = tune.iter().map(|row| row.p).collect();
     values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     values.dedup();
-    let mut candidates: Vec<f64> = values.windows(2).map(|pair| pair[0].midpoint(pair[1])).collect();
+    let mut candidates: Vec<f64> = values
+        .windows(2)
+        .map(|pair| pair[0].midpoint(pair[1]))
+        .collect();
     candidates.push(0.7);
     candidates.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     candidates.dedup();
@@ -637,16 +632,32 @@ async fn main() -> ExitCode {
     if std::env::var("VERBOSE").is_ok() {
         for (variant, rows) in &contract_rows {
             for row in rows {
-                println!("{variant:<40} p={:.2} label={} {}", row.p, row.positive, if row.holdout { "holdout" } else { "tune" });
+                println!(
+                    "{variant:<40} p={:.2} label={} {}",
+                    row.p,
+                    row.positive,
+                    if row.holdout { "holdout" } else { "tune" }
+                );
             }
         }
         for (variant, rows) in &guard_rows {
             for row in rows {
-                println!("{variant:<40} p={:.2} label={} {}", row.p, row.positive, if row.holdout { "holdout" } else { "tune" });
+                println!(
+                    "{variant:<40} p={:.2} label={} {}",
+                    row.p,
+                    row.positive,
+                    if row.holdout { "holdout" } else { "tune" }
+                );
             }
         }
         for row in &perception_rows {
-            println!("{:<40} p={:.2} label={} {}", "perception", row.p, row.positive, if row.holdout { "holdout" } else { "tune" });
+            println!(
+                "{:<40} p={:.2} label={} {}",
+                "perception",
+                row.p,
+                row.positive,
+                if row.holdout { "holdout" } else { "tune" }
+            );
         }
     }
 

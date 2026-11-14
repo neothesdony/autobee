@@ -97,15 +97,14 @@ fn paper_and_live_reduce_by_the_same_quantity() {
         cash: Decimal::from(1_000),
         ..Ledger::default()
     };
-    ledger
-        .apply_fill(&autobees::exchange::types::Fill {
-            symbol: "BTCUSDT".into(),
-            side: Side::Long,
-            qty: Decimal::new(125, 2),
-            price: Decimal::from(100),
-            fee: Decimal::ZERO,
-            leverage: 5.0,
-        });
+    ledger.apply_fill(&autobees::exchange::types::Fill {
+        symbol: "BTCUSDT".into(),
+        side: Side::Long,
+        qty: Decimal::new(125, 2),
+        price: Decimal::from(100),
+        fee: Decimal::ZERO,
+        leverage: 5.0,
+    });
 
     let fill = futures_executor_block_on(exec.place(OrderReq {
         symbol: "BTCUSDT".into(),
