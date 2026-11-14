@@ -661,3 +661,32 @@ fn a_window_from_before_the_rules_changed_is_not_current() {
         "a new window is current"
     );
 }
+
+#[test]
+fn the_replay_vetoes_the_close_the_live_floor_vetoes() {
+    use autobees::agent::evolution::ShadowWindow;
+
+    let mut open = intent_at(Action::Open, "BTCUSDT", Some(1_000));
+    open.stop_px = Some(Decimal::from(90));
+    let close = intent_at(Action::Close, "BTCUSDT", None);
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+
+    let small_profit = HashMap::from([("BTCUSDT".to_string(), Decimal::new(1002, 1))]);
+    let mut window = ShadowWindow::new(1, "body", 2).with_floor(1.0, 8);
+    window.record(
+        &QueenDecision { actions: vec![open], rationale: "open".into() },
+        &QueenDecision { actions: vec![hold.clone()], rationale: "hold".into() },
+        &step(100),
+    );
+    window.record(
+        &QueenDecision { actions: vec![close], rationale: "exit".into() },
+        &QueenDecision { actions: vec![hold], rationale: "hold".into() },
+        &small_profit.clone(),
+    );
+
+    let (live, _cand) = window.evaluate(Decimal::from(1_000));
+    // The close would realise +0.02R, below the 1R floor, so it is not
+    // booked: the position is still open and the book holds one fill.
+    assert_eq!(live.trades, 1, "the floor refused the close");
+    assert_eq!(live.pnl, Decimal::from(2), "the position is still open");
+}

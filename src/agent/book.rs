@@ -159,6 +159,54 @@ pub fn paper_fill(
     })
 }
 
+/// The exit floor: a discretionary close that would realise less than a
+/// minimum multiple of the risk taken at entry is refused.
+///
+/// It is book mechanics, not admission: it decides whether a close reaches
+/// the book, so the cycle and the replay must ask the same question. The
+/// position alone answers it — a position without a thesis is still a
+/// position, and its age is unknown rather than absent.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FloorRules {
+    /// The smallest R a discretionary close may realise. `0` disables it.
+    pub min_profit_r: f64,
+    /// Held hours after which the floor stops applying. `0` keeps it always.
+    pub stale_hours: u64,
+}
+
+/// `Some(r)` when the floor refuses this close, carrying the R it would have
+/// realised so the caller can journal the number.
+#[must_use]
+pub fn floor_veto(
+    pos: &crate::ledger::Position,
+    mark: Decimal,
+    action: Action,
+    size_usd: Option<Decimal>,
+    held_hours: u64,
+    rules: FloorRules,
+) -> Option<Decimal> {
+    if !matches!(action, Action::Close | Action::Trim) {
+        return None;
+    }
+    // A trim the venue would clamp to the whole position is a close, and is
+    // judged as one.
+    let full_trim =
+        action == Action::Trim && size_usd.is_some_and(|n| n >= pos.qty.abs() * mark);
+    let action = if full_trim { Action::Close } else { action };
+    if crate::agent::sizing::would_veto_close(
+        pos,
+        mark,
+        action,
+        rules.min_profit_r,
+        held_hours,
+        rules.stale_hours,
+    ) {
+        crate::agent::sizing::profit_r(pos, mark)
+    } else {
+        None
+    }
+}
+
 impl QueenLoop {
     /// Book one exit fill: mark, ledger, trade row, calibration, archive,
     /// thesis close, protection sync. Returns the realized cash delta.

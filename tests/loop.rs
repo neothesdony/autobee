@@ -5087,3 +5087,52 @@ async fn an_old_shadow_window_is_restarted_not_evaluated() {
         "the restart is journalled"
     );
 }
+
+#[tokio::test]
+async fn a_close_without_a_thesis_is_still_held_to_the_floor() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let maker = QueueMaker(Mutex::new(VecDeque::from([
+        QueenDecision {
+            actions: vec![open(50)],
+            rationale: "open".into(),
+        },
+        QueenDecision {
+            actions: vec![close(50)],
+            rationale: "exit".into(),
+        },
+    ])));
+    let mut queen = build(memory.clone(), Box::new(maker), exec.clone(), true);
+    queen.cfg.min_profit_r = 1.0;
+    queen.cfg.stale_bars = 8;
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    assert_eq!(exec.orders.lock().unwrap().len(), 1, "the open filled");
+
+    // A position the book holds with no thesis — reconcile-adopted, or a
+    // write that failed — used to skip the floor entirely.
+    memory.close_thesis("BTCUSDT").unwrap();
+    assert!(memory.open_thesis_by_coin("BTCUSDT").unwrap().is_none());
+
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::new(1002, 1));
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "the +0.02R close must not execute without a thesis"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes.iter().any(|e| e.text.contains("profit below min R")),
+        "{vetoes:?}"
+    );
+}

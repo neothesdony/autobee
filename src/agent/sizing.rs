@@ -31,16 +31,20 @@ pub fn profit_r(pos: &Position, mark: Decimal) -> Option<Decimal> {
 /// and the position is not yet stale enough to force its way out.
 ///
 /// Losses, trims, positions with no stop, and stale positions always pass.
-/// A full-size trim is a close; the caller resolves that before calling here,
-/// because `to_order` clamps a trim up to the whole position.
+/// A full-size trim is a close; `book::floor_veto` resolves that before
+/// calling here, because the order builder clamps a trim up to the whole
+/// position.
+///
+/// `held_hours` is hours, not bars: the only clock the engine has is wall
+/// time, and the thesis records a timestamp.
 #[must_use]
 pub fn would_veto_close(
     pos: &Position,
     mark: Decimal,
     action: Action,
     min_profit_r: f64,
-    bars_held: u64,
-    stale_bars: u64,
+    held_hours: u64,
+    stale_hours: u64,
 ) -> bool {
     if action != Action::Close {
         return false;
@@ -54,7 +58,7 @@ pub fn would_veto_close(
     }
     // `0` means "no stale escape": the floor stands. Turning the floor off
     // is `AGENT_MIN_PROFIT_R=0`, which is the documented switch, not this one.
-    if stale_bars > 0 && bars_held >= stale_bars {
+    if stale_hours > 0 && held_hours >= stale_hours {
         return false;
     }
     true

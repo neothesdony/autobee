@@ -161,6 +161,11 @@ struct Replay {
     ledger: Ledger,
     model: crate::agent::book::PaperModel,
     lots: HashMap<String, Decimal>,
+    floor: crate::agent::book::FloorRules,
+    start_at: i64,
+    /// When each open position was entered, in unix seconds, so the floor can
+    /// tell a young position from a stale one.
+    entered_at: HashMap<String, i64>,
     edges: HashMap<String, EdgeClass>,
     applied: Vec<QueenIntent>,
     edge_pnl: HashMap<EdgeClass, Decimal>,
@@ -170,11 +175,20 @@ struct Replay {
 }
 
 impl Replay {
-    fn new(book: Ledger, model: crate::agent::book::PaperModel, lots: HashMap<String, Decimal>) -> Self {
+    fn new(
+        book: Ledger,
+        model: crate::agent::book::PaperModel,
+        lots: HashMap<String, Decimal>,
+        floor: crate::agent::book::FloorRules,
+        start_at: i64,
+    ) -> Self {
         Self {
             ledger: book,
             model,
             lots,
+            floor,
+            start_at,
+            entered_at: HashMap::new(),
             edges: HashMap::new(),
             applied: Vec::new(),
             edge_pnl: HashMap::new(),
@@ -189,7 +203,7 @@ impl Replay {
     /// window stores one mark map per decision, and the drawdown it reports
     /// is sampled on the same decisions, so a finer stop path would make the
     /// loss curve more precise than the metric that consumes it.
-    fn closed_at_stops(&mut self, marks: &HashMap<String, Decimal>, seq: u64, _at: i64) {
+    fn closed_at_stops(&mut self, marks: &HashMap<String, Decimal>, seq: u64) {
         let breached: Vec<(String, Decimal)> = self
             .ledger
             .positions
@@ -226,7 +240,7 @@ impl Replay {
     /// One recorded intent, booked the way the live path books it: the order
     /// is built by the same builder, the fill is the same paper fill, and a
     /// reduction exits on the opposite side of the position.
-    fn apply(&mut self, intent: &QueenIntent, marks: &HashMap<String, Decimal>) {
+    fn apply(&mut self, intent: &QueenIntent, marks: &HashMap<String, Decimal>, at: i64) {
         if matches!(intent.action, Action::Hold | Action::Unknown) {
             return;
         }
@@ -239,6 +253,24 @@ impl Replay {
             let Some(pos) = position.as_ref() else {
                 return;
             };
+            // The same floor the cycle applies. A position with no entry time
+            // is as old as the window, which is the conservative reading.
+            let entered = self.entered_at.get(&coin).copied().unwrap_or(self.start_at);
+            let held_hours = at.saturating_sub(entered).max(0) / 3_600;
+            let held_hours = u64::try_from(held_hours).unwrap_or(u64::MAX);
+            let mark = marks.get(&coin).copied().unwrap_or(pos.entry);
+            if crate::agent::book::floor_veto(
+                pos,
+                mark,
+                intent.action,
+                intent.size_usd,
+                held_hours,
+                self.floor,
+            )
+            .is_some()
+            {
+                return;
+            }
             order.side = Some(pos.side.exit_side());
         }
         // The live gate refuses an add on a coin the book does not hold, so a
@@ -275,7 +307,8 @@ impl Replay {
             *self.edge_exits.entry(intent.edge_class).or_insert(0) += 1;
         }
         if matches!(intent.action, Action::Open | Action::Add) {
-            self.edges.insert(coin, intent.edge_class);
+            self.edges.insert(coin.clone(), intent.edge_class);
+            self.entered_at.insert(coin, at);
         }
         self.applied.push(intent.clone());
         self.fills += 1;
@@ -307,6 +340,8 @@ pub fn shadow_run_with_fees(
             slip_bps: Decimal::ZERO,
         },
         &HashMap::new(),
+        crate::agent::book::FloorRules::default(),
+        0,
     )
 }
 
@@ -324,9 +359,11 @@ fn replay_on(
     start: &Ledger,
     model: crate::agent::book::PaperModel,
     lots: &HashMap<String, Decimal>,
+    floor: crate::agent::book::FloorRules,
+    start_at: i64,
 ) -> ShadowResult {
     let starting_cash = start.cash;
-    let mut replay = Replay::new(start.clone(), model, lots.clone());
+    let mut replay = Replay::new(start.clone(), model, lots.clone(), floor, start_at);
     let mut peak = starting_cash;
     let mut max_drawdown = Decimal::ZERO;
 
@@ -335,8 +372,8 @@ fn replay_on(
             continue;
         };
         let closed = at.get(i).copied().unwrap_or(0);
-        replay.closed_at_stops(step_marks, u64::try_from(i).unwrap_or(u64::MAX), closed);
-        replay.apply(intent, step_marks);
+        replay.closed_at_stops(step_marks, u64::try_from(i).unwrap_or(u64::MAX));
+        replay.apply(intent, step_marks, closed);
         let equity = replay.ledger.equity(step_marks);
         peak = peak.max(equity);
         max_drawdown = max_drawdown.max(peak - equity);
@@ -450,6 +487,12 @@ pub struct ShadowWindow {
     /// Which rule set recorded this window.
     #[serde(default)]
     pub fidelity: u8,
+    /// The exit floor the cycle ran with. `0` disables it, as in the config.
+    #[serde(default)]
+    pub min_profit_r: f64,
+    /// Held hours after which the floor stops applying.
+    #[serde(default)]
+    pub stale_hours: u64,
     /// When each recorded intent was decided, parallel to `live_marks`.
     #[serde(default)]
     pub live_at: Vec<i64>,
@@ -484,6 +527,15 @@ impl ShadowWindow {
     #[must_use]
     pub fn with_lot_sizes(mut self, lot_sizes: HashMap<String, Decimal>) -> Self {
         self.lot_sizes = lot_sizes;
+        self
+    }
+
+    /// Carry the exit floor the cycle runs with, so a replayed close is
+    /// judged by the same rule as a live one.
+    #[must_use]
+    pub fn with_floor(mut self, min_profit_r: f64, stale_hours: u64) -> Self {
+        self.min_profit_r = min_profit_r;
+        self.stale_hours = stale_hours;
         self
     }
 
@@ -545,6 +597,10 @@ impl ShadowWindow {
             fee_bps: self.fee_bps,
             slip_bps: self.slip_bps,
         };
+        let floor = crate::agent::book::FloorRules {
+            min_profit_r: self.min_profit_r,
+            stale_hours: self.stale_hours,
+        };
         let live = replay_on(
             version,
             &self.live,
@@ -553,6 +609,8 @@ impl ShadowWindow {
             &start,
             model,
             &self.lot_sizes,
+            floor,
+            self.start_at,
         );
         let cand = replay_on(
             version,
@@ -562,6 +620,8 @@ impl ShadowWindow {
             &start,
             model,
             &self.lot_sizes,
+            floor,
+            self.start_at,
         );
         (live, cand)
     }

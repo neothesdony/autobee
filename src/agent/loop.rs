@@ -2126,6 +2126,7 @@ impl QueenLoop {
                 .with_fee_bps(self.cfg.sim_fee_bps)
                 .with_slip_bps(self.cfg.sim_slip_bps)
                 .with_lot_sizes(lot_sizes)
+                .with_floor(self.cfg.min_profit_r, self.cfg.stale_bars)
                 .seeded_with(&start, chrono::Utc::now().timestamp());
             tracing::debug!(
                 version,
