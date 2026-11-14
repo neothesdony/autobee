@@ -494,3 +494,100 @@ fn open_positions_leave_attribution_realised_only() {
     );
     assert_eq!(result.pnl, Decimal::from(10) - Decimal::new(4, 2));
 }
+
+// ---------------------------------------------------------------------------
+// The replay obeys the book rules the live path obeys: a stop closes the
+// position, a trim is sized at the mark, and every booked fill counts.
+// ---------------------------------------------------------------------------
+
+fn intent_at(action: Action, coin: &str, size: Option<i64>) -> QueenIntent {
+    QueenIntent {
+        action,
+        coin: Some(coin.into()),
+        side: Some(Side::Long),
+        size_usd: size.map(Decimal::from),
+        leverage: Some(1.0),
+        stop_px: None,
+        take_profit_px: None,
+        edge_class: EdgeClass::Trend,
+        thesis: "t".into(),
+        invalidation: "i".into(),
+        confidence: 0.5,
+        evidence: Vec::new(),
+    }
+}
+
+fn step(mark: i64) -> HashMap<String, Decimal> {
+    HashMap::from([("BTCUSDT".to_string(), Decimal::from(mark))])
+}
+
+#[test]
+fn the_replay_closes_a_position_at_its_stop() {
+    use autobees::agent::evolution::shadow_run;
+
+    let mut open = intent_at(Action::Open, "BTCUSDT", Some(1_000));
+    open.stop_px = Some(Decimal::from(90));
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let marks = vec![step(100), step(89)];
+
+    let result = shadow_run(1, 2, &[open, hold], &marks, Decimal::from(1_000));
+
+    // 10 units opened at 100 and stopped at 89: -110 realised, no fee.
+    assert_eq!(result.pnl, Decimal::from(-110), "the stop caps the loss");
+    assert_eq!(result.ending_equity, Decimal::from(890));
+    assert_eq!(result.max_drawdown, Decimal::from(110));
+    // The open and the stop close are two fills; the hold is not one.
+    assert_eq!(result.trades, 2);
+}
+
+#[test]
+fn the_replay_books_nothing_when_the_stop_is_not_breached() {
+    use autobees::agent::evolution::shadow_run;
+
+    let mut open = intent_at(Action::Open, "BTCUSDT", Some(1_000));
+    open.stop_px = Some(Decimal::from(90));
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let marks = vec![step(100), step(95)];
+
+    let result = shadow_run(1, 2, &[open, hold], &marks, Decimal::from(1_000));
+
+    assert_eq!(result.trades, 1, "only the open filled");
+    assert_eq!(result.ending_equity, Decimal::from(950), "the position is open");
+}
+
+#[test]
+fn the_replay_sizes_a_trim_at_the_mark() {
+    use autobees::agent::evolution::shadow_run;
+
+    let open = intent_at(Action::Open, "BTCUSDT", Some(1_000));
+    // 500 of quote at a mark of 50 is the whole 10-unit position, not half.
+    let trim = intent_at(Action::Trim, "BTCUSDT", Some(500));
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let marks = vec![step(100), step(50), step(40)];
+
+    let result = shadow_run(1, 3, &[open, trim, hold], &marks, Decimal::from(1_000));
+
+    // Trimmed at the mark the book is flat, so the move to 40 costs nothing.
+    // Sizing at the entry would leave five units and end at 450.
+    assert_eq!(result.ending_equity, Decimal::from(500));
+    assert_eq!(result.trades, 2);
+}
+
+#[test]
+fn a_stop_close_is_attributed_to_the_edge_that_opened_it() {
+    use autobees::agent::evolution::shadow_run;
+
+    let mut open = intent_at(Action::Open, "BTCUSDT", Some(1_000));
+    open.stop_px = Some(Decimal::from(90));
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let marks = vec![step(100), step(89)];
+
+    let result = shadow_run(1, 2, &[open, hold], &marks, Decimal::from(1_000));
+
+    assert_eq!(
+        result.edge_pnl.get(&EdgeClass::Trend).copied(),
+        Some(Decimal::from(-110)),
+        "a stop close realises against the entry's declared edge"
+    );
+    assert_eq!(result.edge_exits.get(&EdgeClass::Trend).copied(), Some(1));
+}

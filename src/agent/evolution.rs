@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::memory::{Memory, Playbook, PlaybookError};
 use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
-use crate::exchange::types::Fill;
 use crate::ledger::Ledger;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +99,188 @@ pub fn shadow_run(
     )
 }
 
+/// The venue a replay measures against: no lot step, no minimum, no bracket.
+///
+/// The rules that matter to the book — sizing, the fill cost, the stop — are
+/// borrowed from the code the live path uses. A replay has no venue to ask,
+/// so the venue-shaped limits abstain rather than being invented here.
+struct ReplayVenue;
+
+impl crate::agent::validate::VenueView for ReplayVenue {
+    fn symbol_exists(&self, _symbol: &str) -> bool {
+        true
+    }
+    fn min_notional(&self, _symbol: &str) -> Decimal {
+        Decimal::ZERO
+    }
+    fn bracket_max_leverage(&self, _symbol: &str, _notional: Decimal) -> f64 {
+        20.0
+    }
+    fn lot_size(&self, _symbol: &str) -> Decimal {
+        Decimal::ZERO
+    }
+    fn tick_size(&self, _symbol: &str) -> Decimal {
+        Decimal::ZERO
+    }
+    fn position_qty(&self, _symbol: &str) -> Decimal {
+        Decimal::ZERO
+    }
+    fn position_mark(&self, _symbol: &str) -> Decimal {
+        Decimal::ZERO
+    }
+    fn position_side(&self, _symbol: &str) -> Option<Side> {
+        None
+    }
+}
+
+/// What one fill realised: the closed portion priced against the book's
+/// entry, and whether the fill reduced the position at all.
+fn realised(
+    ledger: &Ledger,
+    symbol: &str,
+    side: Side,
+    qty: Decimal,
+    price: Decimal,
+) -> (Decimal, bool) {
+    let (old_qty, entry) = ledger
+        .positions
+        .get(symbol)
+        .map_or((Decimal::ZERO, Decimal::ZERO), |pos| (pos.qty, pos.entry));
+    let reducing = !old_qty.is_zero() && old_qty.signum() != side.signum();
+    let realised = if reducing {
+        let close_qty = qty.min(old_qty.abs());
+        (price - entry) * close_qty * old_qty.signum()
+    } else {
+        Decimal::ZERO
+    };
+    (realised, reducing)
+}
+
+/// One replay book, with the edge each open position was declared under.
+struct Replay {
+    ledger: Ledger,
+    model: crate::agent::book::PaperModel,
+    edges: HashMap<String, EdgeClass>,
+    applied: Vec<QueenIntent>,
+    edge_pnl: HashMap<EdgeClass, Decimal>,
+    edge_exits: HashMap<EdgeClass, usize>,
+    /// Every fill the book paid for: intent fills and stop closes alike.
+    fills: usize,
+}
+
+impl Replay {
+    fn new(cash: Decimal, model: crate::agent::book::PaperModel) -> Self {
+        Self {
+            ledger: Ledger {
+                cash,
+                ..Ledger::default()
+            },
+            model,
+            edges: HashMap::new(),
+            applied: Vec::new(),
+            edge_pnl: HashMap::new(),
+            edge_exits: HashMap::new(),
+            fills: 0,
+        }
+    }
+
+    /// The guard's rule, on the marks this decision saw.
+    ///
+    /// A stop breached between two decisions is booked on the next one: the
+    /// window stores one mark map per decision, and the drawdown it reports
+    /// is sampled on the same decisions, so a finer stop path would make the
+    /// loss curve more precise than the metric that consumes it.
+    fn closed_at_stops(&mut self, marks: &HashMap<String, Decimal>, seq: u64) {
+        let breached: Vec<(String, Decimal)> = self
+            .ledger
+            .positions
+            .values()
+            .filter_map(|pos| {
+                let mark = marks.get(&pos.symbol).copied()?;
+                crate::agent::guard::stop_breached(pos, mark)
+                    .then(|| (pos.symbol.clone(), mark))
+            })
+            .collect();
+        for (symbol, mark) in breached {
+            let Some(pos) = self.ledger.positions.get(&symbol).cloned() else {
+                continue;
+            };
+            let id = format!("abr{seq}-{symbol}");
+            let req = crate::agent::guard::close_order(&pos, mark, id);
+            let Ok(fill) = crate::agent::book::paper_fill(&req, mark, None, self.model) else {
+                continue;
+            };
+            let (pnl, reducing) = realised(&self.ledger, &symbol, fill.side, fill.qty, fill.price);
+            self.ledger.apply_fill(&fill);
+            // A stop has no intent of its own, so it realises against the
+            // edge that opened the position.
+            let edge = self.edges.get(&symbol).copied().unwrap_or(EdgeClass::Other);
+            *self.edge_pnl.entry(edge).or_insert(Decimal::ZERO) += pnl - fill.fee;
+            if reducing {
+                *self.edge_exits.entry(edge).or_insert(0) += 1;
+            }
+            self.fills += 1;
+        }
+    }
+
+    /// One recorded intent, booked the way the live path books it: the order
+    /// is built by the same builder, the fill is the same paper fill, and a
+    /// reduction exits on the opposite side of the position.
+    fn apply(&mut self, intent: &QueenIntent, marks: &HashMap<String, Decimal>) {
+        if matches!(intent.action, Action::Hold | Action::Unknown) {
+            return;
+        }
+        let Some(coin) = intent.coin.clone() else {
+            return;
+        };
+        let position = self.ledger.positions.get(&coin).cloned();
+        let mut order = intent.clone();
+        if matches!(intent.action, Action::Close | Action::Trim) {
+            let Some(pos) = position.as_ref() else {
+                return;
+            };
+            order.side = Some(pos.side.exit_side());
+        }
+        // The live gate refuses an add on a coin the book does not hold, so a
+        // candidate is not credited with a position live would never open.
+        if intent.action == Action::Add && position.is_none() {
+            return;
+        }
+        let Ok(req) = crate::agent::book::to_order(&order, &self.ledger, marks, &ReplayVenue, None)
+        else {
+            return;
+        };
+        let Some(mark) = marks
+            .get(&coin)
+            .copied()
+            .or_else(|| position.as_ref().map(|pos| pos.entry))
+        else {
+            return;
+        };
+        let Ok(fill) = crate::agent::book::paper_fill(&req, mark, None, self.model) else {
+            return;
+        };
+        let (pnl, reducing) = realised(&self.ledger, &coin, fill.side, fill.qty, fill.price);
+        self.ledger.apply_fill(&fill);
+        // The cycle arms the position with the levels the order carried, and
+        // so does the replay: without this the book has no stop to breach and
+        // the guard's rule can never fire.
+        if matches!(intent.action, Action::Open | Action::Add) {
+            self.ledger
+                .set_protection(&coin, req.stop_px, req.take_profit_px);
+        }
+        *self.edge_pnl.entry(intent.edge_class).or_insert(Decimal::ZERO) += pnl - fill.fee;
+        if reducing {
+            *self.edge_exits.entry(intent.edge_class).or_insert(0) += 1;
+        }
+        if matches!(intent.action, Action::Open | Action::Add) {
+            self.edges.insert(coin, intent.edge_class);
+        }
+        self.applied.push(intent.clone());
+        self.fills += 1;
+    }
+}
+
 /// The replay with a fee rate. `fee_bps` is in basis points.
 #[allow(clippy::implicit_hasher)]
 pub fn shadow_run_with_fees(
@@ -110,117 +291,43 @@ pub fn shadow_run_with_fees(
     starting_cash: Decimal,
     fee_bps: Decimal,
 ) -> ShadowResult {
-    let mut ledger = Ledger {
-        cash: starting_cash,
-        ..Ledger::default()
-    };
+    let mut replay = Replay::new(
+        starting_cash,
+        crate::agent::book::PaperModel {
+            fee_bps,
+            // The replay has no slippage setting of its own. Zero keeps it
+            // consistent with the fee-only contract `shadow_run` documents.
+            slip_bps: Decimal::ZERO,
+        },
+    );
     let mut peak = starting_cash;
     let mut max_drawdown = Decimal::ZERO;
-    let mut applied = Vec::new();
-    let mut edge_pnl: HashMap<EdgeClass, Decimal> = HashMap::new();
-    let mut edge_exits: HashMap<EdgeClass, usize> = HashMap::new();
 
     for (i, intent) in intents.iter().take(trades).enumerate() {
         let Some(step_marks) = marks.get(i) else {
             continue;
         };
-        let symbol = intent.coin.clone().unwrap_or_default();
-        let Some(mark) = step_marks.get(&symbol).copied() else {
-            continue;
-        };
-        if intent.action == Action::Hold {
-            continue;
-        }
-        // A reduction exits on the opposite side of the position, exactly as
-        // the live path forces it, and trades the position's own quantity.
-        let (side, qty) = match intent.action {
-            Action::Open => {
-                let qty = intent.size_usd.unwrap_or(Decimal::ZERO) / mark;
-                (intent.side.unwrap_or(Side::Long), qty)
-            }
-            Action::Add => {
-                // The live gate refuses an add on a coin the book does not
-                // hold. The replay applies the same rule, so a candidate is
-                // not credited with a position live would never open.
-                if !ledger.positions.contains_key(&symbol) {
-                    continue;
-                }
-                let qty = intent.size_usd.unwrap_or(Decimal::ZERO) / mark;
-                (intent.side.unwrap_or(Side::Long), qty)
-            }
-            Action::Close | Action::Trim => {
-                let Some(pos) = ledger.positions.get(&symbol) else {
-                    continue;
-                };
-                let exit = match pos.side {
-                    Side::Long => Side::Short,
-                    Side::Short => Side::Long,
-                };
-                let qty = if intent.action == Action::Close {
-                    pos.qty.abs()
-                } else {
-                    let notional = intent.size_usd.unwrap_or(Decimal::ZERO);
-                    if pos.entry.is_zero() {
-                        Decimal::ZERO
-                    } else {
-                        (notional / pos.entry).min(pos.qty.abs())
-                    }
-                };
-                (exit, qty)
-            }
-            Action::Hold | Action::Unknown => continue,
-        };
-        if qty.is_zero() {
-            continue;
-        }
-        let notional = qty * mark;
-        let fee = notional * fee_bps / Decimal::from(10_000);
-        // Attribute only what this fill *realises*. Equity cannot be used
-        // here: a close turns an already-unrealised gain into cash, so the
-        // equity delta across it is zero even when the trade made money. An
-        // opening fill therefore contributes its fee and nothing else, and a
-        // reducing fill contributes its realised PnL net of the fee.
-        let (old_qty, entry) = ledger
-            .positions
-            .get(&symbol)
-            .map_or((Decimal::ZERO, Decimal::ZERO), |pos| (pos.qty, pos.entry));
-        let reducing = !old_qty.is_zero() && old_qty.signum() != side.signum();
-        let realised = if reducing {
-            let close_qty = qty.min(old_qty.abs());
-            (mark - entry) * close_qty * old_qty.signum()
-        } else {
-            Decimal::ZERO
-        };
-        ledger.apply_fill(&Fill {
-            symbol: symbol.clone(),
-            side,
-            qty,
-            price: mark,
-            fee,
-            leverage: intent.leverage.unwrap_or(1.0),
-        });
-        *edge_pnl.entry(intent.edge_class).or_insert(Decimal::ZERO) += realised - fee;
-        if reducing {
-            *edge_exits.entry(intent.edge_class).or_insert(0) += 1;
-        }
-        applied.push(intent.clone());
-        let equity = ledger.equity(step_marks);
+        replay.closed_at_stops(step_marks, u64::try_from(i).unwrap_or(u64::MAX));
+        replay.apply(intent, step_marks);
+        let equity = replay.ledger.equity(step_marks);
         peak = peak.max(equity);
         max_drawdown = max_drawdown.max(peak - equity);
     }
 
-    let ending = marks.last().map_or(starting_cash, |m| ledger.equity(m));
+    let ending = marks
+        .last()
+        .map_or(starting_cash, |m| replay.ledger.equity(m));
 
     ShadowResult {
         version,
-        trades: applied.len(),
+        trades: replay.fills,
         starting_equity: starting_cash,
         ending_equity: ending,
         pnl: ending - starting_cash,
         max_drawdown,
-        intended: applied,
-        edge_pnl,
-        edge_exits,
+        intended: replay.applied,
+        edge_pnl: replay.edge_pnl,
+        edge_exits: replay.edge_exits,
     }
 }
 
