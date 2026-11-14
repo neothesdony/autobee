@@ -77,12 +77,33 @@ pub trait Judge: Send + Sync {
 
 #[derive(Debug, Clone, Default)]
 pub struct Perception {
+    /// The label the judge chose: `"opportunity"` or `"no_edge"`.
+    pub label: String,
     /// P("opportunity"), 0..1.
     pub opportunity: f64,
+    /// `P(label)` — the probability of the answer actually given. This is what
+    /// a veto may read: `confidence` below is a shape of the whole
+    /// distribution, not a probability of being right.
+    pub answer_confidence: f64,
     /// Probability assigned to the winning label, 0..1.
+    ///
+    /// For a Laya `choice` this is `1 - H(p) / log(k)`: how concentrated the
+    /// distribution is, not `max(p)`. Recorded, never gated on.
     pub confidence: f64,
-    /// `["opportunity"]` when the opportunity probability clears the gate.
+    /// `["opportunity"]` unless the reading vetoes.
     pub flags: Vec<String>,
+}
+
+impl Perception {
+    /// True when this reading is a confident "no edge".
+    ///
+    /// Both halves are required. The label must be `no_edge`, and its own
+    /// probability must clear the gate; a 0.5/0.5 reading never vetoes at any
+    /// gate above 0.5, because a coin flip is not a screening result.
+    #[must_use]
+    pub fn vetoes(&self, gate: f64) -> bool {
+        self.label == "no_edge" && self.answer_confidence >= gate
+    }
 }
 
 /// What the judge made of one coin's headlines.
@@ -252,21 +273,34 @@ pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Option<Pe
                         0.0
                     }
                 });
+            // The probability of the answer actually given. A missing entry is
+            // 0.0, so a response that omits the winner cannot veto on a
+            // certainty it never stated.
+            let answer_confidence = choice
+                .probabilities
+                .get(&choice.label)
+                .copied()
+                .unwrap_or(0.0);
+            let vetoes = choice.label == "no_edge" && answer_confidence >= gate;
             let perception = Perception {
+                label: choice.label.clone(),
                 opportunity,
+                answer_confidence,
                 confidence: choice.confidence,
-                flags: if opportunity >= gate {
-                    vec!["opportunity".into()]
-                } else {
+                flags: if vetoes {
                     Vec::new()
+                } else {
+                    vec!["opportunity".into()]
                 },
             };
             tracing::debug!(
                 target: crate::agent::brain::BRAIN_LOG_TARGET,
-                label = %choice.label,
+                label = %perception.label,
+                answer_confidence,
                 confidence = choice.confidence,
                 opportunity,
                 gate,
+                vetoes,
                 probabilities = ?choice.probabilities,
                 flags = ?perception.flags,
                 "perception result"
@@ -610,6 +644,63 @@ mod tests {
         let perception = perceive(&judge, "equity=100", 0.5).await.unwrap();
         assert!((perception.opportunity - 0.85).abs() < 1e-9);
         assert_eq!(perception.flags, vec!["opportunity"]);
+    }
+
+    /// A 0.5/0.5 reading is not a screening result. It is the judge saying it
+    /// cannot tell, and a gate that acts on it spends a deep loop on a coin
+    /// flip.
+    #[tokio::test]
+    async fn a_coin_flip_does_not_veto() {
+        let judge = FakeJudge {
+            choice: Some(choice(
+                "no_edge",
+                0.0,
+                &[("opportunity", 0.5), ("no_edge", 0.5)],
+            )),
+            ..Default::default()
+        };
+        let perception = perceive(&judge, "equity=100", 0.7).await.unwrap();
+        assert!(!perception.vetoes(0.7));
+    }
+
+    #[tokio::test]
+    async fn a_confident_no_edge_vetoes() {
+        let judge = FakeJudge {
+            choice: Some(choice(
+                "no_edge",
+                0.8,
+                &[("opportunity", 0.1), ("no_edge", 0.9)],
+            )),
+            ..Default::default()
+        };
+        let perception = perceive(&judge, "equity=100", 0.7).await.unwrap();
+        assert!(perception.vetoes(0.7));
+        assert!((perception.answer_confidence - 0.9).abs() < 1e-9);
+        assert_eq!(perception.label, "no_edge");
+    }
+
+    #[tokio::test]
+    async fn an_opportunity_winner_never_vetoes() {
+        let judge = FakeJudge {
+            choice: Some(choice(
+                "opportunity",
+                0.99,
+                &[("opportunity", 1.0), ("no_edge", 0.0)],
+            )),
+            ..Default::default()
+        };
+        assert!(!perceive(&judge, "equity=100", 0.7).await.unwrap().vetoes(0.7));
+    }
+
+    /// A response that omits the winning label's probability cannot be read as
+    /// a confident one: absence is not evidence of certainty.
+    #[tokio::test]
+    async fn a_reader_that_omits_the_winner_probability_does_not_veto() {
+        let judge = FakeJudge {
+            choice: Some(choice("no_edge", 0.9, &[("opportunity", 0.1)])),
+            ..Default::default()
+        };
+        assert!(!perceive(&judge, "equity=100", 0.7).await.unwrap().vetoes(0.7));
     }
 
     /// The judge ranks the candidates and reads the direction of the ones
