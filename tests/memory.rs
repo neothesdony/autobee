@@ -1167,3 +1167,21 @@ fn the_gate_summary_counts_veto_kinds_and_filters_mode() {
     assert_eq!(gate.range_veto, 1);
     assert_eq!(gate.quorum_veto, 1);
 }
+
+#[test]
+fn a_shadow_window_written_before_the_book_fields_still_loads() {
+    use autobees::agent::evolution::ShadowWindow;
+
+    let m = mem();
+    // The shape an older build wrote: no start book, no fidelity, no
+    // timestamps, no fill costs. It must load so the loop can refuse it
+    // deliberately rather than losing it to a parse error.
+    let legacy = r#"{"version":7,"body":"old body","max":25,"decisions":3,
+        "live":[],"live_marks":[],"cand":[],"cand_marks":[],"fee_bps":4}"#;
+    m.set_meta_mode("evolution:shadow", legacy).expect("seed");
+
+    let back: ShadowWindow = m.load_shadow().expect("a legacy window loads");
+    assert_eq!(back.version, 7);
+    assert_eq!(back.decisions, 3);
+    assert!(!back.is_current_fidelity(), "it is refused, not evaluated");
+}

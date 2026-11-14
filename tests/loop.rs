@@ -5061,3 +5061,29 @@ async fn an_unreadable_1h_feed_refuses_a_long() {
         "{vetoes:?}"
     );
 }
+
+#[tokio::test]
+async fn an_old_shadow_window_is_restarted_not_evaluated() {
+    use autobees::agent::evolution::ShadowWindow;
+
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    // A window recorded before the replay rules changed: no fidelity stamp,
+    // so evaluating it would compare two different rule sets.
+    let mut window = ShadowWindow::new(9, "candidate body", 2);
+    window.fidelity = 0;
+    memory.save_shadow(Some(&window)).unwrap();
+
+    let maker = QueueMaker(Mutex::new(VecDeque::from([QueenDecision::hold("nothing")])));
+    let queen = build(memory.clone(), Box::new(maker), Arc::new(NoopExec), true);
+    *queen.shadow.lock().await = Some(window);
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(queen.shadow.lock().await.is_none(), "the stale window was dropped");
+    assert!(memory.load_shadow().is_none(), "and cleared from the store");
+    let log = memory.recent_journal(20, None).unwrap();
+    assert!(
+        log.iter().any(|e| e.text.contains("shadow restart")),
+        "the restart is journalled"
+    );
+}

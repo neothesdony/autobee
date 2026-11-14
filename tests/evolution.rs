@@ -591,3 +591,73 @@ fn a_stop_close_is_attributed_to_the_edge_that_opened_it() {
     );
     assert_eq!(result.edge_exits.get(&EdgeClass::Trend).copied(), Some(1));
 }
+
+#[test]
+fn a_seeded_window_books_the_close_of_a_position_it_started_with() {
+    use autobees::agent::evolution::ShadowWindow;
+    use autobees::ledger::{Ledger, Position};
+
+    let mut start = Ledger {
+        cash: Decimal::from(1_000),
+        ..Ledger::default()
+    };
+    start.positions.insert(
+        "BTCUSDT".into(),
+        Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::from(10),
+            entry: Decimal::from(100),
+            leverage: 1.0,
+            stop_px: Some(Decimal::from(90)),
+            take_profit_px: None,
+        },
+    );
+    start.reindex_margin();
+
+    let close = intent_at(Action::Close, "BTCUSDT", None);
+    let hold = intent_at(Action::Hold, "BTCUSDT", None);
+    let mut window = ShadowWindow::new(1, "body", 2).seeded_with(&start, 0);
+    window.record(
+        &QueenDecision {
+            actions: vec![close],
+            rationale: "close".into(),
+        },
+        &QueenDecision {
+            actions: vec![hold.clone()],
+            rationale: "hold".into(),
+        },
+        &step(110),
+    );
+    window.record(
+        &QueenDecision {
+            actions: vec![hold.clone()],
+            rationale: "hold".into(),
+        },
+        &QueenDecision {
+            actions: vec![hold],
+            rationale: "hold".into(),
+        },
+        &step(100),
+    );
+
+    let (live, cand) = window.evaluate(Decimal::from(1_000));
+    // The position started the window, so the close realises +100 in both
+    // books. A replay that starts flat skips it and reports zero.
+    assert_eq!(live.pnl, Decimal::from(100), "the seeded close books");
+    assert_eq!(cand.pnl, Decimal::from(0), "the candidate held");
+}
+
+#[test]
+fn a_window_from_before_the_rules_changed_is_not_current() {
+    use autobees::agent::evolution::ShadowWindow;
+
+    assert!(
+        !ShadowWindow::default().is_current_fidelity(),
+        "a window written before the stamp has no fidelity"
+    );
+    assert!(
+        ShadowWindow::new(1, "body", 5).is_current_fidelity(),
+        "a new window is current"
+    );
+}

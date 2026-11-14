@@ -160,6 +160,7 @@ fn realised(
 struct Replay {
     ledger: Ledger,
     model: crate::agent::book::PaperModel,
+    lots: HashMap<String, Decimal>,
     edges: HashMap<String, EdgeClass>,
     applied: Vec<QueenIntent>,
     edge_pnl: HashMap<EdgeClass, Decimal>,
@@ -169,13 +170,11 @@ struct Replay {
 }
 
 impl Replay {
-    fn new(cash: Decimal, model: crate::agent::book::PaperModel) -> Self {
+    fn new(book: Ledger, model: crate::agent::book::PaperModel, lots: HashMap<String, Decimal>) -> Self {
         Self {
-            ledger: Ledger {
-                cash,
-                ..Ledger::default()
-            },
+            ledger: book,
             model,
+            lots,
             edges: HashMap::new(),
             applied: Vec::new(),
             edge_pnl: HashMap::new(),
@@ -190,7 +189,7 @@ impl Replay {
     /// window stores one mark map per decision, and the drawdown it reports
     /// is sampled on the same decisions, so a finer stop path would make the
     /// loss curve more precise than the metric that consumes it.
-    fn closed_at_stops(&mut self, marks: &HashMap<String, Decimal>, seq: u64) {
+    fn closed_at_stops(&mut self, marks: &HashMap<String, Decimal>, seq: u64, _at: i64) {
         let breached: Vec<(String, Decimal)> = self
             .ledger
             .positions
@@ -207,7 +206,8 @@ impl Replay {
             };
             let id = format!("abr{seq}-{symbol}");
             let req = crate::agent::guard::close_order(&pos, mark, id);
-            let Ok(fill) = crate::agent::book::paper_fill(&req, mark, None, self.model) else {
+            let lot = self.lots.get(&symbol).copied();
+            let Ok(fill) = crate::agent::book::paper_fill(&req, mark, lot, self.model) else {
                 continue;
             };
             let (pnl, reducing) = realised(&self.ledger, &symbol, fill.side, fill.qty, fill.price);
@@ -257,7 +257,8 @@ impl Replay {
         else {
             return;
         };
-        let Ok(fill) = crate::agent::book::paper_fill(&req, mark, None, self.model) else {
+        let lot = self.lots.get(&coin).copied();
+        let Ok(fill) = crate::agent::book::paper_fill(&req, mark, lot, self.model) else {
             return;
         };
         let (pnl, reducing) = realised(&self.ledger, &coin, fill.side, fill.qty, fill.price);
@@ -291,23 +292,50 @@ pub fn shadow_run_with_fees(
     starting_cash: Decimal,
     fee_bps: Decimal,
 ) -> ShadowResult {
-    let mut replay = Replay::new(
-        starting_cash,
+    let intents = &intents[..intents.len().min(trades)];
+    replay_on(
+        version,
+        intents,
+        marks,
+        &[],
+        &Ledger {
+            cash: starting_cash,
+            ..Ledger::default()
+        },
         crate::agent::book::PaperModel {
             fee_bps,
-            // The replay has no slippage setting of its own. Zero keeps it
-            // consistent with the fee-only contract `shadow_run` documents.
             slip_bps: Decimal::ZERO,
         },
-    );
+        &HashMap::new(),
+    )
+}
+
+/// Replay intents against marks, starting from `start`.
+///
+/// `at` is the decision time of each intent, used by the exit floor to know
+/// how long a position has been held; a missing entry means unknown, and the
+/// window start stands in.
+#[allow(clippy::implicit_hasher, clippy::too_many_arguments)]
+fn replay_on(
+    version: u32,
+    intents: &[QueenIntent],
+    marks: &[HashMap<String, Decimal>],
+    at: &[i64],
+    start: &Ledger,
+    model: crate::agent::book::PaperModel,
+    lots: &HashMap<String, Decimal>,
+) -> ShadowResult {
+    let starting_cash = start.cash;
+    let mut replay = Replay::new(start.clone(), model, lots.clone());
     let mut peak = starting_cash;
     let mut max_drawdown = Decimal::ZERO;
 
-    for (i, intent) in intents.iter().take(trades).enumerate() {
+    for (i, intent) in intents.iter().enumerate() {
         let Some(step_marks) = marks.get(i) else {
             continue;
         };
-        replay.closed_at_stops(step_marks, u64::try_from(i).unwrap_or(u64::MAX));
+        let closed = at.get(i).copied().unwrap_or(0);
+        replay.closed_at_stops(step_marks, u64::try_from(i).unwrap_or(u64::MAX), closed);
         replay.apply(intent, step_marks);
         let equity = replay.ledger.equity(step_marks);
         peak = peak.max(equity);
@@ -382,8 +410,14 @@ pub fn evolution_due(
     cadence_due(closed, every, min_closed) || supersede_due(brier, threshold, samples, min_samples)
 }
 
+/// The replay-rules version a window was recorded under.
+///
+/// A window written by an older build is refused rather than evaluated: half
+/// a window under one rule set and half under another is not a measurement.
+pub const FIDELITY: u8 = 1;
+
 /// A forward A/B window: each decision is recorded for the live and candidate
-/// playbooks, then both are replayed on the same marks.
+/// playbooks, then both are replayed on the same marks from the same book.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ShadowWindow {
     pub version: i64,
@@ -398,6 +432,30 @@ pub struct ShadowWindow {
     /// without fees overstates both books equally, but the candidate trades
     /// more often, so the difference is not neutral.
     pub fee_bps: Decimal,
+    /// The slippage the paper path charges per side, in basis points.
+    #[serde(default)]
+    pub slip_bps: Decimal,
+    /// The venue's step size per symbol, so a replayed fill rounds the way
+    /// the paper path rounds.
+    #[serde(default)]
+    pub lot_sizes: HashMap<String, Decimal>,
+    /// The book both sides start from. A flat book is the default; a window
+    /// that opens with live positions must start from them, or the close of
+    /// a position the engine actually held is skipped by the replay.
+    #[serde(default)]
+    pub start: Ledger,
+    /// When the window opened, in unix seconds. `0` means unknown.
+    #[serde(default)]
+    pub start_at: i64,
+    /// Which rule set recorded this window.
+    #[serde(default)]
+    pub fidelity: u8,
+    /// When each recorded intent was decided, parallel to `live_marks`.
+    #[serde(default)]
+    pub live_at: Vec<i64>,
+    /// When each recorded intent was decided, parallel to `cand_marks`.
+    #[serde(default)]
+    pub cand_at: Vec<i64>,
 }
 
 impl ShadowWindow {
@@ -406,6 +464,7 @@ impl ShadowWindow {
             version,
             body: body.into(),
             max: max.max(1),
+            fidelity: FIDELITY,
             ..Self::default()
         }
     }
@@ -414,6 +473,33 @@ impl ShadowWindow {
     pub fn with_fee_bps(mut self, fee_bps: Decimal) -> Self {
         self.fee_bps = fee_bps;
         self
+    }
+
+    #[must_use]
+    pub fn with_slip_bps(mut self, slip_bps: Decimal) -> Self {
+        self.slip_bps = slip_bps;
+        self
+    }
+
+    #[must_use]
+    pub fn with_lot_sizes(mut self, lot_sizes: HashMap<String, Decimal>) -> Self {
+        self.lot_sizes = lot_sizes;
+        self
+    }
+
+    /// Start both books from the book the engine actually holds.
+    #[must_use]
+    pub fn seeded_with(mut self, ledger: &Ledger, at: i64) -> Self {
+        self.start = ledger.clone();
+        self.start_at = at;
+        self
+    }
+
+    /// True when this window was recorded under the rules the replay uses
+    /// now. A window from an older build is discarded, not compared.
+    #[must_use]
+    pub fn is_current_fidelity(&self) -> bool {
+        self.fidelity == FIDELITY
     }
 
     pub fn is_full(&self) -> bool {
@@ -426,13 +512,16 @@ impl ShadowWindow {
         cand: &QueenDecision,
         marks: &HashMap<String, Decimal>,
     ) {
+        let now = chrono::Utc::now().timestamp();
         for intent in &live.actions {
             self.live.push(intent.clone());
             self.live_marks.push(marks.clone());
+            self.live_at.push(now);
         }
         for intent in &cand.actions {
             self.cand.push(intent.clone());
             self.cand_marks.push(marks.clone());
+            self.cand_at.push(now);
         }
         // Only a cycle either book acted on is a decision the window can
         // judge. Two identical holds carry no divergence, and counting them
@@ -443,23 +532,36 @@ impl ShadowWindow {
         }
     }
 
+    /// Replay both sides from the window's starting book.
     pub fn evaluate(&self, start_cash: Decimal) -> (ShadowResult, ShadowResult) {
         let version = u32::try_from(self.version).unwrap_or(0);
-        let live = shadow_run_with_fees(
+        let mut start = self.start.clone();
+        if start.cash.is_zero() {
+            // A window recorded before the book was carried starts flat, as
+            // it did then.
+            start.cash = start_cash;
+        }
+        let model = crate::agent::book::PaperModel {
+            fee_bps: self.fee_bps,
+            slip_bps: self.slip_bps,
+        };
+        let live = replay_on(
             version,
-            self.live.len(),
             &self.live,
             &self.live_marks,
-            start_cash,
-            self.fee_bps,
+            &self.live_at,
+            &start,
+            model,
+            &self.lot_sizes,
         );
-        let cand = shadow_run_with_fees(
+        let cand = replay_on(
             version,
-            self.cand.len(),
             &self.cand,
             &self.cand_marks,
-            start_cash,
-            self.fee_bps,
+            &self.cand_at,
+            &start,
+            model,
+            &self.lot_sizes,
         );
         (live, cand)
     }

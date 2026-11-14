@@ -132,6 +132,9 @@ pub struct LoopConfig {
     /// The paper fee rate in basis points. The shadow replay uses it so both
     /// books are compared net of the same fees the live path pays.
     pub sim_fee_bps: Decimal,
+    /// The paper slippage per side, in basis points. The shadow replay uses
+    /// it so both books are filled at the cost the paper path pays.
+    pub sim_slip_bps: Decimal,
     pub perception_gate: f64,
     /// How often a live engine reconciles its book with the venue.
     pub reconcile_secs: u64,
@@ -175,6 +178,7 @@ impl Default for LoopConfig {
             start_cash: Decimal::from(10_000),
             playbook_export_dir: std::path::PathBuf::from("data/playbook"),
             sim_fee_bps: Decimal::from(4),
+            sim_slip_bps: Decimal::from(2),
             perception_gate: 0.5,
             reconcile_secs: 300,
         }
@@ -2030,6 +2034,27 @@ impl QueenLoop {
 
     async fn maybe_evolve(&self, marks: &HashMap<String, Decimal>, live: &QueenDecision) {
         let (closed, samples, brier) = self.evolution_inputs();
+        // A window recorded under rules the replay no longer uses is not a
+        // measurement: half of it was booked one way and half another. Drop
+        // it and say so, rather than evaluating a mixed book.
+        let stale = self
+            .shadow
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|window| !window.is_current_fidelity());
+        if stale {
+            tracing::debug!("shadow window restarted: the replay rules changed");
+            let _ = self.memory.append_journal(
+                "playbook_change",
+                None,
+                "shadow restart: the replay rules changed",
+                "auto",
+                None,
+            );
+            *self.shadow.lock().await = None;
+            let _ = self.memory.save_shadow(None);
+        }
         let idle = self.shadow.lock().await.is_none();
 
         if idle
@@ -2078,8 +2103,30 @@ impl QueenLoop {
             let _ = self
                 .memory
                 .set_meta_mode("evolution:last_closed", &closed.to_string());
+            // Both books start from the book the engine holds, and the
+            // window carries the paper path's costs and the venue's steps so
+            // a replayed fill matches a paper fill.
+            let start = self.ledger.read().await.clone();
+            let mut lot_sizes = HashMap::new();
+            if let Some(venue) = &self.venue {
+                let mut coins = self.cfg.watchlist.clone();
+                for symbol in start.positions.keys() {
+                    if !coins.contains(symbol) {
+                        coins.push(symbol.clone());
+                    }
+                }
+                for coin in coins {
+                    let lot = venue.lot_size(&coin);
+                    if lot > Decimal::ZERO {
+                        lot_sizes.insert(coin, lot);
+                    }
+                }
+            }
             let window = evolution::ShadowWindow::new(version, body, self.cfg.shadow_trades)
-                .with_fee_bps(self.cfg.sim_fee_bps);
+                .with_fee_bps(self.cfg.sim_fee_bps)
+                .with_slip_bps(self.cfg.sim_slip_bps)
+                .with_lot_sizes(lot_sizes)
+                .seeded_with(&start, chrono::Utc::now().timestamp());
             tracing::debug!(
                 version,
                 shadow_trades = self.cfg.shadow_trades,
