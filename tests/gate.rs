@@ -154,7 +154,7 @@ async fn gate_skips_deep_loop_on_confident_no_edge() {
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
-/// A reading below the gate is not a veto. P(no_edge) = 0.69 at a 0.70 gate
+/// A reading below the gate is not a veto. `P(no_edge) = 0.69` at a 0.70 gate
 /// is a coin the judge leans against but will not call.
 #[tokio::test]
 async fn a_moderate_no_edge_reading_reaches_the_deep_loop() {
@@ -252,7 +252,7 @@ async fn gate_does_not_skip_a_scheduled_review() {
 }
 
 /// The confirm call is what makes a veto a reading rather than a coincidence.
-/// The same state, encoded the other way round, must also say no_edge.
+/// The same state, encoded the other way round, must also say `no_edge`.
 #[tokio::test]
 async fn a_veto_needs_both_encodings_to_agree() {
     let calls = Arc::new(AtomicUsize::new(0));

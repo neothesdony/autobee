@@ -157,11 +157,14 @@ _Avoid_: signal, event, wake
 
 **Perception**:
 One single-shot judgement of whether there is an opportunity at all, taken before any deliberation.
+It reads a structured snapshot — account, marks, structure, funding and headlines — never a
+formatted map.
 _Avoid_: sensing, screening, sentiment
 
 **Perception gate**:
-The probability threshold below which a flat, unscheduled tick is skipped without a decision. The
-only gate that can prevent the Queen from being asked.
+The `no_edge` label's own probability threshold. A veto stands only when the same judge answers
+`no_edge` above the gate twice, over two encodings of the same state; a failure or a disagreement
+reaches the deep loop. The only gate that can prevent the Queen from being asked.
 _Avoid_: gate, filter
 
 **Decision**:
@@ -179,7 +182,8 @@ An owner-initiated stop on new decisions. Positions keep their protection while 
 _Avoid_: halt, kill switch
 
 **Perception-gate skip**:
-A tick that never reached the Queen because perception found no opportunity.
+A tick that never reached the Queen because perception found no opportunity. A skip needs a confirmed
+reading.
 _Avoid_: skip, hold, filtered cycle
 
 **Engine hold**:

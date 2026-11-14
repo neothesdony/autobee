@@ -79,6 +79,7 @@ impl PerceptionState {
 }
 
 /// Reduce the book, marks, tape and feed to the snapshot the judge reads.
+#[allow(clippy::implicit_hasher)]
 #[must_use]
 pub fn build_state(
     equity: Decimal,
@@ -110,10 +111,9 @@ pub fn build_state(
     marks.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut tape = tape;
-    tape.sort_by(|a, b| a.coin.cmp(&b.coin));
-
+    tape.sort_by_key(|row| row.coin.clone());
     let mut headlines: Vec<&Headline> = news.iter().collect();
-    headlines.sort_by(|a, b| b.ts.cmp(&a.ts));
+    headlines.sort_by_key(|headline| std::cmp::Reverse(headline.ts));
     let titles = headlines
         .into_iter()
         .take(max_headlines)
