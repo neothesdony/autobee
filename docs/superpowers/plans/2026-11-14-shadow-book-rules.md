@@ -46,12 +46,12 @@
 
 Steps:
 
-- [ ] Write `src/agent/book.rs` with `paper_fill` and its unit test first (RED because it does not exist), then the moved items: `client_order_id`, `floor_to`, `to_order`, `apply_exit` (was `book_exit`), `record_exit` (was `book_applied`), `thesis_edge`.
-- [ ] `paper_fill(side, qty, mark, lot, fee_bps, slip_bps) -> Result<Fill, String>` must reproduce `SimExecutor::place`'s arithmetic exactly: price = mark ± slippage, quantity floored to `lot`, fee = notional × bps, and the same two refusals (non-positive price, quantity below the step).
-- [ ] Make `SimExecutor::place` delegate to `book::paper_fill`; delete the duplicated arithmetic.
-- [ ] Update callers and move `loop.rs`'s `TestVenue` + `an_order_that_rounds_to_zero_is_refused` into `book.rs` tests.
-- [ ] Expected: `cargo test --all-targets` → same pass count as baseline, 0 failed; `cargo clippy --all-targets` → no new warnings.
-- [ ] Commit: `refactor(book): one module owns the intent-to-book rules`.
+- [x] Write `src/agent/book.rs` with `paper_fill` and its unit test first (RED because it does not exist), then the moved items: `client_order_id`, `floor_to`, `to_order`, `apply_exit` (was `book_exit`), `record_exit` (was `book_applied`), `thesis_edge`.
+- [x] `paper_fill(side, qty, mark, lot, fee_bps, slip_bps) -> Result<Fill, String>` must reproduce `SimExecutor::place`'s arithmetic exactly: price = mark ± slippage, quantity floored to `lot`, fee = notional × bps, and the same two refusals (non-positive price, quantity below the step).
+- [x] Make `SimExecutor::place` delegate to `book::paper_fill`; delete the duplicated arithmetic.
+- [x] Update callers and move `loop.rs`'s `TestVenue` + `an_order_that_rounds_to_zero_is_refused` into `book.rs` tests.
+- [x] Expected: `cargo test --all-targets` → same pass count as baseline, 0 failed; `cargo clippy --all-targets` → no new warnings.
+- [x] Commit: `refactor(book): one module owns the intent-to-book rules`.
 
 ### Task 2: The replay books by the rules
 
@@ -66,13 +66,13 @@ Steps:
 
 Steps:
 
-- [ ] RED: `tests/evolution.rs` — a stop is honoured (`open` at 100 with stop 90, a later mark of 89 books a close at 89, PnL negative, position flat).
-- [ ] RED: a trim is sized at the mark, not the entry (open at 100, mark 50, trim 500 → 10 units, not 5).
-- [ ] RED: `trades` counts a stop close as well as intent fills.
-- [ ] RED: a stop that is never breached books nothing.
-- [ ] GREEN: implement `apply_intent` / `apply_stop` over `to_order` + `paper_fill` + `ledger.apply_fill`; `shadow_run_with_fees` keeps its signature and calls them.
-- [ ] Expected: `cargo test --all-targets` green; the five existing `shadow_run` cases still pass unchanged.
-- [ ] Commit: `fix(eval): the shadow replay obeys the stop and the mark`.
+- [x] RED: `tests/evolution.rs` — a stop is honoured (`open` at 100 with stop 90, a later mark of 89 books a close at 89, PnL negative, position flat).
+- [x] RED: a trim is sized at the mark, not the entry (open at 100, mark 50, trim 500 → 10 units, not 5).
+- [x] RED: `trades` counts a stop close as well as intent fills.
+- [x] RED: a stop that is never breached books nothing.
+- [x] GREEN: implement `apply_intent` / `apply_stop` over `to_order` + `paper_fill` + `ledger.apply_fill`; `shadow_run_with_fees` keeps its signature and calls them.
+- [x] Expected: `cargo test --all-targets` green; the five existing `shadow_run` cases still pass unchanged.
+- [x] Commit: `fix(eval): the shadow replay obeys the stop and the mark`.
 
 ### Task 3: Seed, stamp, and refuse a stale window
 
@@ -87,12 +87,12 @@ Steps:
 
 Steps:
 
-- [ ] RED: a window seeded with a live position books that position's close (today it is skipped), and both books start from the same book.
-- [ ] RED: a window whose fidelity is missing or older evaluates to nothing and `maybe_evolve` clears it with a `shadow restart` journal row.
-- [ ] RED: a window round-trips through the meta row with the new fields, and one written before them still loads (`#[serde(default)]`).
-- [ ] GREEN: implement; `maybe_evolve` seeds from `self.ledger` + `marks` and stamps `FIDELITY`.
-- [ ] Expected: `cargo test --all-targets` green.
-- [ ] Commit: `feat(eval): seed the shadow window and version its rules`.
+- [x] RED: a window seeded with a live position books that position's close (today it is skipped), and both books start from the same book.
+- [x] RED: a window whose fidelity is missing or older evaluates to nothing and `maybe_evolve` clears it with a `shadow restart` journal row.
+- [x] RED: a window round-trips through the meta row with the new fields, and one written before them still loads (`#[serde(default)]`).
+- [x] GREEN: implement; `maybe_evolve` seeds from `self.ledger` + `marks` and stamps `FIDELITY`.
+- [x] Expected: `cargo test --all-targets` green.
+- [x] Commit: `feat(eval): seed the shadow window and version its rules`.
 
 ### Task 4: The exit floor becomes book mechanics
 
@@ -107,11 +107,11 @@ Steps:
 
 Steps:
 
-- [ ] RED: a positioned coin with no open thesis is still held to the floor (today the `if let Some(thesis)` skips it).
-- [ ] RED: the replay vetoes the same close the live path vetoes.
-- [ ] GREEN: move the call; pass `held_hours` from the thesis live and from the intent timestamps in the replay.
-- [ ] Expected: `cargo test --all-targets` green; `cargo clippy --all-targets` clean.
-- [ ] Commit: `fix(exit): the profit floor is book mechanics, not a thesis branch`.
+- [x] RED: a positioned coin with no open thesis is still held to the floor (today the `if let Some(thesis)` skips it).
+- [x] RED: the replay vetoes the same close the live path vetoes.
+- [x] GREEN: move the call; pass `held_hours` from the thesis live and from the intent timestamps in the replay.
+- [x] Expected: `cargo test --all-targets` green; `cargo clippy --all-targets` clean.
+- [x] Commit: `fix(exit): the profit floor is book mechanics, not a thesis branch`.
 
 ## Review Focus
 

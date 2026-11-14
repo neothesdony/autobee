@@ -220,8 +220,11 @@ impl Replay {
             };
             let id = format!("abr{seq}-{symbol}");
             let req = crate::agent::guard::close_order(&pos, mark, id);
-            let lot = self.lots.get(&symbol).copied();
-            let Ok(fill) = crate::agent::book::paper_fill(&req, mark, lot, self.model) else {
+            // A stop closes the whole position. Flooring that quantity to the
+            // venue step would leave dust that the next decision stops again,
+            // and the replay has no reconcile to clear it, so the close is
+            // the position's own size.
+            let Ok(fill) = crate::agent::book::paper_fill(&req, mark, None, self.model) else {
                 continue;
             };
             let (pnl, reducing) = realised(&self.ledger, &symbol, fill.side, fill.qty, fill.price);
@@ -289,7 +292,13 @@ impl Replay {
         else {
             return;
         };
-        let lot = self.lots.get(&coin).copied();
+        // A close is the whole position for the same reason a stop is; a
+        // trim is a size the venue has to be able to express.
+        let lot = if intent.action == Action::Close {
+            None
+        } else {
+            self.lots.get(&coin).copied()
+        };
         let Ok(fill) = crate::agent::book::paper_fill(&req, mark, lot, self.model) else {
             return;
         };
@@ -547,6 +556,23 @@ impl ShadowWindow {
         self
     }
 
+    /// Record the venue's step size for any coin it has not seen yet.
+    ///
+    /// The window opens with the watchlist and the held coins, but the Queen
+    /// may name a coin nobody held, and a replayed fill for it must round the
+    /// way a paper fill rounds.
+    pub fn learn_lots(&mut self, venue: &dyn crate::agent::validate::VenueView, coins: &[String]) {
+        for coin in coins {
+            if self.lot_sizes.contains_key(coin) {
+                continue;
+            }
+            let lot = venue.lot_size(coin);
+            if lot > Decimal::ZERO {
+                self.lot_sizes.insert(coin.clone(), lot);
+            }
+        }
+    }
+
     /// True when this window was recorded under the rules the replay uses
     /// now. A window from an older build is discarded, not compared.
     #[must_use]
@@ -588,9 +614,13 @@ impl ShadowWindow {
     pub fn evaluate(&self, start_cash: Decimal) -> (ShadowResult, ShadowResult) {
         let version = u32::try_from(self.version).unwrap_or(0);
         let mut start = self.start.clone();
-        if start.cash.is_zero() {
-            // A window recorded before the book was carried starts flat, as
-            // it did then.
+        // A window recorded before the book was carried starts flat, as it
+        // did then. A seeded book keeps its cash even when that cash is zero:
+        // an account fully in positions can hold none, and repricing it to the
+        // configured starting balance would compute the window on a book that
+        // does not exist.
+        let seeded = self.start_at > 0 || !self.start.positions.is_empty();
+        if !seeded {
             start.cash = start_cash;
         }
         let model = crate::agent::book::PaperModel {

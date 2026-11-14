@@ -683,6 +683,10 @@ async fn evolution_promotes_a_better_candidate() {
         },
     );
 
+    // A booted account holds its starting cash; the shadow window is seeded
+    // from the book, so a zero-cash ledger would give the drawdown tolerance
+    // no account to be a fraction of.
+    queen.ledger.write().await.cash = Decimal::from(10_000);
     queen
         .marks
         .write()
@@ -735,6 +739,7 @@ async fn a_queen_proposal_is_not_active_until_the_shadow_completes() {
             ..LoopConfig::default()
         },
     );
+    queen.ledger.write().await.cash = Decimal::from(10_000);
     queen.marks.write().await.insert("BTCUSDT".into(), Decimal::from(100));
     queen.cycle(&StubVenue, Decimal::from(10_000)).await;
 

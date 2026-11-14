@@ -2053,7 +2053,9 @@ impl QueenLoop {
                 None,
             );
             *self.shadow.lock().await = None;
-            let _ = self.memory.save_shadow(None);
+            if let Err(err) = self.memory.save_shadow(None) {
+                tracing::warn!(error = %err, "stale shadow window not cleared");
+            }
         }
         let idle = self.shadow.lock().await.is_none();
 
@@ -2133,7 +2135,9 @@ impl QueenLoop {
                 shadow_trades = self.cfg.shadow_trades,
                 "playbook shadow window started"
             );
-            let _ = self.memory.save_shadow(Some(&window));
+            if let Err(err) = self.memory.save_shadow(Some(&window)) {
+                tracing::warn!(version, error = %err, "shadow window not saved");
+            }
             let _ = self.memory.append_journal(
                 "playbook_change",
                 None,
@@ -2164,8 +2168,23 @@ impl QueenLoop {
         let Some(window) = guard.as_mut() else {
             return;
         };
+        // A coin the Queen names for the first time inside the window still
+        // needs the venue's step, or the replay books a size paper refuses.
+        if let Some(venue) = &self.venue {
+            let mut coins: Vec<String> = Vec::new();
+            for decision in [live, &candidate] {
+                for action in &decision.actions {
+                    if let Some(coin) = &action.coin {
+                        coins.push(coin.clone());
+                    }
+                }
+            }
+            window.learn_lots(venue.as_ref(), &coins);
+        }
         window.record(live, &candidate, marks);
-        let _ = self.memory.save_shadow(Some(&*window));
+        if let Err(err) = self.memory.save_shadow(Some(&*window)) {
+            tracing::warn!(error = %err, "shadow window not saved");
+        }
         if !window.is_full() {
             return;
         }
@@ -2257,7 +2276,9 @@ impl QueenLoop {
         }
         *guard = None;
         drop(guard);
-        let _ = self.memory.save_shadow(None);
+        if let Err(err) = self.memory.save_shadow(None) {
+            tracing::warn!(error = %err, "shadow window not cleared");
+        }
 
         let status = if should_promote {
             "promoted"
