@@ -1,0 +1,54 @@
+{
+  "perception": [
+    {
+      "state": "equity=2808.94168881 free_margin=2808.94168881 positions=0 marks={\"BTCUSDT\": 68291.80, \"DOGEUSDT\": 0.064520, \"FXSUSDT\": 0.303400, \"AKEUSDT\": 0.0109131, \"XRPUSDT\": 1.0110, \"PTBUSDT\": 0.0000800, \"ETHUSDT\": 1932.30, \"BNBUSDT\": 631.300, \"IDOLUSDT\": 0.0204100, \"BCHUSDT\": 221.01}",
+      "label": "no_edge",
+      "split": "tune"
+    },
+    {
+      "state": "equity=2808.94168881 free_margin=2808.94168881 positions=0 marks={\"BTCUSDT\": 68310.80, \"DOGEUSDT\": 0.064660, \"FXSUSDT\": 0.303500, \"AKEUSDT\": 0.0116406, \"XRPUSDT\": 1.0121, \"PTBUSDT\": 0.0000800, \"ETHUSDT\": 1930.94, \"BNBUSDT\": 631.250, \"IDOLUSDT\": 0.0203300, \"BCHUSDT\": 222.01}",
+      "label": "no_edge",
+      "split": "tune"
+    },
+    {
+      "state": "equity=2808.94168881 free_margin=2808.94168881 positions=0 marks={\"BTCUSDT\": 68280.30, \"DOGEUSDT\": 0.064560, \"FXSUSDT\": 0.303400, \"AKEUSDT\": 0.0125320, \"XRPUSDT\": 1.0091, \"PTBUSDT\": 0.0000800, \"ETHUSDT\": 1930.36, \"BNBUSDT\": 631.170, \"IDOLUSDT\": 0.0204600, \"BCHUSDT\": 221.86}",
+      "label": "opportunity",
+      "split": "tune"
+    },
+    {
+      "state": "equity=2808.94168881 free_margin=2808.94168881 positions=0 marks={\"BTCUSDT\": 68335.00, \"DOGEUSDT\": 0.064610, \"FXSUSDT\": 0.303500, \"AKEUSDT\": 0.0125575, \"XRPUSDT\": 1.0088, \"PTBUSDT\": 0.0000800, \"ETHUSDT\": 1932.44, \"BNBUSDT\": 631.210, \"IDOLUSDT\": 0.0204600, \"BCHUSDT\": 221.62}",
+      "label": "opportunity",
+      "split": "tune"
+    },
+    {
+      "state": "equity=2808.94168881 free_margin=2808.94168881 positions=0 marks={\"BCHUSDT\": 220.84, \"XRPUSDT\": 1.0063, \"AKEUSDT\": 0.0124044, \"FXSUSDT\": 0.303400, \"IDOLUSDT\": 0.0202400, \"PTBUSDT\": 0.0000800, \"ETHUSDT\": 1928.13, \"BTCUSDT\": 68228.10, \"BNBUSDT\": 630.660, \"DOGEUSDT\": 0.064430}",
+      "label": "opportunity",
+      "split": "tune"
+    },
+    {
+      "state": "equity=2808.94168881 free_margin=2808.94168881 positions=0 marks={\"BCHUSDT\": 220.52, \"XRPUSDT\": 1.0071, \"AKEUSDT\": 0.0120334, \"FXSUSDT\": 0.303500, \"IDOLUSDT\": 0.0203100, \"PTBUSDT\": 0.0000800, \"ETHUSDT\": 1929.60, \"BTCUSDT\": 68323.10, \"BNBUSDT\": 631.490, \"DOGEUSDT\": 0.064380}",
+      "label": "no_edge",
+      "split": "tune"
+    },
+    {
+      "state": "equity=2808.94168881 free_margin=2808.94168881 positions=0 marks={\"BCHUSDT\": 220.52, \"XRPUSDT\": 1.0074, \"AKEUSDT\": 0.0120438, \"FXSUSDT\": 0.303500, \"IDOLUSDT\": 0.0203300, \"PTBUSDT\": 0.0000800, \"ETHUSDT\": 1930.60, \"BTCUSDT\": 68297.40, \"BNBUSDT\": 631.800, \"DOGEUSDT\": 0.064380}",
+      "label": "opportunity",
+      "split": "hold"
+    },
+    {
+      "state": "equity=2808.94168881 free_margin=2808.94168881 positions=0 marks={\"BCHUSDT\": 220.08, \"XRPUSDT\": 1.0051, \"AKEUSDT\": 0.0129740, \"FXSUSDT\": 0.303500, \"IDOLUSDT\": 0.0204100, \"PTBUSDT\": 0.0000800, \"ETHUSDT\": 1926.94, \"BTCUSDT\": 68257.70, \"BNBUSDT\": 631.140, \"DOGEUSDT\": 0.064170}",
+      "label": "opportunity",
+      "split": "hold"
+    },
+    {
+      "state": "equity=2808.94168881 free_margin=2808.94168881 positions=0 marks={\"BCHUSDT\": 216.11, \"XRPUSDT\": 0.9934, \"AKEUSDT\": 0.0130373, \"FXSUSDT\": 0.303500, \"IDOLUSDT\": 0.0205800, \"PTBUSDT\": 0.0000800, \"ETHUSDT\": 1912.47, \"BTCUSDT\": 67167.10, \"BNBUSDT\": 621.190, \"DOGEUSDT\": 0.063210}",
+      "label": "opportunity",
+      "split": "hold"
+    },
+    {
+      "state": "equity=2808.94168881 free_margin=2808.94168881 positions=0 marks={\"BCHUSDT\": 218.26, \"XRPUSDT\": 0.9997, \"AKEUSDT\": 0.0130109, \"FXSUSDT\": 0.303500, \"IDOLUSDT\": 0.0217600, \"PTBUSDT\": 0.0000800, \"ETHUSDT\": 1906.99, \"BTCUSDT\": 67513.40, \"BNBUSDT\": 625.030, \"DOGEUSDT\": 0.063080}",
+      "label": "no_edge",
+      "split": "hold"
+    }
+  ]
+}

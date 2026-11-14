@@ -22,8 +22,34 @@ use typesafe_sdk::{Client, JsonContent, NoulCriteria, Question};
 
 #[derive(Deserialize)]
 struct Data {
+    #[serde(default)]
     guards: Vec<GuardCase>,
+    #[serde(default)]
     contracts: Vec<ContractCase>,
+    #[serde(default)]
+    perception: Vec<PerceptionCase>,
+}
+
+#[derive(Deserialize)]
+struct PerceptionCase {
+    /// The state exactly as the engine sent it.
+    state: String,
+    /// The label the engine's own arithmetic gave that tick: `opportunity`
+    /// when any coin carried two agreeing voting channels (`Allow`),
+    /// `no_edge` when every name read `TooWeak`.
+    label: String,
+    split: String,
+}
+
+/// The perception cases, read from the tracked file so the test and the
+/// binary grade the same set.
+#[cfg(test)]
+fn perception_cases() -> Vec<PerceptionCase> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs/eval/perception.json");
+    let raw = std::fs::read_to_string(&path).expect("docs/eval/perception.json is tracked");
+    let data: Data = serde_json::from_str(&raw).expect("perception.json parses");
+    data.perception
 }
 
 #[derive(Deserialize)]
@@ -383,6 +409,24 @@ fn passes(rows: &[Scored]) -> Option<f64> {
     }
 }
 
+/// Pre-registered for the perception target: the threshold is chosen on tune,
+/// and the holdout must clear 0.85 accuracy and 0.85 AUC. A smaller sample is
+/// a finding, not a pass.
+fn perception_passes(rows: &[Scored]) -> Option<f64> {
+    let tune: Vec<Scored> = rows.iter().filter(|row| !row.holdout).cloned().collect();
+    let hold: Vec<Scored> = rows.iter().filter(|row| row.holdout).cloned().collect();
+    if tune.is_empty() || hold.is_empty() {
+        return None;
+    }
+    let tau = best_threshold(&tune);
+    let (acc_hold, _, _) = accuracy(&hold, tau);
+    if acc_hold >= 0.85 && auc(&hold) >= 0.85 {
+        Some(tau)
+    } else {
+        None
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -506,6 +550,36 @@ async fn main() -> ExitCode {
         }
     }
 
+    // Perception: one state per case, asked exactly as the engine asks it.
+    // The label comes from the engine's own arithmetic, not from the model's
+    // reading; grading the model against itself would measure nothing.
+    let mut perception_rows = Vec::new();
+    for case in &data.perception {
+        let question = Question::choice(
+            "Is there a tradable opportunity right now, or is there no edge?",
+            [
+                ("opportunity".to_string(), None),
+                ("no_edge".to_string(), None),
+            ],
+        );
+        let response = match client
+            .system_one(case.state.clone(), [("q".to_string(), question)])
+            .await
+        {
+            Ok(response) => response,
+            Err(err) => {
+                eprintln!("perception request failed: {err}");
+                return ExitCode::from(1);
+            }
+        };
+        let p = score(&response, "q", &Positive::Label("opportunity".into())).unwrap_or(0.0);
+        perception_rows.push(Scored {
+            p,
+            positive: case.label == "opportunity",
+            holdout: case.split != "tune",
+        });
+    }
+
     let mut winners: Vec<String> = Vec::new();
 
     println!("\n== guards ==");
@@ -532,12 +606,25 @@ async fn main() -> ExitCode {
         }
     }
 
-    let guard_ok = winners.iter().any(|win| win.starts_with("guard:"));
-    let contract_ok = RULES.iter().all(|rule| {
-        winners
-            .iter()
-            .any(|win| win.starts_with(&format!("contract:{}|", rule.key)))
-    });
+    println!("\n== perception ==");
+    if perception_rows.len() < 2 {
+        println!("(no cases)");
+    } else {
+        summarize("perception", &perception_rows);
+        if let Some(tau) = perception_passes(&perception_rows) {
+            winners.push(format!("perception@tau={tau:.2}"));
+        }
+    }
+
+    let guard_ok = data.guards.is_empty() || winners.iter().any(|win| win.starts_with("guard:"));
+    let contract_ok = data.contracts.is_empty()
+        || RULES.iter().all(|rule| {
+            winners
+                .iter()
+                .any(|win| win.starts_with(&format!("contract:{}|", rule.key)))
+        });
+    let perception_ok =
+        data.perception.is_empty() || winners.iter().any(|win| win.starts_with("perception"));
 
     println!(
         "\naccepted: {}",
@@ -558,13 +645,34 @@ async fn main() -> ExitCode {
                 println!("{variant:<40} p={:.2} label={} {}", row.p, row.positive, if row.holdout { "holdout" } else { "tune" });
             }
         }
+        for row in &perception_rows {
+            println!("{:<40} p={:.2} label={} {}", "perception", row.p, row.positive, if row.holdout { "holdout" } else { "tune" });
+        }
     }
 
-    if guard_ok && contract_ok {
+    if guard_ok && contract_ok && perception_ok {
         println!("verdict: PASS — wire the accepted variants");
         ExitCode::SUCCESS
     } else {
         println!("verdict: FAIL — no variant meets the pre-registered rule for every target");
         ExitCode::from(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_perception_cases_carry_both_labels_and_both_splits() {
+        let cases = perception_cases();
+        assert!(cases.iter().any(|case| case.label == "opportunity"));
+        assert!(cases.iter().any(|case| case.label == "no_edge"));
+        assert!(cases.iter().any(|case| case.split == "tune"));
+        assert!(cases.iter().any(|case| case.split == "hold"));
+        assert!(
+            cases.iter().all(|case| !case.state.is_empty()),
+            "every case carries the state the engine sent"
+        );
     }
 }
