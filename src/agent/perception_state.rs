@@ -1,0 +1,372 @@
+//! The state the perception judge reads.
+//!
+//! The gate used to hand the model a `Debug`-formatted `HashMap`, so the
+//! prompt's token order was the map's iteration order — arbitrary, and
+//! different on every process. A fine-tuned checkpoint whose answer depended
+//! on that order flipped between "opportunity" and "no edge" on the same
+//! market. This module builds a typed snapshot instead: every map is a
+//! `BTreeMap`, every decimal is its own text, and `serde_json` produces the
+//! only encoding the gate sends.
+
+use std::collections::{BTreeMap, HashMap};
+
+use rust_decimal::Decimal;
+use serde::Serialize;
+
+use crate::agent::playbook_review::{TapeRow, build_tape};
+use crate::exchange::types::{MarketApi, Side};
+use crate::ledger::Position;
+use crate::market::rss_news::Headline;
+
+/// The account as the judge sees it. Numbers are decimal text, never `f64`.
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountState {
+    pub equity: String,
+    pub free_margin: String,
+    /// Sorted by symbol.
+    pub positions: Vec<HeldPosition>,
+}
+
+/// One open position, reduced to what an opportunity read needs.
+#[derive(Debug, Clone, Serialize)]
+pub struct HeldPosition {
+    pub symbol: String,
+    /// `"long"` or `"short"`.
+    pub side: String,
+    pub qty: String,
+    pub entry: String,
+    pub stop_px: Option<String>,
+    pub leverage: String,
+}
+
+/// The whole screen: what the book holds, where the market is, and what the
+/// tape says about structure, flow and funding for the sensed coins.
+#[derive(Debug, Clone, Serialize)]
+pub struct PerceptionState {
+    pub account: AccountState,
+    /// Mark price per symbol. `BTreeMap` sorts the keys, so the encoding is
+    /// the same whatever order the caller inserted them in.
+    pub marks: BTreeMap<String, String>,
+    /// One row per sensed coin, sorted by symbol.
+    pub tape: Vec<TapeRow>,
+    /// Headline titles, newest first, capped by the caller.
+    pub news: Vec<String>,
+}
+
+impl PerceptionState {
+    /// The one encoding the gate sends.
+    ///
+    /// Deterministic by construction: object keys are sorted (every map is a
+    /// `BTreeMap` and `serde_json` preserves that), and no field is built by
+    /// `Debug`. `PerceptionState` derives `Serialize`, so this cannot fail.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("PerceptionState is infallible")
+    }
+
+    /// The same readings with the two ordered lists reversed.
+    ///
+    /// Used as the gate's encoding probe: a judge that reads the state should
+    /// reach the same verdict when the tape and news are listed the other way
+    /// round. Never archived.
+    #[must_use]
+    pub fn permuted(&self) -> Self {
+        let mut out = self.clone();
+        out.tape.reverse();
+        out.news.reverse();
+        out
+    }
+}
+
+/// Reduce the book, marks, tape and feed to the snapshot the judge reads.
+#[must_use]
+pub fn build_state(
+    equity: Decimal,
+    free_margin: Decimal,
+    positions: &[Position],
+    marks: &HashMap<String, Decimal>,
+    tape: Vec<TapeRow>,
+    news: &[Headline],
+    max_headlines: usize,
+) -> PerceptionState {
+    let mut held: Vec<HeldPosition> = positions
+        .iter()
+        .map(|position| HeldPosition {
+            symbol: position.symbol.clone(),
+            side: match position.side {
+                Side::Long => "long".to_string(),
+                Side::Short => "short".to_string(),
+            },
+            qty: format!("{}", position.qty.abs()),
+            entry: format!("{}", position.entry),
+            stop_px: position.stop_px.map(|stop| format!("{stop}")),
+            leverage: format!("{}", position.leverage),
+        })
+        .collect();
+    held.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+
+    let mut marks: Vec<(String, Decimal)> =
+        marks.iter().map(|(symbol, mark)| (symbol.clone(), *mark)).collect();
+    marks.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut tape = tape;
+    tape.sort_by(|a, b| a.coin.cmp(&b.coin));
+
+    let mut headlines: Vec<&Headline> = news.iter().collect();
+    headlines.sort_by(|a, b| b.ts.cmp(&a.ts));
+    let titles = headlines
+        .into_iter()
+        .take(max_headlines)
+        .map(|headline| headline.title.clone())
+        .collect();
+
+    PerceptionState {
+        account: AccountState {
+            equity: format!("{equity}"),
+            free_margin: format!("{free_margin}"),
+            positions: held,
+        },
+        marks: marks
+            .into_iter()
+            .map(|(symbol, mark)| (symbol, format!("{mark}")))
+            .collect(),
+        tape,
+        news: titles,
+    }
+}
+
+/// Sense the first `max_coins` of `coins`.
+///
+/// A coin whose candles cannot be read is dropped. `build_tape` leaves such a
+/// row at `last: 0.0`, and presenting that as a price would tell the judge the
+/// coin trades at zero.
+pub async fn sense(market: &dyn MarketApi, coins: &[String], max_coins: usize) -> Vec<TapeRow> {
+    let take = max_coins.min(coins.len());
+    if take == 0 {
+        return Vec::new();
+    }
+    build_tape(market, &coins[..take])
+        .await
+        .into_iter()
+        .filter(|row| row.last > 0.0)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use rust_decimal::Decimal;
+    use serde_json::Value;
+
+    use super::*;
+    use crate::exchange::types::{Candle, ExchangeError, Funding, Instrument, Ticker};
+
+    /// Marks inserted in `order`; the tape rows and headlines are fixed, so
+    /// two calls differ only in the map's insertion order.
+    fn state_with(order: &[&str]) -> PerceptionState {
+        let mut marks = HashMap::new();
+        for symbol in order {
+            marks.insert((*symbol).to_string(), Decimal::from_str_exact("100.5").unwrap());
+        }
+        let tape = vec![tape_row("BTCUSDT"), tape_row("ETHUSDT")];
+        let news = vec![
+            Headline {
+                title: "older".into(),
+                ts: 1,
+            },
+            Headline {
+                title: "newer".into(),
+                ts: 2,
+            },
+        ];
+        build_state(
+            Decimal::from(2800),
+            Decimal::from(2700),
+            &[],
+            &marks,
+            tape,
+            &news,
+            10,
+        )
+    }
+
+    fn tape_row(coin: &str) -> TapeRow {
+        TapeRow {
+            coin: coin.to_string(),
+            last: 100.5,
+            rsi_1h: Some(42.0),
+            vs_ema_1h_pct: Some(-1.2),
+            slope_1h_pct: Some(-0.1),
+            range_1h: Some(0.2),
+            vs_ema_15m_pct: Some(-0.3),
+            higher_lows_15m: 1,
+            volume_ratio_15m: 1.4,
+            funding: Some(0.0001),
+        }
+    }
+
+    #[test]
+    fn two_states_built_in_opposite_order_serialize_identically() {
+        let a = state_with(&["BTCUSDT", "ETHUSDT"]);
+        let b = state_with(&["ETHUSDT", "BTCUSDT"]);
+        assert_eq!(a.to_json(), b.to_json(), "map key order must not reach the wire");
+    }
+
+    #[test]
+    fn permuted_reorders_only_the_lists() {
+        let state = state_with(&["BTCUSDT", "ETHUSDT"]);
+        let permuted = state.permuted();
+        assert_ne!(
+            state.to_json(),
+            permuted.to_json(),
+            "the probe must actually re-encode"
+        );
+
+        let mut left = serde_json::to_value(&state).unwrap();
+        let mut right = serde_json::to_value(&permuted).unwrap();
+        for value in [&mut left, &mut right] {
+            value["tape"]
+                .as_array_mut()
+                .unwrap()
+                .sort_by_key(|row| row["coin"].as_str().unwrap().to_string());
+            value["news"]
+                .as_array_mut()
+                .unwrap()
+                .sort_by_key(|title| title.as_str().unwrap().to_string());
+        }
+        assert_eq!(left, right, "only the order may differ");
+    }
+
+    #[test]
+    fn a_mark_keeps_its_exact_decimal_text() {
+        let marks = HashMap::from([(
+            "FXSUSDT".to_string(),
+            Decimal::from_str_exact("0.303500").unwrap(),
+        )]);
+        let state = build_state(
+            Decimal::ONE,
+            Decimal::ONE,
+            &[],
+            &marks,
+            Vec::new(),
+            &[],
+            10,
+        );
+        let json: Value = serde_json::from_str(&state.to_json()).unwrap();
+        assert_eq!(json["marks"]["FXSUSDT"], "0.303500");
+    }
+
+    #[test]
+    fn a_held_position_renders_without_a_mark() {
+        let position = Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Short,
+            qty: Decimal::ONE,
+            entry: Decimal::from(100),
+            leverage: 5.0,
+            stop_px: Some(Decimal::from(110)),
+            take_profit_px: None,
+        };
+        let state = build_state(
+            Decimal::from(2800),
+            Decimal::from(2800),
+            &[position],
+            &HashMap::new(),
+            Vec::new(),
+            &[],
+            10,
+        );
+        let held = &state.account.positions[0];
+        assert_eq!(held.side, "short");
+        assert_eq!(held.entry, "100");
+        assert_eq!(held.stop_px.as_deref(), Some("110"));
+        assert!(state.marks.is_empty(), "a missing mark is absent, not zero");
+    }
+
+    #[test]
+    fn the_newest_headline_comes_first_and_the_cap_holds() {
+        let news = vec![
+            Headline {
+                title: "old".into(),
+                ts: 1,
+            },
+            Headline {
+                title: "new".into(),
+                ts: 9,
+            },
+            Headline {
+                title: "middle".into(),
+                ts: 5,
+            },
+        ];
+        let state = build_state(
+            Decimal::ONE,
+            Decimal::ONE,
+            &[],
+            &HashMap::new(),
+            Vec::new(),
+            &news,
+            2,
+        );
+        assert_eq!(state.news, vec!["new".to_string(), "middle".to_string()]);
+    }
+
+    struct RecordingMarket {
+        requested: Mutex<Vec<String>>,
+    }
+
+    impl RecordingMarket {
+        fn new() -> Self {
+            Self {
+                requested: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl MarketApi for RecordingMarket {
+        async fn candles(
+            &self,
+            symbol: &str,
+            _interval: &str,
+            _limit: usize,
+        ) -> Result<Vec<Candle>, ExchangeError> {
+            self.requested.lock().unwrap().push(symbol.to_string());
+            Err(ExchangeError::Other("no candles".into()))
+        }
+        async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+            Err(ExchangeError::Other("unused".into()))
+        }
+        async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+            Err(ExchangeError::Other("unused".into()))
+        }
+        async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+            Err(ExchangeError::Other("unused".into()))
+        }
+        async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+            Err(ExchangeError::Other("unused".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn sense_drops_a_coin_with_no_candles_and_caps_the_list() {
+        let market = RecordingMarket::new();
+        let coins: Vec<String> = ["BTCUSDT", "ETHUSDT", "BNBUSDT"]
+            .iter()
+            .map(|coin| (*coin).to_string())
+            .collect();
+
+        let rows = sense(&market, &coins, 2).await;
+
+        assert!(rows.is_empty(), "a coin with no price is not a row");
+        let mut requested = market.requested.lock().unwrap().clone();
+        requested.dedup();
+        assert_eq!(
+            requested,
+            vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()],
+            "the cap is the set of coins the venue is asked for"
+        );
+    }
+}
