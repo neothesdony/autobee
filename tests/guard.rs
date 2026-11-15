@@ -333,7 +333,9 @@ fn guard_loop(market: MarkMarket, exec: Arc<Recorder>) -> autobees::agent::r#loo
             ..Default::default()
         },
     )
-    .with_guard(Guard::new(exec))
+    .with_guard_runner(Arc::new(
+        autobees::agent::guard_runner::GuardRunnerImpl::new(),
+    ))
     .with_market(Arc::new(market))
 }
 
@@ -359,7 +361,20 @@ async fn the_guard_uses_the_mark_not_the_last_price() {
         "the guard judges the mark, not the last price"
     );
 
-    queen.guard_tick().await;
+    let ctx = autobees::agent::guard_runner::GuardContext {
+        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
+            queen.ledger.clone(),
+        )),
+        marks: queen.marks.clone(),
+        reconciler: queen.reconciler.clone(),
+        exec: queen.exec.clone(),
+        config: autobees::agent::guard_runner::GuardConfig::default(),
+        bus: queen.bus.clone(),
+        memory: queen.memory.clone(),
+        archive: queen.archive.clone(),
+        market_updated_at: queen.market_updated_at.clone(),
+    };
+    queen.guard_runner.run(&ctx).await;
     assert!(
         exec.0.lock().unwrap().is_empty(),
         "a mark above the stop must not close, even when the last price is below it"
@@ -394,7 +409,20 @@ async fn a_missing_mark_does_not_become_the_last_price() {
     );
 
     queen.note_marks_now();
-    queen.guard_tick().await;
+    let ctx = autobees::agent::guard_runner::GuardContext {
+        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
+            queen.ledger.clone(),
+        )),
+        marks: queen.marks.clone(),
+        reconciler: queen.reconciler.clone(),
+        exec: queen.exec.clone(),
+        config: autobees::agent::guard_runner::GuardConfig::default(),
+        bus: queen.bus.clone(),
+        memory: queen.memory.clone(),
+        archive: queen.archive.clone(),
+        market_updated_at: queen.market_updated_at.clone(),
+    };
+    queen.guard_runner.run(&ctx).await;
     assert!(
         exec.0.lock().unwrap().is_empty(),
         "the last price must not stand in for a missing mark"

@@ -16,8 +16,10 @@ use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::{Memory, Thesis};
 use autobees::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
 use autobees::agent::validate::VenueView;
+use autobees::archive::{Archive, utc_day};
 use autobees::exchange::types::{ExchangeError, Executor, Fill, OrderReq};
 use rust_decimal::Decimal;
+use tempfile::tempdir;
 
 struct FakeMaker(QueenDecision);
 
@@ -115,7 +117,9 @@ async fn a_guard_exit_leaves_a_calibration_sample() {
             ..LoopConfig::default()
         },
     )
-    .with_guard(Guard::new(exec.clone()));
+    .with_guard_runner(Arc::new(
+        autobees::agent::guard_runner::GuardRunnerImpl::new(),
+    ));
 
     // The Queen opened this with a stated confidence of 0.6, so the thesis
     // carries it. Without it the exit cannot be scored.
@@ -159,7 +163,20 @@ async fn a_guard_exit_leaves_a_calibration_sample() {
 
     queen.note_marks_now();
 
-    queen.guard_tick().await;
+    let ctx = autobees::agent::guard_runner::GuardContext {
+        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
+            queen.ledger.clone(),
+        )),
+        marks: queen.marks.clone(),
+        reconciler: queen.reconciler.clone(),
+        exec: queen.exec.clone(),
+        config: autobees::agent::guard_runner::GuardConfig::default(),
+        bus: queen.bus.clone(),
+        memory: queen.memory.clone(),
+        archive: queen.archive.clone(),
+        market_updated_at: queen.market_updated_at.clone(),
+    };
+    queen.guard_runner.run(&ctx).await;
 
     let (samples, _mean) = memory.calibration_summary().unwrap();
     assert_eq!(
@@ -187,7 +204,9 @@ async fn a_guard_exit_is_scored_against_the_stated_confidence() {
             ..LoopConfig::default()
         },
     )
-    .with_guard(Guard::new(exec.clone()));
+    .with_guard_runner(Arc::new(
+        autobees::agent::guard_runner::GuardRunnerImpl::new(),
+    ));
 
     memory
         .upsert_thesis(&Thesis {
@@ -229,7 +248,20 @@ async fn a_guard_exit_is_scored_against_the_stated_confidence() {
 
     queen.note_marks_now();
 
-    queen.guard_tick().await;
+    let ctx = autobees::agent::guard_runner::GuardContext {
+        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
+            queen.ledger.clone(),
+        )),
+        marks: queen.marks.clone(),
+        reconciler: queen.reconciler.clone(),
+        exec: queen.exec.clone(),
+        config: autobees::agent::guard_runner::GuardConfig::default(),
+        bus: queen.bus.clone(),
+        memory: queen.memory.clone(),
+        archive: queen.archive.clone(),
+        market_updated_at: queen.market_updated_at.clone(),
+    };
+    queen.guard_runner.run(&ctx).await;
 
     let rows = memory.calibration_rows(4).unwrap();
     assert_eq!(rows.len(), 1);
@@ -265,7 +297,9 @@ async fn a_guard_exit_without_a_thesis_is_not_scored() {
             ..LoopConfig::default()
         },
     )
-    .with_guard(Guard::new(exec.clone()));
+    .with_guard_runner(Arc::new(
+        autobees::agent::guard_runner::GuardRunnerImpl::new(),
+    ));
 
     {
         let mut ledger = queen.ledger.write().await;
@@ -290,7 +324,20 @@ async fn a_guard_exit_without_a_thesis_is_not_scored() {
 
     queen.note_marks_now();
 
-    queen.guard_tick().await;
+    let ctx = autobees::agent::guard_runner::GuardContext {
+        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
+            queen.ledger.clone(),
+        )),
+        marks: queen.marks.clone(),
+        reconciler: queen.reconciler.clone(),
+        exec: queen.exec.clone(),
+        config: autobees::agent::guard_runner::GuardConfig::default(),
+        bus: queen.bus.clone(),
+        memory: queen.memory.clone(),
+        archive: queen.archive.clone(),
+        market_updated_at: queen.market_updated_at.clone(),
+    };
+    queen.guard_runner.run(&ctx).await;
 
     assert_eq!(
         memory.closed_count().unwrap(),
@@ -605,6 +652,68 @@ impl autobees::agent::workers::WorkerService for NeutralVetoWorkers {
             ..Default::default()
         }
     }
+}
+
+/// A refusal must be triageable from the archive alone. `bad_intent` on its
+/// own says nothing about which input was wrong; the mark and the stop do.
+/// The live card read only `BTCUSDT bad_intent`, and finding out why took log
+/// archaeology across three directories.
+#[tokio::test]
+async fn a_physical_refusal_records_the_prices_it_was_judged_against() {
+    let dir = tempdir().unwrap();
+    let archive = Arc::new(Archive::new(dir.path(), "paper", 365));
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        price: Decimal::from(100),
+    });
+    let mut wrong_side = open(50);
+    wrong_side.stop_px = Some(Decimal::from(101)); // long stop above the mark
+    let queen = QueenLoop::new(
+        memory.clone(),
+        exec.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![wrong_side],
+            rationale: "open".into(),
+        })),
+        LoopConfig {
+            agent_enabled: true,
+            max_positions: 10,
+            ..LoopConfig::default()
+        },
+    )
+    .with_archive(archive);
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let path = dir
+        .path()
+        .join("rejections")
+        .join(format!("{}.jsonl", utc_day()));
+    let text = std::fs::read_to_string(&path).expect("the refusal is archived");
+    let row: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(row["kind"], "physical");
+    assert_eq!(row["reason"], "stop_wrong_side");
+    assert_eq!(
+        row["mark"], "100",
+        "the mark the stop was judged against: {row}"
+    );
+    assert_eq!(row["stop_px"], "101", "the stop that was refused: {row}");
+    assert_eq!(row["side"], "long");
+    assert_eq!(
+        row["total_notional"], "50",
+        "a refusal names the book the stop had to protect: {row}"
+    );
+    assert_eq!(row["position_notional"], "0");
+    assert!(
+        row["ts"].is_string(),
+        "a refusal without a timestamp cannot be found later: {row}"
+    );
 }
 
 #[test]

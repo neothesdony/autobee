@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::exchange::types::{Fill, Side, VenueAccount};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Position {
     pub symbol: String,
     pub side: Side,

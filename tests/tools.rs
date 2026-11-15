@@ -142,6 +142,56 @@ impl MarketApi for StubMarket {
     }
 }
 
+/// A feed whose series runs oldest-to-newest with a distinct value per bar, so
+/// a test can tell the newest bar from the oldest.
+struct LastBarMarket;
+
+#[async_trait]
+impl MarketApi for LastBarMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        // Two distinct series: a 15m close must never be reported as the 1h one.
+        let base = if interval == "1h" { 100 } else { 1 };
+        Ok((base..base + 30)
+            .map(|i| Candle {
+                open_time: i,
+                open: Decimal::from(i),
+                high: Decimal::from(i + 1),
+                low: Decimal::from(i - 1),
+                close: Decimal::from(i),
+                volume: Decimal::ONE,
+                quote_volume: Decimal::ONE,
+                taker_buy_quote_volume: Decimal::ZERO,
+            })
+            .collect())
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(30),
+            mark: None,
+        })
+    }
+}
+
 fn ctx<'a, M: MarketApi + 'a>(
     memory: &'a Memory,
     market: &'a M,
@@ -348,6 +398,33 @@ async fn indicators_compute_from_candles() {
         .unwrap();
     assert!(out.0["sma20"].is_string());
     assert!(out.0["rsi14"].is_string());
+}
+
+/// The Queen prices a stop from the reading she cites. Without an absolute
+/// close she can only do arithmetic on the 1h EMA, and the live veto of
+/// 2026-11-15 shows the cost: a short stop at 65000 against a mark of 65400.
+#[tokio::test]
+async fn indicators_name_the_close_a_stop_is_priced_from() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = LastBarMarket;
+    let ctx = ctx(&memory, &market, &ledger, &marks);
+
+    let out = call_named("indicators", json!({"coin": "BTCUSDT"}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        out.0["close"], "30",
+        "the close must be the requested timeframe's newest bar: {}",
+        out.0
+    );
+    assert_eq!(
+        out.0["close_1h"], "129",
+        "the 1h series carries its own close beside the 1h ratios: {}",
+        out.0
+    );
+    assert_eq!(out.0["tf"], "15m");
 }
 
 #[tokio::test]

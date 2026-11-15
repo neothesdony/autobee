@@ -15,7 +15,7 @@ use crate::agent::r#loop::QueenLoop;
 use crate::agent::memory::Thesis;
 use crate::agent::risk::RiskContext;
 use crate::agent::sizing;
-use crate::agent::types::{Action, QueenDecision, Side};
+use crate::agent::types::{Action, QueenDecision, QueenIntent, Side};
 use crate::agent::validate::{MarginView, RejectReason, VenueView, physical_validate};
 use crate::agent::workers::WorkerMemo;
 use crate::alerts;
@@ -38,6 +38,43 @@ impl MarginView for FixedMargin {
     fn remaining(&self) -> Decimal {
         self.0
     }
+}
+
+/// One refusal, with the prices it was judged against. The reason code alone
+/// ("bad_intent") never says which input was wrong; the mark and the stop do,
+/// and they are what the owner needs to triage a veto days later.
+fn refusal_record(
+    intent: &QueenIntent,
+    risk: &RiskContext,
+    reason: RejectReason,
+    cycle: u64,
+    index: usize,
+) -> serde_json::Value {
+    // The mark is the one the refusal was judged against, so a mark refreshed
+    // by the MissingMark retry is the one recorded. `ts` is archive-write wall
+    // clock; `cycle` is the authoritative ordering.
+    let existing = risk.position_notional.unwrap_or_default();
+    let size = intent.size_usd.unwrap_or_default();
+    serde_json::json!({
+        "kind": "physical",
+        "ts": chrono::Utc::now().to_rfc3339(),
+        "cycle": cycle,
+        "index": index,
+        "coin": intent.coin,
+        "action": intent.action,
+        "side": intent.side.map(|side| match side {
+            Side::Long => "long",
+            Side::Short => "short",
+        }),
+        "reason": reason.code(),
+        "mark": risk.mark.to_string(),
+        "stop_px": intent.stop_px.map(|px| px.to_string()),
+        "size_usd": intent.size_usd.map(|size| size.to_string()),
+        // An add is priced on the enlarged book, so the triage needs both the
+        // held notional and the total the stop was asked to protect.
+        "position_notional": existing.to_string(),
+        "total_notional": (existing + size).to_string(),
+    })
 }
 
 /// The static venue view plus the live position sizes for reduce-only checks.
@@ -248,7 +285,7 @@ impl QueenLoop {
                     // A live engine whose book has not been reconciled
                     // does not know what it holds, so it cannot know what
                     // new risk it can carry.
-                    if !self.venue_ok.load(Ordering::Relaxed) {
+                    if !self.venue_ok() {
                         self.record_code_veto(&coin, "venue book not reconciled", decision_id);
                         continue;
                     }
@@ -936,6 +973,9 @@ impl QueenLoop {
                         coin = ?intent.coin,
                         action = ?intent.action,
                         reason = reason.code(),
+                        mark = %risk.mark,
+                        stop_px = ?intent.stop_px,
+                        side = ?intent.side,
                         "physical validation refused"
                     );
                     if let Some(coin) = intent.coin.as_deref() {
@@ -964,11 +1004,7 @@ impl QueenLoop {
                     if let Some(archive) = &self.archive {
                         archive.append_daily(
                             "rejections",
-                            &serde_json::json!({
-                                "kind": "physical",
-                                "coin": intent.coin,
-                                "reason": reason.code(),
-                            }),
+                            &refusal_record(&intent, &risk, reason, round, index),
                         );
                     }
                 }

@@ -410,8 +410,9 @@ const REPAIR_NUDGE: &str = "Previous reply was not valid JSON. Return ONLY one J
 /// needs the evidence it just fetched; older batches are re-sent on every step
 /// and are the largest repeated block in the request.
 const KEEP_TOOL_BATCHES: usize = 2;
-/// Characters kept from a compacted tool result: enough for a headline or the
-/// last scalar, far below the raw JSON it replaces.
+/// Characters kept from a compacted tool result: enough for a headline, the
+/// last scalar, or the newest bar of a series. Half comes from each end, and
+/// the seam marker adds one character to the preview.
 const COMPACT_PREVIEW_CHARS: usize = 400;
 
 /// Bound the tool history sent to the model without breaking the
@@ -445,11 +446,19 @@ fn compact_tool_history(messages: &[ChatMessage], keep_batches: usize) -> Vec<Ch
             if body.chars().count() <= COMPACT_PREVIEW_CHARS {
                 return message.clone();
             }
-            let preview: String = body.chars().take(COMPACT_PREVIEW_CHARS).collect();
+            // A tool result's newest values sit at its end: OHLCV is
+            // oldest-first, so a head-only preview hides the bar that prices
+            // today's stop and leaves the model anchoring on stale structure.
+            // Keep both ends and name the seam.
+            let count = body.chars().count();
+            let half = COMPACT_PREVIEW_CHARS / 2;
+            let mut preview: String = body.chars().take(half).collect();
+            preview.push('…');
+            preview.extend(body.chars().skip(count - half));
             let mut compacted = message.clone();
             compacted.content = Some(format!(
                 "{{\"compacted\":true,\"chars\":{},\"preview\":{}}}",
-                body.chars().count(),
+                count,
                 serde_json::to_string(&preview).unwrap_or_else(|_| "\"\"".into())
             ));
             compacted
@@ -1013,7 +1022,9 @@ pub(crate) fn extract_json(text: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatMessage, ToolCall, compact_tool_history, parse_decision};
+    use super::{
+        COMPACT_PREVIEW_CHARS, ChatMessage, ToolCall, compact_tool_history, parse_decision,
+    };
 
     /// The same malformed shape `tests/brain.rs::repairs_extra_actions_bracket`
     /// already proves the brain recovers from. Reused verbatim so this test
@@ -1085,6 +1096,42 @@ mod tests {
             wire[1].tool_call_id.as_deref(),
             Some("a"),
             "the pairing survives compaction"
+        );
+    }
+
+    /// A candle array runs oldest-to-newest, and the bar that prices a stop is
+    /// the last one. A head-only preview hides exactly that bar: on 2026-11-15
+    /// the Queen anchored a short stop on a level 1.5h stale because the newest
+    /// bars were the ones compaction dropped.
+    #[test]
+    fn a_compacted_series_keeps_its_newest_values() {
+        let body = format!(
+            "[{}]",
+            (0..20)
+                .map(|i| format!("{{\"open_time\":{i},\"close\":\"{i}\"}}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(body.chars().count() > COMPACT_PREVIEW_CHARS);
+        let messages: Vec<ChatMessage> = ["a", "b"]
+            .into_iter()
+            .flat_map(|id| tool_batch(id, &body))
+            .collect();
+        let wire = compact_tool_history(&messages, 1);
+        let compacted = wire[1].content.as_deref().expect("the result is present");
+        let parsed: serde_json::Value = serde_json::from_str(compacted).expect("valid json");
+        let preview = parsed["preview"].as_str().expect("a preview string");
+        assert!(
+            preview.contains("\"close\":\"19\""),
+            "the newest bar must survive compaction: {preview}"
+        );
+        assert!(
+            preview.contains("\"close\":\"0\""),
+            "the opening data must survive too: {preview}"
+        );
+        assert!(
+            compacted.len() < body.len(),
+            "a compacted result is still a preview"
         );
     }
 

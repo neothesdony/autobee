@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use autobees::agent::memory::Memory;
 use autobees::agent::perception::{ChoiceOutcome, Judge, NoulOutcome};
-use autobees::agent::tools::{call, ToolCtx, ToolName};
+use autobees::agent::tools::{ToolCtx, ToolName, call};
 use autobees::ledger::Ledger;
 use autobees::market::rss_news::{Headline, NewsApi, NewsReading};
 use serde_json::json;

@@ -1682,7 +1682,9 @@ async fn guard_tick_closes_breached_before_cycle() {
         exec.clone(),
         true,
     )
-    .with_guard(autobees::agent::guard::Guard::new(exec.clone()));
+    .with_guard_runner(Arc::new(
+        autobees::agent::guard_runner::GuardRunnerImpl::new(),
+    ));
 
     {
         let mut ledger = queen.ledger.write().await;
@@ -1707,7 +1709,20 @@ async fn guard_tick_closes_breached_before_cycle() {
 
     queen.note_marks_now();
 
-    queen.guard_tick().await;
+    let ctx = autobees::agent::guard_runner::GuardContext {
+        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
+            queen.ledger.clone(),
+        )),
+        marks: queen.marks.clone(),
+        reconciler: queen.reconciler.clone(),
+        exec: queen.exec.clone(),
+        config: autobees::agent::guard_runner::GuardConfig::default(),
+        bus: queen.bus.clone(),
+        memory: queen.memory.clone(),
+        archive: queen.archive.clone(),
+        market_updated_at: queen.market_updated_at.clone(),
+    };
+    queen.guard_runner.run(&ctx).await;
 
     assert!(
         queen.ledger.read().await.positions.is_empty(),
@@ -1962,7 +1977,9 @@ async fn guard_closes_a_breached_position_exactly_once() {
         exec.clone(),
         true,
     )
-    .with_guard(autobees::agent::guard::Guard::new(exec.clone()))
+    .with_guard_runner(Arc::new(
+        autobees::agent::guard_runner::GuardRunnerImpl::new(),
+    ))
     .with_archive(archive);
 
     queen.ledger.write().await.positions.insert(
@@ -1984,7 +2001,20 @@ async fn guard_closes_a_breached_position_exactly_once() {
         .insert("BTCUSDT".into(), Decimal::from(97));
     queen.note_marks_now();
 
-    let closed = queen.guard_tick().await;
+    let ctx = autobees::agent::guard_runner::GuardContext {
+        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
+            queen.ledger.clone(),
+        )),
+        marks: queen.marks.clone(),
+        reconciler: queen.reconciler.clone(),
+        exec: queen.exec.clone(),
+        config: autobees::agent::guard_runner::GuardConfig::default(),
+        bus: queen.bus.clone(),
+        memory: queen.memory.clone(),
+        archive: queen.archive.clone(),
+        market_updated_at: queen.market_updated_at.clone(),
+    };
+    let closed = queen.guard_runner.run(&ctx).await;
     assert_eq!(closed, 1);
     assert!(
         queen.ledger.read().await.positions.is_empty(),
@@ -1992,7 +2022,8 @@ async fn guard_closes_a_breached_position_exactly_once() {
     );
 
     // A second tick has nothing left to close.
-    assert_eq!(queen.guard_tick().await, 0);
+    let closed = queen.guard_runner.run(&ctx).await;
+    assert_eq!(closed, 0);
     assert_eq!(memory.closed_count().unwrap(), 1, "one close, one trade");
 
     // The guard's fill belongs in the same archive as the model's fills, or
@@ -2041,7 +2072,9 @@ async fn the_guard_closes_a_stop_while_the_model_is_thinking() {
                 ..LoopConfig::default()
             },
         )
-        .with_guard(Guard::new(exec.clone()))
+        .with_guard_runner(Arc::new(
+            autobees::agent::guard_runner::GuardRunnerImpl::new(),
+        ))
         .with_market(market)
         .with_venue(Arc::new(StubVenue)),
     );
@@ -3297,18 +3330,31 @@ fn venue_account(wallet: i64) -> VenueAccount {
     }
 }
 
-fn live_queen(memory: Arc<Memory>, exec: Arc<dyn Executor>) -> QueenLoop {
-    QueenLoop::new(
+fn live_queen(
+    memory: Arc<Memory>,
+    exec: Arc<dyn Executor>,
+    venue: Option<Arc<dyn VenueView>>,
+    venue_config: Option<String>,
+) -> QueenLoop {
+    let mut cfg = LoopConfig {
+        agent_enabled: true,
+        max_positions: 10,
+        mode: "live".into(),
+        ..LoopConfig::default()
+    };
+    if let Some(v) = venue_config {
+        cfg.venue = v;
+    }
+    let mut queen = QueenLoop::new(
         memory,
         exec,
         Box::new(FakeMaker(QueenDecision::hold("x"))),
-        LoopConfig {
-            agent_enabled: true,
-            max_positions: 10,
-            mode: "live".into(),
-            ..LoopConfig::default()
-        },
-    )
+        cfg,
+    );
+    if let Some(v) = venue {
+        queen = queen.with_venue(v);
+    }
+    queen
 }
 
 fn local_book(cash: i64, positions: Vec<Position>) -> Ledger {
@@ -3338,7 +3384,7 @@ async fn reconcile_books_a_position_the_venue_closed() {
         places: Mutex::new(Vec::new()),
         syncs: Mutex::new(Vec::new()),
     });
-    let queen = live_queen(memory.clone(), exec);
+    let queen = live_queen(memory.clone(), exec, Some(Arc::new(StubVenue)), None);
     *queen.ledger.write().await = local_book(
         1_000,
         vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)],
@@ -3369,7 +3415,7 @@ async fn reconcile_without_a_fill_reports_unbooked_pnl() {
         places: Mutex::new(Vec::new()),
         syncs: Mutex::new(Vec::new()),
     });
-    let queen = live_queen(memory.clone(), exec);
+    let queen = live_queen(memory.clone(), exec, Some(Arc::new(StubVenue)), None);
     *queen.ledger.write().await = local_book(
         1_000,
         vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)],
@@ -3413,7 +3459,12 @@ fn flat_exec(account: VenueAccount) -> Arc<FlatAccountExec> {
 async fn a_restart_does_not_absorb_an_unbooked_wallet_move() {
     let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
     set_wallet_checkpoint(&memory, "mainnet", 1_000, 0);
-    let queen = live_queen(memory.clone(), flat_exec(venue_account(975)));
+    let queen = live_queen(
+        memory.clone(),
+        flat_exec(venue_account(975)),
+        Some(Arc::new(StubVenue)),
+        None,
+    );
     *queen.ledger.write().await = local_book(1_000, Vec::new());
 
     assert!(queen.reconcile().await);
@@ -3444,7 +3495,12 @@ async fn a_booked_trade_is_not_double_counted_by_the_audit() {
     memory
         .record_trade("BTCUSDT", "trend", Decimal::from(10), None)
         .unwrap();
-    let queen = live_queen(memory.clone(), flat_exec(venue_account(1_010)));
+    let queen = live_queen(
+        memory.clone(),
+        flat_exec(venue_account(1_010)),
+        Some(Arc::new(StubVenue)),
+        None,
+    );
     *queen.ledger.write().await = local_book(1_010, Vec::new());
 
     assert!(queen.reconcile().await);
@@ -3463,7 +3519,12 @@ async fn a_booked_trade_is_not_double_counted_by_the_audit() {
 async fn an_adjustment_is_not_a_strategy_trade() {
     let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
     set_wallet_checkpoint(&memory, "mainnet", 1_000, 0);
-    let queen = live_queen(memory.clone(), flat_exec(venue_account(975)));
+    let queen = live_queen(
+        memory.clone(),
+        flat_exec(venue_account(975)),
+        Some(Arc::new(StubVenue)),
+        None,
+    );
     *queen.ledger.write().await = local_book(1_000, Vec::new());
 
     assert!(queen.reconcile().await);
@@ -3494,7 +3555,12 @@ async fn an_adjustment_is_not_a_strategy_trade() {
 async fn a_venue_switch_does_not_book_the_balance_change() {
     let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
     set_wallet_checkpoint(&memory, "demo", 2_790, 0);
-    let queen = live_queen(memory.clone(), flat_exec(venue_account(447)));
+    let queen = live_queen(
+        memory.clone(),
+        flat_exec(venue_account(447)),
+        Some(Arc::new(StubVenue)),
+        None,
+    );
     *queen.ledger.write().await = local_book(447, Vec::new());
 
     assert!(queen.reconcile().await);
@@ -3526,9 +3592,13 @@ async fn a_venue_switch_back_does_not_book_the_other_venues_trades() {
     memory
         .record_trade("BTCUSDT", "trend", Decimal::from(10), None)
         .unwrap();
-    let mut queen = live_queen(memory.clone(), flat_exec(venue_account(2_800)));
+    let mut queen = live_queen(
+        memory.clone(),
+        flat_exec(venue_account(2_800)),
+        Some(Arc::new(StubVenue)),
+        Some("demo".into()),
+    );
     *queen.ledger.write().await = local_book(2_800, Vec::new());
-    queen.cfg.venue = "demo".into();
 
     assert!(queen.reconcile().await);
 
@@ -3547,7 +3617,12 @@ async fn a_venue_switch_back_does_not_book_the_other_venues_trades() {
 async fn a_second_reconcile_does_not_book_the_same_gap_twice() {
     let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
     set_wallet_checkpoint(&memory, "mainnet", 1_000, 0);
-    let queen = live_queen(memory.clone(), flat_exec(venue_account(975)));
+    let queen = live_queen(
+        memory.clone(),
+        flat_exec(venue_account(975)),
+        Some(Arc::new(StubVenue)),
+        None,
+    );
     *queen.ledger.write().await = local_book(
         1_000,
         vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)],
@@ -3557,7 +3632,12 @@ async fn a_second_reconcile_does_not_book_the_same_gap_twice() {
     assert_eq!(memory.adjustment_total().unwrap(), Decimal::from(-25));
 
     // A restart: a fresh loop on the same memory, already flat at the wallet.
-    let restarted = live_queen(memory.clone(), flat_exec(venue_account(975)));
+    let restarted = live_queen(
+        memory.clone(),
+        flat_exec(venue_account(975)),
+        Some(Arc::new(StubVenue)),
+        None,
+    );
     *restarted.ledger.write().await = local_book(975, Vec::new());
     assert!(restarted.reconcile().await);
 
@@ -3578,7 +3658,12 @@ async fn a_stale_checkpoint_does_not_double_book_an_adjustment() {
     // The row landed but the checkpoint write did not: the anchor still says
     // wallet 1_000 and booked 0.
     memory.record_adjustment(Decimal::from(-25)).unwrap();
-    let queen = live_queen(memory.clone(), flat_exec(venue_account(975)));
+    let queen = live_queen(
+        memory.clone(),
+        flat_exec(venue_account(975)),
+        Some(Arc::new(StubVenue)),
+        None,
+    );
     *queen.ledger.write().await = local_book(975, Vec::new());
 
     assert!(queen.reconcile().await);
@@ -3606,7 +3691,7 @@ async fn a_guard_close_is_not_booked_again_by_reconcile() {
         places: Mutex::new(Vec::new()),
         syncs: Mutex::new(Vec::new()),
     });
-    let queen = live_queen(memory.clone(), exec);
+    let queen = live_queen(memory.clone(), exec, Some(Arc::new(StubVenue)), None);
     // The guard already booked the close: the local book is flat and its cash
     // already carries the loss.
     *queen.ledger.write().await = local_book(975, Vec::new());
@@ -3626,7 +3711,7 @@ async fn two_vanished_positions_are_not_attributed_to_one() {
         places: Mutex::new(Vec::new()),
         syncs: Mutex::new(Vec::new()),
     });
-    let queen = live_queen(memory.clone(), exec);
+    let queen = live_queen(memory.clone(), exec, Some(Arc::new(StubVenue)), None);
     *queen.ledger.write().await = local_book(
         1_000,
         vec![
@@ -3673,7 +3758,12 @@ async fn booking_a_vanished_position_places_no_market_order() {
         places: Mutex::new(Vec::new()),
         syncs: Mutex::new(Vec::new()),
     });
-    let queen = live_queen(memory.clone(), exec.clone());
+    let queen = live_queen(
+        memory.clone(),
+        exec.clone(),
+        Some(Arc::new(StubVenue)),
+        None,
+    );
     *queen.ledger.write().await = local_book(
         1_000,
         vec![position("BTCUSDT", Decimal::ONE, Decimal::from(100), None)],
@@ -3717,7 +3807,7 @@ async fn an_adopted_position_without_a_stop_is_reported() {
         places: Mutex::new(Vec::new()),
         syncs: Mutex::new(Vec::new()),
     });
-    let queen = live_queen(memory.clone(), exec);
+    let queen = live_queen(memory.clone(), exec, Some(Arc::new(StubVenue)), None);
 
     assert!(queen.reconcile().await);
 
@@ -3748,7 +3838,7 @@ async fn the_same_gap_produces_stable_alert_text() {
         places: Mutex::new(Vec::new()),
         syncs: Mutex::new(Vec::new()),
     });
-    let queen = live_queen(memory.clone(), exec);
+    let queen = live_queen(memory.clone(), exec, Some(Arc::new(StubVenue)), None);
 
     assert!(queen.reconcile().await);
     assert!(queen.reconcile().await);

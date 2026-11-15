@@ -542,8 +542,11 @@ fn risk_above_the_old_cap_is_allowed() {
     );
 }
 
+/// A stop on the profit side is not a malformed intent: it names a level, it
+/// is just on the wrong side of the mark. It gets its own code so the veto
+/// card says which of the two happened.
 #[test]
-fn a_stop_on_the_wrong_side_is_bad_intent() {
+fn a_stop_on_the_wrong_side_is_named_as_such() {
     let mut i = intent(Action::Open, Decimal::from(100), 5.0);
     i.stop_px = Some(Decimal::from(101)); // long stop above the mark
     let err = physical_validate(
@@ -555,7 +558,22 @@ fn a_stop_on_the_wrong_side_is_bad_intent() {
         &risk(),
     )
     .unwrap_err();
-    assert_eq!(err, RejectReason::BadIntent);
+    assert_eq!(err, RejectReason::StopWrongSide);
+    assert_eq!(err.code(), "stop_wrong_side");
+}
+
+#[test]
+fn a_short_stop_below_the_mark_is_named_as_the_wrong_side() {
+    // The live shape: a short opened after a bounce, with its stop anchored on
+    // a lower high the price had already reclaimed.
+    let mut v = venue();
+    v.position = Decimal::ZERO;
+    let mut i = intent(Action::Open, Decimal::from(100), 5.0);
+    i.side = Some(Side::Short);
+    i.stop_px = Some(Decimal::from(99)); // short stop below the mark
+    let err =
+        physical_validate(i, &v, 0, 10, &StubMargin(Decimal::from(1000)), &risk()).unwrap_err();
+    assert_eq!(err.code(), "stop_wrong_side");
 }
 
 #[test]

@@ -195,6 +195,11 @@ pub enum RejectReason {
     MissingMark,
     /// The round-trip cost is too large a share of the distance to the stop.
     CostTooHigh,
+    /// An open or add priced its stop on the profit side of the mark. The
+    /// intent is well formed — it names a level — but the level protects
+    /// nothing: a short's stop below the price is a take-profit, not a stop.
+    /// It has its own code so the veto card says which input was wrong.
+    StopWrongSide,
 }
 
 impl RejectReason {
@@ -213,6 +218,7 @@ impl RejectReason {
             Self::MissingStop => "missing_stop",
             Self::MissingMark => "missing_mark",
             Self::CostTooHigh => "cost_too_high",
+            Self::StopWrongSide => "stop_wrong_side",
         }
     }
 }
@@ -315,7 +321,7 @@ pub fn physical_validate(
         // A stop that does not protect anything is refused here; a large loss
         // at the stop is not.
         crate::agent::risk::risk_at_stop(existing_notional + notional, risk.mark, stop, side)
-            .ok_or(RejectReason::BadIntent)?;
+            .ok_or(RejectReason::StopWrongSide)?;
         // A stop that is too close cannot pay for the round trip. The guard
         // fails closed: an input the cost function cannot price is refused.
         if let Some(ratio) = crate::agent::risk::cost_ratio(

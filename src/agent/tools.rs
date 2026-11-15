@@ -351,6 +351,7 @@ fn indicator_payload(
     candles: &[Candle],
     candles_1h: Option<&[Candle]>,
     trend: Option<&TrendReading>,
+    tf: &str,
 ) -> Value {
     let closes: Vec<Decimal> = candles.iter().map(|c| c.close).collect();
     let last = closes.last().copied().unwrap_or(Decimal::ZERO);
@@ -396,6 +397,15 @@ fn indicator_payload(
         None => (Value::Null, false),
     };
     json!({
+        // The absolute price the rest of the requested timeframe describes.
+        // Without it a stop can only be priced by arithmetic on an EMA, and a
+        // model reading a compacted candle series has no newest bar to fall
+        // back on. The 1h series carries its own close, because the slope and
+        // close-vs-EMA fields beside it are computed from 1h bars: pairing this
+        // 15m close with those 1h ratios would invent a third price.
+        "tf": tf,
+        "close": last.to_string(),
+        "close_1h": candles_1h.map(|_| last_1h.to_string()),
         "sma20": crate::market::indicators::sma(&closes, 20).map(|d| d.to_string()),
         "ema20": ema20.map(|d| d.to_string()),
         "rsi14": crate::market::indicators::rsi(&closes, 14).map(|d| d.to_string()),
@@ -613,6 +623,7 @@ async fn call_inner(
                 &candles,
                 candles_1h.as_deref(),
                 trend.as_ref(),
+                tf,
             )))
         }
         ToolName::News => {
@@ -922,7 +933,12 @@ mod tests {
 
     #[test]
     fn no_calibration_emits_a_null_trend() {
-        let payload = indicator_payload(&walk(200, 0.006, 3), Some(&walk(200, 0.006, 4)), None);
+        let payload = indicator_payload(
+            &walk(200, 0.006, 3),
+            Some(&walk(200, 0.006, 4)),
+            None,
+            "15m",
+        );
         assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
         assert_eq!(payload["trend_misfit"], json!(false));
         assert!(payload["ema20_slope_pct"].is_string());
@@ -937,6 +953,7 @@ mod tests {
             &walk(200, 0.006, 3),
             Some(&walk(200, 0.006, 4)),
             Some(&reading()),
+            "15m",
         );
         assert_eq!(payload["trend"]["level"], "100000");
         assert_eq!(payload["trend"]["target_bars"], json!(20.0));
@@ -952,6 +969,7 @@ mod tests {
             &walk(200, 0.006, 3),
             Some(&walk(200, 0.006, 4)),
             Some(&at_limit),
+            "15m",
         );
         assert!(!payload["trend"].is_null(), "trend={}", payload["trend"]);
         assert_eq!(payload["trend_misfit"], json!(false));
@@ -961,8 +979,12 @@ mod tests {
     fn a_misfit_reading_is_nulled_and_flagged() {
         let mut hot = reading();
         hot.nis_mean = 4.01;
-        let payload =
-            indicator_payload(&walk(200, 0.006, 3), Some(&walk(200, 0.006, 4)), Some(&hot));
+        let payload = indicator_payload(
+            &walk(200, 0.006, 3),
+            Some(&walk(200, 0.006, 4)),
+            Some(&hot),
+            "15m",
+        );
         assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
         assert!(payload["ema20_slope_pct"].is_string());
         assert_eq!(payload["trend_misfit"], json!(true));
@@ -973,8 +995,12 @@ mod tests {
         for nis in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut bad = reading();
             bad.nis_mean = nis;
-            let payload =
-                indicator_payload(&walk(200, 0.006, 3), Some(&walk(200, 0.006, 4)), Some(&bad));
+            let payload = indicator_payload(
+                &walk(200, 0.006, 3),
+                Some(&walk(200, 0.006, 4)),
+                Some(&bad),
+                "15m",
+            );
             assert!(payload["trend"].is_null(), "nis={nis}");
             assert_eq!(payload["trend_misfit"], json!(true), "nis={nis}");
         }
@@ -982,7 +1008,7 @@ mod tests {
 
     #[test]
     fn a_total_feed_failure_is_absent_not_misfit() {
-        let payload = indicator_payload(&walk(200, 0.006, 3), None, None);
+        let payload = indicator_payload(&walk(200, 0.006, 3), None, None, "15m");
         assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
         assert!(payload["ema20_slope_pct"].is_null());
         assert_eq!(payload["trend_misfit"], json!(false));
@@ -991,7 +1017,12 @@ mod tests {
     #[test]
     fn the_slope_comes_from_the_one_hour_series() {
         // A flat 1h series has exactly zero slope; the 15m walk does not.
-        let payload = indicator_payload(&walk(200, 0.006, 3), Some(&flat(100_000.0, 200)), None);
+        let payload = indicator_payload(
+            &walk(200, 0.006, 3),
+            Some(&flat(100_000.0, 200)),
+            None,
+            "15m",
+        );
         assert_eq!(payload["ema20_slope_pct"], "0");
     }
 

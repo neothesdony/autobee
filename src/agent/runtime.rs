@@ -311,9 +311,11 @@ count. Your 15m read is only a vote when the row shows structure-15m.
    name when other coins offer a separate, stated edge.
 8. Hold action: one hold with coin plus stop_px and/or take_profit_px, and no
    size_usd. A hold never opens a position. To change nothing, use empty actions.
-9. stop_px and take_profit_px are absolute prices, not percentages. The guard
-   enforces stop_px; it does not close at take_profit_px. Return a close or trim
-   when the mark reaches your target.
+9. stop_px and take_profit_px are absolute prices, not percentages. On an open,
+   a long's stop is below the mark and a short's stop is above it: a stop on
+   the profit side protects nothing and is refused. The guard enforces stop_px;
+   it does not close at take_profit_px. Return a close or trim when the mark
+   reaches your target.
 10. Confidence is recorded, never a veto. The perception gate uses
     opportunity, not confidence; channel agreement decides new risk.
 11. {{LEVERAGE_RULE}}
@@ -752,6 +754,20 @@ mod tests {
         assert!(system.contains("stop_px and take_profit_px are absolute prices"));
         assert!(system.contains("enforces stop_px"));
         assert!(system.contains("does not close at take_profit_px"));
+    }
+
+    /// A stop is a price, and the side it sits on is a rule the model must be
+    /// told. The gate refuses the other side, but the refusal is not fed back
+    /// to the model, so an unstated rule is a rule the Queen learns only by
+    /// losing a cycle.
+    #[test]
+    fn the_prompt_states_which_side_a_stop_sits_on() {
+        let system = system_prompt(false);
+        assert!(
+            system.contains("a long's stop is below the mark"),
+            "{system}"
+        );
+        assert!(system.contains("a short's stop is above it"), "{system}");
     }
 
     #[test]
