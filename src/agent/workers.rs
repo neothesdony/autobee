@@ -307,11 +307,7 @@ impl WorkerService for BrainWorkerService {
                     .map_or(0.5, |outcome| outcome.p),
                 None => 0.5,
             };
-            let numbers = {
-                let mut numbers = collect_numbers(&session);
-                numbers.extend(collect_metrics(&session));
-                numbers
-            };
+            let numbers = memo_numbers(&session);
             let tokens = spend
                 .as_ref()
                 .map_or(0, |s| s.tokens().saturating_sub(tokens_before));
@@ -398,6 +394,24 @@ fn collect_metrics(session: &Session) -> HashMap<String, f64> {
         .into_iter()
         .filter_map(|(key, value)| value.as_f64().map(|n| (key, n)))
         .collect()
+}
+
+/// The memo's numbers: tool scalars, then the model's metrics, then the
+/// tool's `mentions` again.
+///
+/// A channel count is data the tool reported, not a judgment: the model
+/// decides the direction, and it may not overwrite the count it was given.
+/// The live failure this prevents is real — a model read `mentions: []`,
+/// wrote 0, and silenced the flow channel for two days.
+fn memo_numbers(session: &Session) -> HashMap<String, f64> {
+    let tool_numbers = collect_numbers(session);
+    let code_mentions = tool_numbers.get("mentions").copied();
+    let mut numbers = tool_numbers;
+    numbers.extend(collect_metrics(session));
+    if let Some(count) = code_mentions {
+        numbers.insert("mentions".to_string(), count);
+    }
+    numbers
 }
 
 fn collect_numbers(session: &Session) -> HashMap<String, f64> {
@@ -547,6 +561,57 @@ mod tests {
         assert!((numbers["rsi14"] - 45.0).abs() < 1e-9);
         assert!(!numbers.contains_key("ok"));
         assert!(!numbers.contains_key("nested"));
+    }
+
+    #[test]
+    fn the_tool_mention_count_beats_the_models() {
+        let session = Session {
+            messages: vec![
+                ChatMessage {
+                    role: "tool".into(),
+                    content: Some(r#"{"mentions":3,"sma20":"1.5"}"#.into()),
+                    ..Default::default()
+                },
+                ChatMessage {
+                    role: "assistant".into(),
+                    content: Some(
+                        r#"{"actions":[],"rationale":"x","metrics":{"mentions":0,"trend":1}}"#
+                            .into(),
+                    ),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let numbers = memo_numbers(&session);
+
+        assert!((numbers["mentions"] - 3.0).abs() < 1e-9, "{numbers:?}");
+        assert!((numbers["trend"] - 1.0).abs() < 1e-9, "metrics still apply");
+        assert!((numbers["sma20"] - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_tool_count_without_metrics_still_reaches_the_memo() {
+        let session = Session {
+            messages: vec![
+                ChatMessage {
+                    role: "tool".into(),
+                    content: Some(r#"{"mentions":4}"#.into()),
+                    ..Default::default()
+                },
+                ChatMessage {
+                    role: "assistant".into(),
+                    content: Some(r#"{"actions":[],"rationale":"x"}"#.into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let numbers = memo_numbers(&session);
+
+        assert!((numbers["mentions"] - 4.0).abs() < 1e-9, "{numbers:?}");
     }
 
     #[test]
