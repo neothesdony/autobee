@@ -38,7 +38,7 @@
 - Consumes: `NewsApi::reading(&[String]) -> HashMap<String, NewsReading>` (deterministic histogram, already computed in the arm), `perception::judge_news`.
 - Produces: the per-coin news response gains a top-level `"mentions": u32` (histogram sum) and the judged `NewsReading.mentions` keeps the histogram instead of `Vec::new()`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `tests/news_tool.rs`:
 
@@ -277,12 +277,12 @@ async fn a_coin_with_no_reading_reports_zero() {
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test --test news_tool`
 Expected: FAIL — `out.0["mentions"]` is `Null` (`json!(3)`/`json!(2)`/`json!(0)` mismatch), and the judged-reading assertion sees `[]`.
 
-- [ ] **Step 3: Implement the count in `src/agent/tools.rs`**
+- [x] **Step 3: Implement the count in `src/agent/tools.rs`**
 
 In the per-coin arm, keep the deterministic histogram before the judge override and emit its sum. Replace the block between `let reading = news.reading(...)` and the `json!` at `src/agent/tools.rs:688-695` with:
 
@@ -326,17 +326,17 @@ json!({
 })
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test --test news_tool`
 Expected: PASS (4 tests).
 
-- [ ] **Step 5: Run the whole suite**
+- [x] **Step 5: Run the whole suite**
 
 Run: `cargo test`
 Expected: PASS.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add tests/news_tool.rs src/agent/tools.rs
@@ -355,7 +355,7 @@ git commit -m "fix(news): report the coin's mention count to the flow worker"
 - Consumes: `collect_numbers(&Session)` (top-level tool scalars), `collect_metrics(&Session)` (the worker's final `metrics` object).
 - Produces: `fn memo_numbers(session: &Session) -> HashMap<String, f64>` — the merged map, with any tool-supplied `mentions` re-applied last.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add to `src/agent/workers.rs` `mod tests`:
 
@@ -411,12 +411,12 @@ fn a_tool_count_without_metrics_still_reaches_the_memo() {
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test --lib workers::tests`
 Expected: FAIL — cannot find function `memo_numbers`.
 
-- [ ] **Step 3: Implement `memo_numbers` and use it in `spawn`**
+- [x] **Step 3: Implement `memo_numbers` and use it in `spawn`**
 
 Add beside `collect_metrics` in `src/agent/workers.rs`:
 
@@ -446,12 +446,12 @@ Replace the merge in `spawn` (`src/agent/workers.rs:310-315`) with:
 let numbers = memo_numbers(&session);
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test --lib workers::tests`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/agent/workers.rs
@@ -469,7 +469,7 @@ git commit -m "fix(workers): the tool's mention count outranks the model's"
 **Interfaces:**
 - Produces: the flow question names `mentions` as a value the news tool already reports, and keeps the `news_sentiment` and `mentions` metric contract.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Add to `src/agent/channels.rs` `mod tests`:
 
@@ -484,12 +484,12 @@ fn the_flow_question_points_at_the_tool_count() {
 }
 ```
 
-- [ ] **Step 2: Run the test to verify it fails**
+- [x] **Step 2: Run the test to verify it fails**
 
 Run: `cargo test --lib channels::tests::the_flow_question_points_at_the_tool_count`
 Expected: FAIL — the question has no "the news tool reports" phrase.
 
-- [ ] **Step 3: Rewrite the flow question**
+- [x] **Step 3: Rewrite the flow question**
 
 Replace `Channel::Flow`'s `format!` in `src/agent/channels.rs:52-60` with:
 
@@ -507,18 +507,18 @@ Self::Flow => format!(
 ),
 ```
 
-- [ ] **Step 4: Run the test to verify it passes**
+- [x] **Step 4: Run the test to verify it passes**
 
 Run: `cargo test --lib channels::tests`
 Expected: PASS.
 
-- [ ] **Step 5: Run the whole suite and clippy**
+- [x] **Step 5: Run the whole suite and clippy**
 
 Run: `cargo test && cargo clippy --all-targets`
 Expected: PASS, and no new clippy warnings (the tree already carries one pre-existing
 `lib` warning, so do not pass `-D warnings`).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/agent/channels.rs
@@ -529,7 +529,7 @@ git commit -m "fix(channels): the flow question takes its count from the tool"
 
 ## Verification after all tasks
 
-- [ ] `cargo test` passes.
-- [ ] `git log --oneline -3` shows the three commits.
-- [ ] No change to `src/agent/sizing.rs`, `MIN_AGREEMENTS`, `CHANNEL_KEYS`, or `NEWS_MIN_MENTIONS` (`git diff --stat`).
+- [x] `cargo test` passes.
+- [x] `git log --oneline -3` shows the three commits.
+- [x] No change to `src/agent/sizing.rs`, `MIN_AGREEMENTS`, `CHANNEL_KEYS`, or `NEWS_MIN_MENTIONS` (`git diff --stat`).
 - [ ] Live effect, after a redeploy: the next flow memos carry non-zero `mentions`, and `EVIDENCE` rows show `flow` votes again.
