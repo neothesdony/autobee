@@ -659,7 +659,7 @@ async fn call_inner(
                 // the judge replaces the reading. It is the only count the
                 // code owns: the judge's relevance set is 0 or 1 titles at
                 // its 0.5 threshold and cannot serve as a count.
-                let mentions = reading
+                let histogram = reading
                     .get(&topic)
                     .map(|reading| reading.mentions.clone())
                     .unwrap_or_default();
@@ -682,7 +682,7 @@ async fn call_inner(
                                 reading.insert(
                                     topic.clone(),
                                     crate::market::rss_news::NewsReading {
-                                        mentions: mentions.clone(),
+                                        mentions: histogram.clone(),
                                         sentiment: Some(judgement.sentiment),
                                         coin: Some(topic.clone()),
                                         source: Some("jev".into()),
@@ -695,14 +695,14 @@ async fn call_inner(
                     }
                     None => (reading, "keyword"),
                 };
-                let mention_count: u32 = mentions.iter().sum();
+                let count: u32 = histogram.iter().sum();
                 json!({
                     "topic": &topic,
                     "items": &candidates,
                     "reading": &reading,
                     "coin": &topic,
                     "source": source,
-                    "mentions": mention_count,
+                    "mentions": count,
                 })
             };
             if let Some(archive) = ctx.archive {

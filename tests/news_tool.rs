@@ -66,8 +66,8 @@ fn ctx_for<'a>(
     memory: &'a Memory,
     ledger: &'a Ledger,
     marks: &'a HashMap<String, rust_decimal::Decimal>,
-    news: &'a FakeNews,
-    judge: &'a ScriptedJudge,
+    news: &'a dyn NewsApi,
+    judge: &'a dyn Judge,
 ) -> ToolCtx<'a> {
     ToolCtx {
         trend_cal: None,
@@ -207,24 +207,7 @@ async fn a_coin_with_no_reading_reports_zero() {
     let memory = Memory::in_memory().expect("memory");
     let ledger = Ledger::default();
     let marks = HashMap::new();
-    let ctx = ToolCtx {
-        trend_cal: None,
-        memory: &memory,
-        market: None,
-        executor: None,
-        ledger: &ledger,
-        marks: &marks,
-        worker: false,
-        workers: None,
-        news: Some(&news),
-        archive: None,
-        spawned: None,
-        max_workers: 0,
-        universe_max: 0,
-        bus: None,
-        judge: Some(&judge),
-        playbook_auto_approve: false,
-    };
+    let ctx = ctx_for(&memory, &ledger, &marks, &news, &judge);
 
     let out = call(ToolName::News, json!({ "coin": "BTCUSDT" }), &ctx)
         .await
