@@ -53,10 +53,12 @@ impl Channel {
                 "Scan recent news for {coin}. Return \
                  {{\"actions\":[],\"rationale\":\"<headlines and numbers>\",\
                  \"metrics\":{{\"news_sentiment\":1,\"mentions\":2}}}}. \
-                 news_sentiment: 1 bullish, 0 neutral, -1 bearish for {coin}. \
-                 mentions: count of separate recent items naming {coin} \
-                 specifically; a macro or sector story that does not name {coin} \
-                 is not a mention."
+                 news_sentiment: 1 bullish, 0 neutral, -1 bearish for {coin}: your \
+                 judgment over the headlines the tool returned. \
+                 mentions: use the count the news tool reports for {coin}; it counts \
+                 the separate recent items that name the coin by ticker or by name. \
+                 Do not recount them yourself and do not report zero when the tool \
+                 reports a count."
             ),
             Self::SelfReview => "Review the calibration record only. Return \
                  {\"actions\":[],\"rationale\":\"<Brier, sample count, hit rate, \
@@ -240,5 +242,14 @@ mod tests {
             q.contains("trend object is null"),
             "the null-trend fallback must survive the gate"
         );
+    }
+
+    #[test]
+    fn the_flow_question_points_at_the_tool_count() {
+        let q = Channel::Flow.question("BTCUSDT");
+        assert!(q.contains("\"news_sentiment\""), "{q}");
+        assert!(q.contains("\"mentions\""), "{q}");
+        assert!(q.contains("the news tool reports"), "{q}");
+        assert!(q.contains("BTCUSDT"), "{q}");
     }
 }
