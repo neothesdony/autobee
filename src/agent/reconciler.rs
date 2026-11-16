@@ -5,8 +5,8 @@
 //! truth. This module owns that reconciliation logic.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rust_decimal::Decimal;
 use tokio::sync::RwLock;
@@ -364,6 +364,13 @@ impl Reconciler for LiveReconciler {
         if since > 0 {
             match self.ctx.exec.funding_since(since).await {
                 Ok(amount) if !amount.is_zero() => {
+                    // Book the funding at the source so `booked_total` moves
+                    // with the wallet. Otherwise the parity check later in
+                    // this same cycle re-reports the same money as
+                    // `unbooked_pnl`.
+                    if let Err(err) = self.ctx.memory.record_adjustment(amount) {
+                        tracing::warn!("funding not booked: {err}");
+                    }
                     let _ = self.ctx.memory.append_journal(
                         "funding",
                         None,
@@ -507,7 +514,12 @@ impl LiveReconciler {
         origin: &str,
         closed: bool,
     ) -> Decimal {
-        let thesis = self.ctx.memory.open_thesis_by_coin(&fill.symbol).ok().flatten();
+        let thesis = self
+            .ctx
+            .memory
+            .open_thesis_by_coin(&fill.symbol)
+            .ok()
+            .flatten();
         let (edge, stated) = thesis_edge(thesis.as_ref());
         let cash_after = self.ctx.ledger.read().await.cash;
         let pnl = cash_after - cash_before;
@@ -545,7 +557,10 @@ impl LiveReconciler {
             if let Some(confidence) = stated {
                 let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
                 let brier = crate::agent::metrics::brier(confidence, &[realised]);
-                let _ = self.ctx.memory.append_calibration(confidence, realised, brier);
+                let _ = self
+                    .ctx
+                    .memory
+                    .append_calibration(confidence, realised, brier);
                 if let Some(archive) = &self.ctx.archive {
                     archive.append_daily(
                         "calibration",
@@ -743,14 +758,29 @@ fn divergence_notes(local: &Ledger, account: &VenueAccount) -> Vec<String> {
     let mut notes = Vec::new();
     for (symbol, pos) in &local.positions {
         if let Some(vp) = account.positions.iter().find(|p| &p.symbol == symbol) {
-            if pos.qty != (if vp.side == Side::Long { vp.qty } else { -vp.qty }) {
-                notes.push(format!("{symbol} qty: local {} vs venue {}", pos.qty, vp.qty));
+            if pos.qty
+                != (if vp.side == Side::Long {
+                    vp.qty
+                } else {
+                    -vp.qty
+                })
+            {
+                notes.push(format!(
+                    "{symbol} qty: local {} vs venue {}",
+                    pos.qty, vp.qty
+                ));
             }
             if pos.entry != vp.entry {
-                notes.push(format!("{symbol} entry: local {} vs venue {}", pos.entry, vp.entry));
+                notes.push(format!(
+                    "{symbol} entry: local {} vs venue {}",
+                    pos.entry, vp.entry
+                ));
             }
             if pos.stop_px != vp.stop_px {
-                notes.push(format!("{symbol} stop: local {:?} vs venue {:?}", pos.stop_px, vp.stop_px));
+                notes.push(format!(
+                    "{symbol} stop: local {:?} vs venue {:?}",
+                    pos.stop_px, vp.stop_px
+                ));
             }
             if pos.take_profit_px != vp.take_profit_px {
                 notes.push(format!(
@@ -770,10 +800,13 @@ fn divergence_notes(local: &Ledger, account: &VenueAccount) -> Vec<String> {
     notes
 }
 
-fn thesis_edge(thesis: Option<&crate::agent::memory::Thesis>) -> (crate::agent::types::EdgeClass, Option<f64>) {
+fn thesis_edge(
+    thesis: Option<&crate::agent::memory::Thesis>,
+) -> (crate::agent::types::EdgeClass, Option<f64>) {
     match thesis {
         Some(thesis) => {
-            let edge = crate::agent::types::EdgeClass::parse(&thesis.edge_class).unwrap_or(crate::agent::types::EdgeClass::Other);
+            let edge = crate::agent::types::EdgeClass::parse(&thesis.edge_class)
+                .unwrap_or(crate::agent::types::EdgeClass::Other);
             let stated = (thesis.confidence > 0.0).then_some(thesis.confidence);
             (edge, stated)
         }
@@ -784,6 +817,9 @@ fn thesis_edge(thesis: Option<&crate::agent::memory::Thesis>) -> (crate::agent::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    use crate::exchange::types::{ExchangeError, OrderReq};
 
     #[test]
     fn noop_reconciler_always_returns_true() {
@@ -795,5 +831,116 @@ mod tests {
     async fn noop_reconciler_reconcile_returns_true() {
         let reconciler = NoOpReconciler;
         assert!(reconciler.reconcile().await);
+    }
+
+    struct StubVenue;
+
+    impl VenueView for StubVenue {
+        fn symbol_exists(&self, _symbol: &str) -> bool {
+            true
+        }
+        fn min_notional(&self, _symbol: &str) -> Decimal {
+            Decimal::ONE
+        }
+        fn bracket_max_leverage(&self, _symbol: &str, _notional: Decimal) -> f64 {
+            20.0
+        }
+        fn lot_size(&self, _symbol: &str) -> Decimal {
+            Decimal::ONE
+        }
+        fn tick_size(&self, _symbol: &str) -> Decimal {
+            Decimal::ONE
+        }
+        fn position_qty(&self, _symbol: &str) -> Decimal {
+            Decimal::ZERO
+        }
+        fn position_mark(&self, _symbol: &str) -> Decimal {
+            Decimal::ZERO
+        }
+        fn position_side(&self, _symbol: &str) -> Option<Side> {
+            None
+        }
+    }
+
+    struct ParityExec {
+        wallet: StdMutex<Decimal>,
+        funding: StdMutex<Decimal>,
+    }
+
+    #[async_trait::async_trait]
+    impl Executor for ParityExec {
+        async fn place(&self, _req: OrderReq) -> Result<Fill, ExchangeError> {
+            Err(ExchangeError::Other("no orders in this test".into()))
+        }
+        fn has_venue(&self) -> bool {
+            true
+        }
+        async fn account(&self) -> Result<Option<VenueAccount>, ExchangeError> {
+            let wallet = *self.wallet.lock().unwrap();
+            Ok(Some(VenueAccount {
+                wallet,
+                equity: wallet,
+                positions: Vec::new(),
+                orphan_orders: Vec::new(),
+            }))
+        }
+        async fn funding_since(&self, _since_ms: i64) -> Result<Decimal, ExchangeError> {
+            Ok(*self.funding.lock().unwrap())
+        }
+    }
+
+    fn live_reconciler(memory: Arc<Memory>, exec: Arc<ParityExec>) -> LiveReconciler {
+        let exec: Arc<dyn Executor> = exec;
+        LiveReconciler::new(ReconcilerContext {
+            ledger: Arc::new(RwLock::new(Ledger::default())),
+            marks: Arc::new(RwLock::new(HashMap::new())),
+            memory,
+            exec,
+            exec_lock: Arc::new(tokio::sync::Mutex::new(())),
+            venue: Arc::new(StubVenue),
+            config: Arc::new(ReconcileConfig {
+                venue: "mainnet".into(),
+                ..ReconcileConfig::default()
+            }),
+            bus: EventBus::default(),
+            archive: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn funding_is_booked_and_never_reappears_as_unbooked() {
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        // The funding block only reads when its cursor is positive.
+        memory.set_meta("live:funding_since", "1").unwrap();
+        let exec = Arc::new(ParityExec {
+            wallet: StdMutex::new(Decimal::from(1_000)),
+            funding: StdMutex::new(Decimal::ZERO),
+        });
+        let reconciler = live_reconciler(memory.clone(), exec.clone());
+
+        // Cycle 1: baseline, no funding.
+        assert!(reconciler.reconcile().await);
+        assert_eq!(memory.booked_total().unwrap(), Decimal::ZERO);
+
+        // Between cycles the venue pays funding and the wallet moves by it.
+        let funding = Decimal::new(342, 2); // 3.42
+        *exec.wallet.lock().unwrap() = Decimal::from(1_000) + funding;
+        *exec.funding.lock().unwrap() = funding;
+
+        assert!(reconciler.reconcile().await);
+
+        assert_eq!(memory.adjustment_total().unwrap(), funding);
+        assert_eq!(memory.booked_total().unwrap(), funding);
+        assert!(
+            memory
+                .recent_journal_kinds(&["unbooked_pnl"], 10)
+                .unwrap()
+                .is_empty(),
+            "funding must be booked at the source, not re-reported as unbooked"
+        );
+        assert_eq!(
+            memory.recent_journal_kinds(&["funding"], 10).unwrap().len(),
+            1
+        );
     }
 }
