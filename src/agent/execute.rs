@@ -21,6 +21,13 @@ use crate::agent::workers::WorkerMemo;
 use crate::alerts;
 use crate::exchange::types::ExchangeError;
 
+/// The wallet adjustment an open must book: the venue takes commission at the
+/// fill, and no trade row exists yet, so the fee would otherwise surface later
+/// as `unbooked_pnl` against the wallet. Returns `None` for a zero fee.
+pub(crate) fn entry_fee_adjustment(fee: Decimal) -> Option<Decimal> {
+    (!fee.is_zero()).then(|| -fee)
+}
+
 pub(crate) struct ExecEnv<'a> {
     pub venue: &'a dyn VenueView,
     pub margin: Decimal,
@@ -731,6 +738,19 @@ impl QueenLoop {
                                     );
                                 }
                             }
+                            // The venue takes the entry commission from the
+                            // wallet at the fill. An open writes no trade row,
+                            // so book it now; otherwise the next parity check
+                            // reports it as unbooked. Paper has no wallet to
+                            // reconcile and its ledger already carries the fee,
+                            // so this is live only.
+                            if self.cfg.mode != "paper"
+                                && matches!(clamped.action, Action::Open | Action::Add)
+                            {
+                                if let Some(delta) = entry_fee_adjustment(fill.fee) {
+                                    let _ = self.memory.record_adjustment(delta);
+                                }
+                            }
                             let cash_after = self.ledger.read().await.cash;
                             tracing::debug!(
                                 cycle = round,
@@ -1010,5 +1030,47 @@ impl QueenLoop {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::memory::Memory;
+
+    #[test]
+    fn an_entry_fee_books_as_a_negative_adjustment() {
+        assert_eq!(
+            entry_fee_adjustment(Decimal::new(25, 2)),
+            Some(-Decimal::new(25, 2))
+        );
+    }
+
+    #[test]
+    fn a_zero_entry_fee_books_nothing() {
+        assert_eq!(entry_fee_adjustment(Decimal::ZERO), None);
+    }
+
+    #[test]
+    fn a_round_trip_reconciles_both_fees() {
+        let memory = Memory::in_memory_with_mode("live").unwrap();
+        let entry_fee = Decimal::new(4, 2); // 0.04
+        let exit_fee = Decimal::new(4, 2); // 0.04
+        let realised = Decimal::from(10);
+
+        // What the open now books.
+        if let Some(delta) = entry_fee_adjustment(entry_fee) {
+            memory.record_adjustment(delta).unwrap();
+        }
+        // What the exit already books: realised minus the exit fee.
+        memory
+            .record_trade("BTCUSDT", "trend", realised - exit_fee, None)
+            .unwrap();
+
+        // The wallet moved by realised - entry_fee - exit_fee.
+        assert_eq!(
+            memory.booked_total().unwrap(),
+            realised - entry_fee - exit_fee
+        );
     }
 }
