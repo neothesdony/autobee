@@ -432,7 +432,7 @@ impl LiveReconciler {
                 fee: venue.fee,
                 leverage: pos.leverage,
             };
-            let pnl = self.ctx.book.apply_exit(&fill, "reconciled").await;
+            let pnl = self.ctx.book.apply_exit(&fill, "reconciled", false).await;
             tracing::debug!(symbol = %fill.symbol, pnl = %pnl, "reconciled close booked");
             booked.push(symbol.clone());
         }

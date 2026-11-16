@@ -279,7 +279,12 @@ impl Book {
     /// path that filled the order — `guard`, `recover`, `reconcile`, or a
     /// test — so the journal, the archive and the dashboard event stay
     /// distinguishable.
-    pub async fn apply_exit(&self, fill: &Fill, origin: &str) -> Decimal {
+    /// `closed` is the caller's assertion that this exit is complete: the
+    /// cycle passes it for `Action::Close`, the guard for every breach close
+    /// (a full-position, reduce-only order by construction), which ends the
+    /// thesis even if the venue left dust behind. Other paths pass false and
+    /// let the book decide.
+    pub async fn apply_exit(&self, fill: &Fill, origin: &str, closed: bool) -> Decimal {
         // A fill price of zero is not a collapsed market, it is a malformed
         // response; it must never become a mark.
         if fill.price > Decimal::ZERO {
@@ -307,7 +312,7 @@ impl Book {
         }
         let cash_before = self.ledger.read().await.cash;
         self.ledger.write().await.apply_fill(fill);
-        self.record_exit(fill, cash_before, origin, false).await
+        self.record_exit(fill, cash_before, origin, closed).await
     }
 
     /// The booking half of an exit, after the fill has been applied to the

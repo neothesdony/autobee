@@ -15,7 +15,6 @@ use crate::agent::diagnose;
 use crate::agent::evolution;
 use crate::agent::execute::ExecEnv;
 use crate::agent::guard::Guard;
-use crate::agent::guard_runner::GuardRunner;
 use crate::agent::levels;
 use crate::agent::memory::{Memory, PlaybookReview};
 use crate::agent::metrics;
@@ -255,8 +254,6 @@ pub struct QueenLoop {
     pub(crate) reconcile_due: AtomicBool,
     /// The reconciler — brings the local book into agreement with the venue.
     pub reconciler: Arc<dyn Reconciler>,
-    /// The guard runner — closes stop-breached positions.
-    pub guard_runner: Arc<dyn GuardRunner>,
 }
 
 impl QueenLoop {
@@ -360,7 +357,6 @@ impl QueenLoop {
             flatten: Arc::new(tokio::sync::Notify::new()),
             reconcile_due: AtomicBool::new(false),
             reconciler,
-            guard_runner: Arc::new(crate::agent::guard_runner::NoOpGuardRunner),
         }
     }
 
@@ -422,12 +418,6 @@ impl QueenLoop {
     #[must_use]
     pub fn with_guard(mut self, guard: Guard) -> Self {
         self.guard = Some(guard);
-        self
-    }
-
-    #[must_use]
-    pub fn with_guard_runner(mut self, guard_runner: Arc<dyn GuardRunner>) -> Self {
-        self.guard_runner = guard_runner;
         self
     }
 
@@ -747,7 +737,7 @@ impl QueenLoop {
             fee: venue.fee,
             leverage: pos.leverage,
         };
-        let pnl = self.book.apply_exit(&fill, "recovered").await;
+        let pnl = self.book.apply_exit(&fill, "recovered", false).await;
         let _ = self.memory.append_journal(
             "close_recovered",
             Some(coin),
@@ -2232,8 +2222,6 @@ impl QueenLoop {
     /// postpone a stop. Only held coins' marks are refreshed; the main loop
     /// still does the full watchlist sweep.
     pub async fn guard_loop(self: Arc<Self>, shutdown: CancellationToken) {
-        // NoOpGuardRunner returns 0, so we don't need to check for presence
-        // of a guard. The runner itself decides what to do.
         let mut tick = tokio::time::interval(Duration::from_secs(self.cfg.tick_secs.max(1)));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // The venue is the only authority on what is actually held, so the
@@ -2263,22 +2251,21 @@ impl QueenLoop {
                         self.reconcile().await;
                     }
                     self.refresh_position_marks().await;
-                    let ctx = crate::agent::guard_runner::GuardContext {
-                        ledger: Arc::new(crate::agent::ledger_store::RwLockLedgerStore::new(self.ledger.clone())),
-                        marks: self.marks.clone(),
-                        reconciler: self.reconciler.clone(),
-                        exec: self.exec.clone(),
-                        config: crate::agent::guard_runner::GuardConfig {
-                            take_profit_enabled: false, // Opt-in via config
-                            tick_secs: self.cfg.tick_secs,
-                            protection_max_mark_age_secs: self.cfg.protection_max_mark_age_secs,
-                        },
-                        bus: self.bus.clone(),
-                        memory: self.memory.clone(),
-                        archive: self.archive.clone(),
-                        market_updated_at: self.market_updated_at.clone(),
-                    };
-                    self.guard_runner.run(&ctx).await;
+                    // ADR-0004: the stop is arithmetic. A stop-breached
+                    // position closes without a decision and outlives an
+                    // owner pause; the venue resting order is the primary in
+                    // live mode, and this is the backstop — or the only
+                    // authority, in paper.
+                    if let Some(guard) = &self.guard {
+                        let updated = self.market_updated_at.load(Ordering::Relaxed);
+                        let limit = crate::agent::guard::stale_limit_secs(self.cfg.tick_secs);
+                        let closed = guard
+                            .run(&self.book, self.venue_ok(), updated, limit, &self.memory)
+                            .await;
+                        if closed > 0 {
+                            tracing::warn!(closed, "guard closed stop-breached position(s)");
+                        }
+                    }
                 }
             }
         }

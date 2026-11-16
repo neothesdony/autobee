@@ -1682,9 +1682,7 @@ async fn guard_tick_closes_breached_before_cycle() {
         exec.clone(),
         true,
     )
-    .with_guard_runner(Arc::new(
-        autobees::agent::guard_runner::GuardRunnerImpl::new(),
-    ));
+    .with_guard(autobees::agent::guard::Guard::new(exec.clone()));
 
     {
         let mut ledger = queen.ledger.write().await;
@@ -1709,20 +1707,20 @@ async fn guard_tick_closes_breached_before_cycle() {
 
     queen.note_marks_now();
 
-    let ctx = autobees::agent::guard_runner::GuardContext {
-        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
-            queen.ledger.clone(),
-        )),
-        marks: queen.marks.clone(),
-        reconciler: queen.reconciler.clone(),
-        exec: queen.exec.clone(),
-        config: autobees::agent::guard_runner::GuardConfig::default(),
-        bus: queen.bus.clone(),
-        memory: queen.memory.clone(),
-        archive: queen.archive.clone(),
-        market_updated_at: queen.market_updated_at.clone(),
-    };
-    queen.guard_runner.run(&ctx).await;
+queen
+        .guard
+        .as_ref()
+        .unwrap()
+        .run(
+            &queen.book,
+            queen.venue_ok(),
+            queen
+                .market_updated_at
+                .load(std::sync::atomic::Ordering::Relaxed),
+            autobees::agent::guard::stale_limit_secs(queen.cfg.tick_secs),
+            &queen.memory,
+        )
+        .await;
 
     assert!(
         queen.ledger.read().await.positions.is_empty(),
@@ -1977,9 +1975,7 @@ async fn guard_closes_a_breached_position_exactly_once() {
         exec.clone(),
         true,
     )
-    .with_guard_runner(Arc::new(
-        autobees::agent::guard_runner::GuardRunnerImpl::new(),
-    ))
+    .with_guard(autobees::agent::guard::Guard::new(exec.clone()))
     .with_archive(archive);
 
     queen.ledger.write().await.positions.insert(
@@ -2001,20 +1997,20 @@ async fn guard_closes_a_breached_position_exactly_once() {
         .insert("BTCUSDT".into(), Decimal::from(97));
     queen.note_marks_now();
 
-    let ctx = autobees::agent::guard_runner::GuardContext {
-        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
-            queen.ledger.clone(),
-        )),
-        marks: queen.marks.clone(),
-        reconciler: queen.reconciler.clone(),
-        exec: queen.exec.clone(),
-        config: autobees::agent::guard_runner::GuardConfig::default(),
-        bus: queen.bus.clone(),
-        memory: queen.memory.clone(),
-        archive: queen.archive.clone(),
-        market_updated_at: queen.market_updated_at.clone(),
-    };
-    let closed = queen.guard_runner.run(&ctx).await;
+let closed = queen
+        .guard
+        .as_ref()
+        .unwrap()
+        .run(
+            &queen.book,
+            queen.venue_ok(),
+            queen
+                .market_updated_at
+                .load(std::sync::atomic::Ordering::Relaxed),
+            autobees::agent::guard::stale_limit_secs(queen.cfg.tick_secs),
+            &queen.memory,
+        )
+        .await;
     assert_eq!(closed, 1);
     assert!(
         queen.ledger.read().await.positions.is_empty(),
@@ -2022,7 +2018,20 @@ async fn guard_closes_a_breached_position_exactly_once() {
     );
 
     // A second tick has nothing left to close.
-    let closed = queen.guard_runner.run(&ctx).await;
+let closed = queen
+        .guard
+        .as_ref()
+        .unwrap()
+        .run(
+            &queen.book,
+            queen.venue_ok(),
+            queen
+                .market_updated_at
+                .load(std::sync::atomic::Ordering::Relaxed),
+            autobees::agent::guard::stale_limit_secs(queen.cfg.tick_secs),
+            &queen.memory,
+        )
+        .await;
     assert_eq!(closed, 0);
     assert_eq!(memory.closed_count().unwrap(), 1, "one close, one trade");
 
@@ -2072,9 +2081,7 @@ async fn the_guard_closes_a_stop_while_the_model_is_thinking() {
                 ..LoopConfig::default()
             },
         )
-        .with_guard_runner(Arc::new(
-            autobees::agent::guard_runner::GuardRunnerImpl::new(),
-        ))
+        .with_guard(autobees::agent::guard::Guard::new(exec.clone()))
         .with_market(market)
         .with_venue(Arc::new(StubVenue)),
     );
@@ -3071,7 +3078,7 @@ async fn apply_exit_books_a_guard_close_once() {
         leverage: 1.0,
     };
 
-    let pnl = queen.book.apply_exit(&fill, "test").await;
+    let pnl = queen.book.apply_exit(&fill, "test", false).await;
 
     assert_eq!(pnl, Decimal::from(-5) - Decimal::new(5, 2));
     assert!(queen.ledger.read().await.positions.is_empty());
@@ -3109,7 +3116,7 @@ async fn apply_exit_persists_the_paper_snapshot() {
         leverage: 1.0,
     };
 
-    queen.book.apply_exit(&fill, "test").await;
+    queen.book.apply_exit(&fill, "test", false).await;
 
     let saved = memory
         .load_ledger("paper")
@@ -4265,6 +4272,7 @@ async fn a_close_on_a_flat_book_invents_nothing() {
                 leverage: 1.0,
             },
             "test",
+            false,
         )
         .await;
 

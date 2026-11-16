@@ -86,22 +86,59 @@ fn close_uses_exit_side() {
     );
 }
 
+/// Wire a Book to a shared ledger and marks map, with the venue-protection
+/// port backed by this same executor (paper executors no-op there).
+fn book_for(
+    memory: &Arc<autobees::agent::memory::Memory>,
+    exec: Arc<dyn Executor>,
+    ledger: Arc<tokio::sync::RwLock<Ledger>>,
+    marks: Arc<tokio::sync::RwLock<HashMap<String, Decimal>>>,
+) -> autobees::agent::book::Book {
+    let bus = autobees::events::EventBus::default();
+    let protect = Arc::new(autobees::agent::protection::VenueProtectionSync::new(
+        exec,
+        ledger.clone(),
+        memory.clone(),
+        bus.clone(),
+    ));
+    autobees::agent::book::Book::new(
+        ledger,
+        marks,
+        memory.clone(),
+        bus,
+        protect,
+        "paper".into(),
+        Decimal::from(1_000),
+    )
+}
+
 #[tokio::test]
 async fn guard_close_does_not_flip_a_paper_position() {
-    let mut ledger = Ledger::default();
-    ledger.positions.insert(
+    let memory = Arc::new(autobees::agent::memory::Memory::in_memory().unwrap());
+    let ledger = Arc::new(tokio::sync::RwLock::new(Ledger::default()));
+    ledger.write().await.positions.insert(
         "BTCUSDT".into(),
         pos("BTCUSDT", Side::Long, "1", "100", Some("100")),
     );
-    let mut marks = HashMap::new();
-    marks.insert("BTCUSDT".into(), Decimal::from(90));
-    let guard = Guard::new(Arc::new(SimExecutor::new(marks.clone())));
+    let marks_raw = HashMap::from([("BTCUSDT".to_string(), Decimal::from(90))]);
+    let marks = Arc::new(tokio::sync::RwLock::new(marks_raw.clone()));
+    let exec: Arc<dyn Executor> = Arc::new(SimExecutor::new(marks_raw));
 
-    let fills = guard.run(&ledger, &marks).await;
-    assert_eq!(fills.len(), 1);
-    ledger.apply_fill(&fills[0]);
+    let guard = Guard::new(exec.clone());
+    let book = book_for(&memory, exec, ledger.clone(), marks);
+    let closed = guard
+        .run(
+            &book,
+            true,
+            chrono::Utc::now().timestamp(),
+            120,
+            &memory,
+        )
+        .await;
+
+    assert_eq!(closed, 1);
     assert!(
-        ledger.positions.is_empty(),
+        ledger.read().await.positions.is_empty(),
         "a close at a different mark must not leave a reversed position"
     );
 }
@@ -109,24 +146,37 @@ async fn guard_close_does_not_flip_a_paper_position() {
 #[tokio::test]
 async fn guard_closes_breached_only() {
     let exec = Arc::new(Recorder(Mutex::new(Vec::new())));
+    let memory = Arc::new(autobees::agent::memory::Memory::in_memory().unwrap());
+    let ledger = Arc::new(tokio::sync::RwLock::new(Ledger::default()));
+    {
+        let mut ledger = ledger.write().await;
+        ledger.positions.insert(
+            "BTCUSDT".into(),
+            pos("BTCUSDT", Side::Long, "1", "100", Some("100")),
+        );
+        ledger.positions.insert(
+            "ETHUSDT".into(),
+            pos("ETHUSDT", Side::Long, "1", "100", None),
+        );
+    }
+    let marks = Arc::new(tokio::sync::RwLock::new(HashMap::from([
+        ("BTCUSDT".to_string(), Decimal::from(99)),
+        ("ETHUSDT".to_string(), Decimal::from(99)),
+    ])));
+
     let guard = Guard::new(exec.clone());
+    let book = book_for(&memory, exec.clone(), ledger, marks);
+    let closed = guard
+        .run(
+            &book,
+            true,
+            chrono::Utc::now().timestamp(),
+            120,
+            &memory,
+        )
+        .await;
 
-    let mut ledger = Ledger::default();
-    ledger.positions.insert(
-        "BTCUSDT".into(),
-        pos("BTCUSDT", Side::Long, "1", "100", Some("100")),
-    );
-    ledger.positions.insert(
-        "ETHUSDT".into(),
-        pos("ETHUSDT", Side::Long, "1", "100", None),
-    );
-
-    let mut marks = HashMap::new();
-    marks.insert("BTCUSDT".into(), Decimal::from(99));
-    marks.insert("ETHUSDT".into(), Decimal::from(99));
-
-    let fills = guard.run(&ledger, &marks).await;
-    assert_eq!(fills.len(), 1);
+    assert_eq!(closed, 1);
 
     let calls = exec.0.lock().unwrap();
     assert_eq!(calls.len(), 1);
@@ -137,23 +187,26 @@ async fn guard_closes_breached_only() {
 #[tokio::test]
 async fn guard_take_profit_closes_only_when_enabled() {
     let exec = Arc::new(Recorder(Mutex::new(Vec::new())));
-    let mut ledger = Ledger::default();
-    let mut long = pos("BTCUSDT", Side::Long, "1", "100", Some("90"));
-    long.take_profit_px = Some(Decimal::from(110));
-    ledger.positions.insert("BTCUSDT".into(), long);
-
-    let mut marks = HashMap::new();
-    marks.insert("BTCUSDT".into(), Decimal::from(111));
+    let memory = Arc::new(autobees::agent::memory::Memory::in_memory().unwrap());
+    let ledger = Arc::new(tokio::sync::RwLock::new(Ledger::default()));
+    {
+        let mut long = pos("BTCUSDT", Side::Long, "1", "100", Some("90"));
+        long.take_profit_px = Some(Decimal::from(110));
+        ledger.write().await.positions.insert("BTCUSDT".into(), long);
+    }
+    let marks = Arc::new(tokio::sync::RwLock::new(HashMap::from([(
+        "BTCUSDT".to_string(),
+        Decimal::from(111),
+    )])));
 
     // Live leaves take profit to the venue's resting order.
-    let live = Guard::new(exec.clone()).run(&ledger, &marks).await;
-    assert!(live.is_empty());
+    let live_guard = Guard::new(exec.clone());
+    let book = book_for(&memory, exec.clone(), ledger.clone(), marks.clone());
+    let now = chrono::Utc::now().timestamp();
+    assert_eq!(live_guard.run(&book, true, now, 120, &memory).await, 0);
 
-    let paper = Guard::new(exec.clone())
-        .with_take_profit(true)
-        .run(&ledger, &marks)
-        .await;
-    assert_eq!(paper.len(), 1);
+    let paper_guard = Guard::new(exec.clone()).with_take_profit(true);
+    assert_eq!(paper_guard.run(&book, true, now, 120, &memory).await, 1);
     let calls = exec.0.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert!(calls[0].reduce_only);
@@ -199,24 +252,33 @@ fn a_guard_close_is_identifiable_at_the_venue() {
 /// guard closes the same coin over and over.
 #[tokio::test]
 async fn paper_guard_close_leaves_no_dust() {
-    let mut ledger = Ledger::default();
-    ledger.positions.insert(
+    let memory = Arc::new(autobees::agent::memory::Memory::in_memory().unwrap());
+    let ledger = Arc::new(tokio::sync::RwLock::new(Ledger::default()));
+    ledger.write().await.positions.insert(
         "BTCUSDT".into(),
         pos("BTCUSDT", Side::Long, "1.25", "100", Some("100")),
     );
     // The feed ticker differs from the entry price, so a notional-sized close
     // would compute a different quantity.
-    let mut marks = HashMap::new();
-    marks.insert("BTCUSDT".into(), Decimal::from(97));
+    let marks_raw = HashMap::from([("BTCUSDT".to_string(), Decimal::from(97))]);
+    let marks = Arc::new(tokio::sync::RwLock::new(marks_raw.clone()));
 
-    let guard = Guard::new(Arc::new(SimExecutor::new(marks.clone())));
-    let fills = guard.run(&ledger, &marks).await;
-    assert_eq!(fills.len(), 1);
-    assert_eq!(fills[0].qty, Decimal::new(125, 2));
+    let exec: Arc<dyn Executor> = Arc::new(SimExecutor::new(marks_raw));
+    let guard = Guard::new(exec.clone());
+    let book = book_for(&memory, exec, ledger.clone(), marks);
+    let closed = guard
+        .run(
+            &book,
+            true,
+            chrono::Utc::now().timestamp(),
+            120,
+            &memory,
+        )
+        .await;
 
-    ledger.apply_fill(&fills[0]);
+    assert_eq!(closed, 1);
     assert!(
-        ledger.positions.is_empty(),
+        ledger.read().await.positions.is_empty(),
         "a guard close must flatten the position, not leave dust"
     );
 }
@@ -333,9 +395,7 @@ fn guard_loop(market: MarkMarket, exec: Arc<Recorder>) -> autobees::agent::r#loo
             ..Default::default()
         },
     )
-    .with_guard_runner(Arc::new(
-        autobees::agent::guard_runner::GuardRunnerImpl::new(),
-    ))
+    .with_guard(autobees::agent::guard::Guard::new(exec.clone()))
     .with_market(Arc::new(market))
 }
 
@@ -361,20 +421,20 @@ async fn the_guard_uses_the_mark_not_the_last_price() {
         "the guard judges the mark, not the last price"
     );
 
-    let ctx = autobees::agent::guard_runner::GuardContext {
-        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
-            queen.ledger.clone(),
-        )),
-        marks: queen.marks.clone(),
-        reconciler: queen.reconciler.clone(),
-        exec: queen.exec.clone(),
-        config: autobees::agent::guard_runner::GuardConfig::default(),
-        bus: queen.bus.clone(),
-        memory: queen.memory.clone(),
-        archive: queen.archive.clone(),
-        market_updated_at: queen.market_updated_at.clone(),
-    };
-    queen.guard_runner.run(&ctx).await;
+queen
+        .guard
+        .as_ref()
+        .unwrap()
+        .run(
+            &queen.book,
+            queen.venue_ok(),
+            queen
+                .market_updated_at
+                .load(std::sync::atomic::Ordering::Relaxed),
+            autobees::agent::guard::stale_limit_secs(queen.cfg.tick_secs),
+            &queen.memory,
+        )
+        .await;
     assert!(
         exec.0.lock().unwrap().is_empty(),
         "a mark above the stop must not close, even when the last price is below it"
@@ -409,20 +469,20 @@ async fn a_missing_mark_does_not_become_the_last_price() {
     );
 
     queen.note_marks_now();
-    let ctx = autobees::agent::guard_runner::GuardContext {
-        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
-            queen.ledger.clone(),
-        )),
-        marks: queen.marks.clone(),
-        reconciler: queen.reconciler.clone(),
-        exec: queen.exec.clone(),
-        config: autobees::agent::guard_runner::GuardConfig::default(),
-        bus: queen.bus.clone(),
-        memory: queen.memory.clone(),
-        archive: queen.archive.clone(),
-        market_updated_at: queen.market_updated_at.clone(),
-    };
-    queen.guard_runner.run(&ctx).await;
+queen
+        .guard
+        .as_ref()
+        .unwrap()
+        .run(
+            &queen.book,
+            queen.venue_ok(),
+            queen
+                .market_updated_at
+                .load(std::sync::atomic::Ordering::Relaxed),
+            autobees::agent::guard::stale_limit_secs(queen.cfg.tick_secs),
+            &queen.memory,
+        )
+        .await;
     assert!(
         exec.0.lock().unwrap().is_empty(),
         "the last price must not stand in for a missing mark"
