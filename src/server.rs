@@ -12,6 +12,7 @@ use tokio::sync::RwLock;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
+use crate::agent::evolution::ShadowWindow;
 use crate::agent::memory::{Memory, Playbook, export_playbook};
 use crate::events::EventBus;
 use crate::snapshot::Snapshot;
@@ -34,6 +35,9 @@ pub struct Control {
 pub struct PlaybookControl {
     pub memory: Arc<Memory>,
     pub export_dir: PathBuf,
+    /// The running engine's window, so approving its candidate abandons it
+    /// immediately instead of waiting for the next decision cycle.
+    pub shadow: Option<Arc<tokio::sync::Mutex<Option<ShadowWindow>>>>,
 }
 
 #[derive(Clone)]
@@ -242,6 +246,9 @@ async fn approve(
         .memory
         .activate_playbook(body.version, "owner", "owner approved after review")
         .map_err(|err| (StatusCode::CONFLICT, err.to_string()))?;
+    if let Some(shadow) = &control.shadow {
+        *shadow.lock().await = None;
+    }
     if let Err(err) = export_playbook(body.version, &playbook.body, &control.export_dir) {
         // The activation is durable and the audit row is written. A missing
         // tracked copy is worth a warning, not a rollback.
@@ -408,6 +415,7 @@ mod tests {
         state.playbooks = Some(PlaybookControl {
             memory,
             export_dir: tempfile::tempdir().unwrap().path().to_path_buf(),
+            shadow: None,
         });
         state
     }
@@ -594,6 +602,7 @@ mod tests {
         let control = PlaybookControl {
             memory: memory.clone(),
             export_dir: export_dir.clone(),
+            shadow: None,
         };
         let mut state = state(Some("secret"));
         state.playbooks = Some(control);
@@ -629,6 +638,49 @@ mod tests {
             snapshot |= event.kind == "snapshot";
         }
         assert!(change && snapshot);
+    }
+
+    #[tokio::test]
+    async fn approving_a_candidate_abandons_its_open_shadow_window() {
+        let memory = seeded(8);
+        let dir = tempfile::tempdir().unwrap();
+        let export_dir = dir.path().to_path_buf();
+        std::mem::forget(dir);
+        let shadow = Arc::new(tokio::sync::Mutex::new(Some(super::ShadowWindow::new(
+            8,
+            CANDIDATE.to_string(),
+            25,
+        ))));
+        memory.save_shadow(shadow.lock().await.as_ref()).unwrap();
+        let control = PlaybookControl {
+            memory: memory.clone(),
+            export_dir,
+            shadow: Some(shadow.clone()),
+        };
+        let mut state = state(Some("secret"));
+        state.playbooks = Some(control);
+
+        let response = approve(
+            State(state),
+            bearer("secret"),
+            Json(ApproveBody { version: 8 }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(response.0["active"], serde_json::json!(8));
+        assert!(
+            shadow.lock().await.is_none(),
+            "the running engine abandons the approved candidate's window"
+        );
+        assert!(memory.load_shadow().is_none());
+        let journal = memory.recent_journal(10, None).unwrap();
+        assert!(
+            journal
+                .iter()
+                .any(|entry| entry.text.contains("shadow_abandoned")),
+            "the abandonment is journalled: {journal:?}"
+        );
     }
 
     #[tokio::test]

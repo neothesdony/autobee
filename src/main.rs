@@ -241,6 +241,7 @@ async fn main() -> anyhow::Result<()> {
         playbooks: Some(PlaybookControl {
             memory: runtime.queen.memory.clone(),
             export_dir: runtime.queen.cfg.playbook_export_dir.clone(),
+            shadow: Some(runtime.queen.shadow.clone()),
         }),
         token: cfg.control_token.clone(),
     };

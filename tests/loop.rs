@@ -5263,6 +5263,104 @@ async fn an_old_shadow_window_is_restarted_not_evaluated() {
 }
 
 #[tokio::test]
+async fn a_shadow_window_for_the_active_playbook_is_not_resumed_at_boot() {
+    use autobees::agent::evolution::ShadowWindow;
+
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let body: String = "## edge_thesis\nactive\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n".into();
+    memory
+        .save_playbook_version(&Playbook {
+            version: 11,
+            body: body.clone(),
+            reason: "owner approved".into(),
+            created: 0,
+            active: true,
+        })
+        .unwrap();
+    memory
+        .save_shadow(Some(&ShadowWindow::new(11, body, 25)))
+        .unwrap();
+
+    let maker = EvolvingMaker {
+        cand: Mutex::new(VecDeque::new()),
+        proposals: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let queen = build(memory.clone(), Box::new(maker), Arc::new(NoopExec), true);
+
+    assert!(
+        queen.shadow.lock().await.is_none(),
+        "the boot does not resume a window whose candidate is active"
+    );
+    assert!(memory.load_shadow().is_none());
+    let journal = memory.recent_journal(20, None).unwrap();
+    assert!(
+        journal.iter().any(|entry| entry.kind == "playbook_change"
+            && entry.text.contains("shadow_abandoned")
+            && entry.text.contains("candidate became active")),
+        "the abandonment is journalled: {journal:?}"
+    );
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+}
+
+#[tokio::test]
+async fn an_activation_mid_window_abandons_the_shadow_before_any_candidate_call() {
+    use autobees::agent::evolution::ShadowWindow;
+
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let body: String = "## edge_thesis\nnew\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n".into();
+    memory
+        .save_playbook_version(&Playbook {
+            version: 10,
+            body: "## edge_thesis\nold\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n".into(),
+            reason: "owner seed".into(),
+            created: 0,
+            active: true,
+        })
+        .unwrap();
+    memory
+        .save_playbook_version(&Playbook {
+            version: 11,
+            body: body.clone(),
+            reason: "queen proposal".into(),
+            created: 0,
+            active: false,
+        })
+        .unwrap();
+    memory
+        .save_shadow(Some(&ShadowWindow::new(11, body, 25)))
+        .unwrap();
+
+    let queen = build(
+        memory.clone(),
+        Box::new(EvolvingMaker {
+            cand: Mutex::new(VecDeque::new()),
+            proposals: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }),
+        Arc::new(NoopExec),
+        true,
+    );
+    memory
+        .activate_playbook(11, "owner", "owner approved after review")
+        .unwrap();
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        queen.shadow.lock().await.is_none(),
+        "a mid-window activation abandons the candidate window"
+    );
+    assert!(memory.load_shadow().is_none());
+    let journal = memory.recent_journal(20, None).unwrap();
+    assert!(
+        journal
+            .iter()
+            .any(|entry| entry.text.contains("shadow_abandoned")),
+        "the abandonment is journalled: {journal:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_close_without_a_thesis_is_still_held_to_the_floor() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
