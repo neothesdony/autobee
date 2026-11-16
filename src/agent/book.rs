@@ -431,24 +431,37 @@ impl Book {
         if flat {
             let _ = self.memory.close_thesis(&fill.symbol);
         }
-        // The guard is the only origin with a row and an event of its own: a
-        // recovered or reconciled close already journals what it did.
-        if origin == "guard" {
-            let _ = self.memory.append_journal(
-                "guard",
-                Some(&fill.symbol),
-                "protection breached; closed",
-                "",
-                None,
-            );
-            self.bus.publish(
-                "guard_close",
-                serde_json::json!({
-                    "symbol": fill.symbol,
-                    "price": fill.price.to_string(),
-                    "qty": fill.qty.to_string(),
-                }),
-            );
+        // Only the origins with a row and an event of their own say
+        // something; a discretionary or recovered close already journals what
+        // it did on its own path.
+        match origin {
+            "guard" => {
+                let _ = self.memory.append_journal(
+                    "guard",
+                    Some(&fill.symbol),
+                    "protection breached; closed",
+                    "",
+                    None,
+                );
+                self.bus.publish(
+                    "guard_close",
+                    serde_json::json!({
+                        "symbol": fill.symbol,
+                        "price": fill.price.to_string(),
+                        "qty": fill.qty.to_string(),
+                    }),
+                );
+            }
+            "reconciled" => {
+                let _ = self.memory.append_journal(
+                    "reconcile_close",
+                    Some(&fill.symbol),
+                    "closed by venue during reconcile",
+                    "",
+                    None,
+                );
+            }
+            _ => {}
         }
         // Flat is cancel-only: `sync_protection` cancels the orphaned legs and
         // places nothing for a zero quantity. A trim re-sizes them to what is

@@ -400,6 +400,7 @@ impl QueenLoop {
                 }),
                 bus: self.bus.clone(),
                 archive: self.archive.clone(),
+                book: self.book.clone(),
             }));
             self.reconciler = reconciler;
         }

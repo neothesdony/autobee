@@ -64,6 +64,9 @@ pub struct ReconcilerContext {
     pub config: Arc<ReconcileConfig>,
     pub bus: EventBus,
     pub archive: Option<Arc<Archive>>,
+    /// The book's seam. Exit booking and the post-exit protection sync go
+    /// through it — reconciliation never re-implements book mechanics.
+    pub book: Arc<crate::agent::book::Book>,
 }
 
 /// The reconciler trait — the seam between the orchestrator and the reconciliation logic.
@@ -142,47 +145,6 @@ impl LiveReconciler {
             &symbol[..symbol.len().min(16)],
             chrono::Utc::now().timestamp_millis()
         )
-    }
-
-    /// Push the engine's protection for one symbol to the venue.
-    async fn sync_venue_protection(&self, symbol: &str) {
-        if !self.ctx.exec.has_venue() {
-            tracing::debug!(symbol, "venue protection skipped: paper book");
-            return;
-        }
-        let (side, qty, stop, take_profit) = {
-            let ledger = self.ctx.ledger.read().await;
-            match ledger.positions.get(symbol) {
-                Some(pos) => (pos.side, pos.qty.abs(), pos.stop_px, pos.take_profit_px),
-                None => (Side::Long, Decimal::ZERO, None, None),
-            }
-        };
-        tracing::debug!(
-            symbol,
-            ?side,
-            qty = %qty,
-            stop = ?stop,
-            take_profit = ?take_profit,
-            "syncing venue protection"
-        );
-        if let Err(err) = self
-            .ctx
-            .exec
-            .sync_protection(symbol, side, qty, stop, take_profit)
-            .await
-        {
-            tracing::debug!(symbol, error = %err, "venue protection sync failed");
-            let text = format!("protection not synced for {symbol}: {err}");
-            let _ = self
-                .ctx
-                .memory
-                .append_journal("protection", Some(symbol), &text, "", None);
-            self.ctx.bus.publish(
-                "protection",
-                serde_json::json!({ "symbol": symbol, "error": err.to_string() }),
-            );
-            alerts::send(format!("autobees: {text}"));
-        }
     }
 }
 
@@ -408,7 +370,7 @@ impl Reconciler for LiveReconciler {
                     .map_or((None, None), |p| (p.stop_px, p.take_profit_px))
             };
             if stop != position.stop_px || take_profit != position.take_profit_px {
-                self.sync_venue_protection(&position.symbol).await;
+                self.ctx.book.sync_protection(&position.symbol).await;
             }
         }
 
@@ -470,157 +432,11 @@ impl LiveReconciler {
                 fee: venue.fee,
                 leverage: pos.leverage,
             };
-            let pnl = self.apply_exit(&fill, "reconciled").await;
+            let pnl = self.ctx.book.apply_exit(&fill, "reconciled").await;
             tracing::debug!(symbol = %fill.symbol, pnl = %pnl, "reconciled close booked");
             booked.push(symbol.clone());
         }
         booked
-    }
-
-    /// Apply an exit fill from reconciliation.
-    async fn apply_exit(&self, fill: &Fill, origin: &str) -> Decimal {
-        if fill.price > Decimal::ZERO {
-            self.ctx
-                .marks
-                .write()
-                .await
-                .insert(fill.symbol.clone(), fill.price);
-        }
-        if !self
-            .ctx
-            .ledger
-            .read()
-            .await
-            .positions
-            .contains_key(&fill.symbol)
-        {
-            tracing::warn!(
-                symbol = %fill.symbol,
-                origin,
-                "exit fill for a symbol the book does not hold"
-            );
-            return Decimal::ZERO;
-        }
-        let cash_before = self.ctx.ledger.read().await.cash;
-        self.ctx.ledger.write().await.apply_fill(fill);
-        self.record_exit(fill, cash_before, origin, false).await
-    }
-
-    /// Record an exit fill (shared with book.rs logic).
-    async fn record_exit(
-        &self,
-        fill: &Fill,
-        cash_before: Decimal,
-        origin: &str,
-        closed: bool,
-    ) -> Decimal {
-        let thesis = self
-            .ctx
-            .memory
-            .open_thesis_by_coin(&fill.symbol)
-            .ok()
-            .flatten();
-        let (edge, stated) = thesis_edge(thesis.as_ref());
-        let cash_after = self.ctx.ledger.read().await.cash;
-        let pnl = cash_after - cash_before;
-        let flat = closed
-            || !self
-                .ctx
-                .ledger
-                .read()
-                .await
-                .positions
-                .contains_key(&fill.symbol);
-        tracing::debug!(
-            symbol = %fill.symbol,
-            side = ?fill.side,
-            qty = %fill.qty,
-            price = %fill.price,
-            fee = %fill.fee,
-            pnl = %pnl,
-            flat,
-            origin,
-            "exit fill booked"
-        );
-        if flat {
-            let risk = thesis
-                .as_ref()
-                .and_then(|t| match (t.entry_px, t.stop_px, t.size_usd) {
-                    (Some(e), Some(s), Some(n)) if !e.is_zero() => Some(n * (e - s).abs() / e),
-                    _ => None,
-                });
-            let r = risk.filter(|r| !r.is_zero()).map(|r| pnl / r);
-            let _ = self
-                .ctx
-                .memory
-                .record_trade(&fill.symbol, edge.as_str(), pnl, r);
-            if let Some(confidence) = stated {
-                let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
-                let brier = crate::agent::metrics::brier(confidence, &[realised]);
-                let _ = self
-                    .ctx
-                    .memory
-                    .append_calibration(confidence, realised, brier);
-                if let Some(archive) = &self.ctx.archive {
-                    archive.append_daily(
-                        "calibration",
-                        &serde_json::json!({
-                            "ts": chrono::Utc::now().to_rfc3339(),
-                            "said": confidence,
-                            "realised": realised,
-                            "brier": brier,
-                            "pnl": pnl.to_string(),
-                            "exit": origin,
-                        }),
-                    );
-                }
-            }
-        } else {
-            let _ = self
-                .ctx
-                .memory
-                .record_partial_trade(&fill.symbol, edge.as_str(), pnl);
-        }
-        if let Some(archive) = &self.ctx.archive {
-            if flat {
-                archive.append_daily(
-                    "theses",
-                    &serde_json::json!({
-                        "event": "close",
-                        "coin": fill.symbol,
-                        "thesis": thesis.as_ref().map(|t| t.thesis.clone()),
-                        "invalidation": thesis.as_ref().map(|t| t.invalidation.clone()),
-                        "edge_class": edge.as_str(),
-                    }),
-                );
-            }
-            archive.append_daily(
-                "fills",
-                &serde_json::json!({
-                    "symbol": fill.symbol,
-                    "side": fill.side,
-                    "qty": fill.qty.to_string(),
-                    "price": fill.price.to_string(),
-                    "leverage": fill.leverage,
-                    "exit": origin,
-                    "ts": chrono::Utc::now().to_rfc3339(),
-                }),
-            );
-        }
-        if flat {
-            let _ = self.ctx.memory.close_thesis(&fill.symbol);
-        }
-        if origin == "reconciled" {
-            let _ = self.ctx.memory.append_journal(
-                "reconcile_close",
-                Some(&fill.symbol),
-                "closed by venue during reconcile",
-                "",
-                None,
-            );
-        }
-        self.sync_venue_protection(&fill.symbol).await;
-        pnl
     }
 
     /// Reconcile the venue's wallet with the booked trade table.
@@ -818,20 +634,6 @@ fn divergence_notes(local: &Ledger, account: &VenueAccount) -> Vec<String> {
     notes
 }
 
-fn thesis_edge(
-    thesis: Option<&crate::agent::memory::Thesis>,
-) -> (crate::agent::types::EdgeClass, Option<f64>) {
-    match thesis {
-        Some(thesis) => {
-            let edge = crate::agent::types::EdgeClass::parse(&thesis.edge_class)
-                .unwrap_or(crate::agent::types::EdgeClass::Other);
-            let stated = (thesis.confidence > 0.0).then_some(thesis.confidence);
-            (edge, stated)
-        }
-        None => (crate::agent::types::EdgeClass::Other, None),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -909,9 +711,28 @@ mod tests {
 
     fn live_reconciler(memory: Arc<Memory>, exec: Arc<ParityExec>) -> LiveReconciler {
         let exec: Arc<dyn Executor> = exec;
+        let ledger = Arc::new(RwLock::new(Ledger::default()));
+        let marks = Arc::new(RwLock::new(HashMap::new()));
+        let bus = EventBus::default();
+        let protect: Arc<dyn crate::agent::protection::VenueProtection> =
+            Arc::new(crate::agent::protection::VenueProtectionSync::new(
+                exec.clone(),
+                ledger.clone(),
+                memory.clone(),
+                bus.clone(),
+            ));
+        let book = Arc::new(crate::agent::book::Book::new(
+            ledger.clone(),
+            marks.clone(),
+            memory.clone(),
+            bus.clone(),
+            protect,
+            "live".into(),
+            Decimal::ZERO,
+        ));
         LiveReconciler::new(ReconcilerContext {
-            ledger: Arc::new(RwLock::new(Ledger::default())),
-            marks: Arc::new(RwLock::new(HashMap::new())),
+            ledger,
+            marks,
             memory,
             exec,
             exec_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -920,8 +741,9 @@ mod tests {
                 venue: "mainnet".into(),
                 ..ReconcileConfig::default()
             }),
-            bus: EventBus::default(),
+            bus,
             archive: None,
+            book,
         })
     }
 
