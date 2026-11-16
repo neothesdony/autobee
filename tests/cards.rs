@@ -117,9 +117,7 @@ async fn a_guard_exit_leaves_a_calibration_sample() {
             ..LoopConfig::default()
         },
     )
-    .with_guard_runner(Arc::new(
-        autobees::agent::guard_runner::GuardRunnerImpl::new(),
-    ));
+    .with_guard(autobees::agent::guard::Guard::new(exec.clone()));
 
     // The Queen opened this with a stated confidence of 0.6, so the thesis
     // carries it. Without it the exit cannot be scored.
@@ -163,20 +161,20 @@ async fn a_guard_exit_leaves_a_calibration_sample() {
 
     queen.note_marks_now();
 
-    let ctx = autobees::agent::guard_runner::GuardContext {
-        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
-            queen.ledger.clone(),
-        )),
-        marks: queen.marks.clone(),
-        reconciler: queen.reconciler.clone(),
-        exec: queen.exec.clone(),
-        config: autobees::agent::guard_runner::GuardConfig::default(),
-        bus: queen.bus.clone(),
-        memory: queen.memory.clone(),
-        archive: queen.archive.clone(),
-        market_updated_at: queen.market_updated_at.clone(),
-    };
-    queen.guard_runner.run(&ctx).await;
+    queen
+        .guard
+        .as_ref()
+        .unwrap()
+        .run(
+            &queen.book,
+            queen.venue_ok(),
+            queen
+                .market_updated_at
+                .load(std::sync::atomic::Ordering::Relaxed),
+            autobees::agent::guard::stale_limit_secs(queen.cfg.tick_secs),
+            &queen.memory,
+        )
+        .await;
 
     let (samples, _mean) = memory.calibration_summary().unwrap();
     assert_eq!(
@@ -204,9 +202,7 @@ async fn a_guard_exit_is_scored_against_the_stated_confidence() {
             ..LoopConfig::default()
         },
     )
-    .with_guard_runner(Arc::new(
-        autobees::agent::guard_runner::GuardRunnerImpl::new(),
-    ));
+    .with_guard(autobees::agent::guard::Guard::new(exec.clone()));
 
     memory
         .upsert_thesis(&Thesis {
@@ -248,20 +244,20 @@ async fn a_guard_exit_is_scored_against_the_stated_confidence() {
 
     queen.note_marks_now();
 
-    let ctx = autobees::agent::guard_runner::GuardContext {
-        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
-            queen.ledger.clone(),
-        )),
-        marks: queen.marks.clone(),
-        reconciler: queen.reconciler.clone(),
-        exec: queen.exec.clone(),
-        config: autobees::agent::guard_runner::GuardConfig::default(),
-        bus: queen.bus.clone(),
-        memory: queen.memory.clone(),
-        archive: queen.archive.clone(),
-        market_updated_at: queen.market_updated_at.clone(),
-    };
-    queen.guard_runner.run(&ctx).await;
+    queen
+        .guard
+        .as_ref()
+        .unwrap()
+        .run(
+            &queen.book,
+            queen.venue_ok(),
+            queen
+                .market_updated_at
+                .load(std::sync::atomic::Ordering::Relaxed),
+            autobees::agent::guard::stale_limit_secs(queen.cfg.tick_secs),
+            &queen.memory,
+        )
+        .await;
 
     let rows = memory.calibration_rows(4).unwrap();
     assert_eq!(rows.len(), 1);
@@ -297,9 +293,7 @@ async fn a_guard_exit_without_a_thesis_is_not_scored() {
             ..LoopConfig::default()
         },
     )
-    .with_guard_runner(Arc::new(
-        autobees::agent::guard_runner::GuardRunnerImpl::new(),
-    ));
+    .with_guard(autobees::agent::guard::Guard::new(exec.clone()));
 
     {
         let mut ledger = queen.ledger.write().await;
@@ -324,20 +318,20 @@ async fn a_guard_exit_without_a_thesis_is_not_scored() {
 
     queen.note_marks_now();
 
-    let ctx = autobees::agent::guard_runner::GuardContext {
-        ledger: Arc::new(autobees::agent::ledger_store::RwLockLedgerStore::new(
-            queen.ledger.clone(),
-        )),
-        marks: queen.marks.clone(),
-        reconciler: queen.reconciler.clone(),
-        exec: queen.exec.clone(),
-        config: autobees::agent::guard_runner::GuardConfig::default(),
-        bus: queen.bus.clone(),
-        memory: queen.memory.clone(),
-        archive: queen.archive.clone(),
-        market_updated_at: queen.market_updated_at.clone(),
-    };
-    queen.guard_runner.run(&ctx).await;
+    queen
+        .guard
+        .as_ref()
+        .unwrap()
+        .run(
+            &queen.book,
+            queen.venue_ok(),
+            queen
+                .market_updated_at
+                .load(std::sync::atomic::Ordering::Relaxed),
+            autobees::agent::guard::stale_limit_secs(queen.cfg.tick_secs),
+            &queen.memory,
+        )
+        .await;
 
     assert_eq!(
         memory.closed_count().unwrap(),

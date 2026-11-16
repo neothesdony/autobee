@@ -11,14 +11,18 @@
 //! here, and a recorded intent is not re-admitted on replay.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use rust_decimal::Decimal;
+use tokio::sync::RwLock;
 
-use crate::agent::r#loop::QueenLoop;
-use crate::agent::memory::Thesis;
+use crate::agent::memory::{Memory, Thesis};
 use crate::agent::metrics;
+use crate::agent::protection::VenueProtection;
 use crate::agent::types::{Action, EdgeClass, QueenIntent};
 use crate::agent::validate::VenueView;
+use crate::archive::Archive;
+use crate::events::EventBus;
 use crate::exchange::types::{Fill, OrderReq, Side};
 use crate::ledger::Ledger;
 
@@ -202,7 +206,71 @@ pub fn floor_veto(
     }
 }
 
-impl QueenLoop {
+/// The deepened book: a cloned handle on the ledger and everything one
+/// admitted action needs to become fills, cash and protection. The cycle and
+/// the shadow replay cross the same seam (ADR-0006), which is why the rules
+/// live behind this interface and not in a `QueenLoop` impl block.
+///
+/// `Book` is cheap to clone-share: the ledger, marks, memory, archive, bus
+/// and protection port are all handles. Nothing here makes a decision; the
+/// Queen does that. Everything here could cost money if it were wrong, so
+/// all of it is book mechanics.
+pub struct Book {
+    ledger: Arc<RwLock<Ledger>>,
+    marks: Arc<RwLock<HashMap<String, Decimal>>>,
+    memory: Arc<Memory>,
+    /// Set after construction by the runtime's archive wiring; a mutex only
+    /// because the cycle may write it while an exit is mid-flight.
+    archive: std::sync::Mutex<Option<Arc<Archive>>>,
+    bus: EventBus,
+    protect: Arc<dyn VenueProtection>,
+    mode: String,
+    start_cash: Decimal,
+}
+
+impl Book {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        ledger: Arc<RwLock<Ledger>>,
+        marks: Arc<RwLock<HashMap<String, Decimal>>>,
+        memory: Arc<Memory>,
+        bus: EventBus,
+        protect: Arc<dyn VenueProtection>,
+        mode: String,
+        start_cash: Decimal,
+    ) -> Self {
+        Self {
+            ledger,
+            marks,
+            memory,
+            archive: std::sync::Mutex::new(None),
+            bus,
+            protect,
+            mode,
+            start_cash,
+        }
+    }
+
+    pub fn set_archive(&self, archive: Option<Arc<Archive>>) {
+        *self.archive.lock().unwrap() = archive;
+    }
+
+    fn archive(&self) -> Option<Arc<Archive>> {
+        self.archive.lock().unwrap().clone()
+    }
+
+    pub(crate) fn ledger(&self) -> &Arc<RwLock<Ledger>> {
+        &self.ledger
+    }
+
+    pub(crate) fn marks(&self) -> &Arc<RwLock<HashMap<String, Decimal>>> {
+        &self.marks
+    }
+
+    pub(crate) async fn sync_protection(&self, symbol: &str) {
+        self.protect.sync(symbol).await;
+    }
+
     /// Book one exit fill: mark, ledger, trade row, calibration, archive,
     /// thesis close, protection sync. Returns the realized cash delta.
     ///
@@ -211,7 +279,12 @@ impl QueenLoop {
     /// path that filled the order — `guard`, `recover`, `reconcile`, or a
     /// test — so the journal, the archive and the dashboard event stay
     /// distinguishable.
-    pub async fn apply_exit(&self, fill: &Fill, origin: &str) -> Decimal {
+    /// `closed` is the caller's assertion that this exit is complete: the
+    /// cycle passes it for `Action::Close`, the guard for every breach close
+    /// (a full-position, reduce-only order by construction), which ends the
+    /// thesis even if the venue left dust behind. Other paths pass false and
+    /// let the book decide.
+    pub async fn apply_exit(&self, fill: &Fill, origin: &str, closed: bool) -> Decimal {
         // A fill price of zero is not a collapsed market, it is a malformed
         // response; it must never become a mark.
         if fill.price > Decimal::ZERO {
@@ -239,7 +312,7 @@ impl QueenLoop {
         }
         let cash_before = self.ledger.read().await.cash;
         self.ledger.write().await.apply_fill(fill);
-        self.record_exit(fill, cash_before, origin, false).await
+        self.record_exit(fill, cash_before, origin, closed).await
     }
 
     /// The booking half of an exit, after the fill has been applied to the
@@ -304,7 +377,7 @@ impl QueenLoop {
                 let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
                 let brier = metrics::brier(confidence, &[realised]);
                 let _ = self.memory.append_calibration(confidence, realised, brier);
-                if let Some(archive) = &self.archive {
+                if let Some(archive) = self.archive() {
                     archive.append_daily(
                         "calibration",
                         &serde_json::json!({
@@ -323,7 +396,7 @@ impl QueenLoop {
                 .memory
                 .record_partial_trade(&fill.symbol, edge.as_str(), pnl);
         }
-        if let Some(archive) = &self.archive {
+        if let Some(archive) = self.archive() {
             if flat {
                 archive.append_daily(
                     "theses",
@@ -351,41 +424,51 @@ impl QueenLoop {
         }
         // The paper book lives in its own snapshot. A close booked through a
         // recovered or reconciled path would otherwise never be saved.
-        if self.cfg.mode == "paper" {
+        if self.mode == "paper" {
             let ledger = self.ledger.read().await.clone();
-            if let Err(err) = self
-                .memory
-                .save_ledger("paper", self.cfg.start_cash, &ledger)
-            {
+            if let Err(err) = self.memory.save_ledger("paper", self.start_cash, &ledger) {
                 tracing::warn!("paper ledger snapshot not saved: {err}");
             }
         }
         if flat {
             let _ = self.memory.close_thesis(&fill.symbol);
         }
-        // The guard is the only origin with a row and an event of its own: a
-        // recovered or reconciled close already journals what it did.
-        if origin == "guard" {
-            let _ = self.memory.append_journal(
-                "guard",
-                Some(&fill.symbol),
-                "protection breached; closed",
-                "",
-                None,
-            );
-            self.bus.publish(
-                "guard_close",
-                serde_json::json!({
-                    "symbol": fill.symbol,
-                    "price": fill.price.to_string(),
-                    "qty": fill.qty.to_string(),
-                }),
-            );
+        // Only the origins with a row and an event of their own say
+        // something; a discretionary or recovered close already journals what
+        // it did on its own path.
+        match origin {
+            "guard" => {
+                let _ = self.memory.append_journal(
+                    "guard",
+                    Some(&fill.symbol),
+                    "protection breached; closed",
+                    "",
+                    None,
+                );
+                self.bus.publish(
+                    "guard_close",
+                    serde_json::json!({
+                        "symbol": fill.symbol,
+                        "price": fill.price.to_string(),
+                        "qty": fill.qty.to_string(),
+                    }),
+                );
+            }
+            "reconciled" => {
+                let _ = self.memory.append_journal(
+                    "reconcile_close",
+                    Some(&fill.symbol),
+                    "closed by venue during reconcile",
+                    "",
+                    None,
+                );
+            }
+            _ => {}
         }
         // Flat is cancel-only: `sync_protection` cancels the orphaned legs and
         // places nothing for a zero quantity. A trim re-sizes them to what is
         // left, so this runs for both.
-        self.sync_venue_protection(&fill.symbol).await;
+        self.protect.sync(&fill.symbol).await;
         pnl
     }
 }

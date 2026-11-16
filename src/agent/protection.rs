@@ -2,10 +2,16 @@
 //! The Queen may tighten or add protection; she may not widen it or put a
 //! level on the wrong side of the mark. No model judgment lives here.
 
-use rust_decimal::Decimal;
+use std::sync::Arc;
 
-use crate::exchange::types::Side;
-use crate::ledger::Position;
+use rust_decimal::Decimal;
+use tokio::sync::RwLock;
+
+use crate::agent::memory::Memory;
+use crate::alerts;
+use crate::events::EventBus;
+use crate::exchange::types::{Executor, Side};
+use crate::ledger::{Ledger, Position};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProtectionReject {
@@ -102,5 +108,102 @@ fn risk_per_unit(side: Side, mark: Decimal, stop: Decimal) -> Decimal {
     match side {
         Side::Long => (mark - stop).max(Decimal::ZERO),
         Side::Short => (stop - mark).max(Decimal::ZERO),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The venue-protection seam
+// ---------------------------------------------------------------------------
+
+/// The seam between the book and the venue's resting protective orders. One
+/// implementation per side of the line: the venue adapter pushes the book's
+/// intent to the exchange; anything without a venue (paper, tests) decides
+/// what a "sync" means there. The book never talks to the venue directly.
+#[async_trait::async_trait]
+pub trait VenueProtection: Send + Sync {
+    /// Push the engine's protection for one symbol to the venue. A failure
+    /// is journalled, broadcast and alerted by the adapter — never silent.
+    async fn sync(&self, symbol: &str);
+}
+
+/// The venue adapter. Every call replaces the symbol's resting protective
+/// orders, so an add, a trim, a close and a stop update all converge here.
+/// Paper has no venue orders: the guard is the only exit authority there,
+/// and this adapter no-ops.
+pub struct VenueProtectionSync {
+    exec: Arc<dyn Executor>,
+    ledger: Arc<RwLock<Ledger>>,
+    memory: Arc<Memory>,
+    bus: EventBus,
+}
+
+impl VenueProtectionSync {
+    pub fn new(
+        exec: Arc<dyn Executor>,
+        ledger: Arc<RwLock<Ledger>>,
+        memory: Arc<Memory>,
+        bus: EventBus,
+    ) -> Self {
+        Self {
+            exec,
+            ledger,
+            memory,
+            bus,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl VenueProtection for VenueProtectionSync {
+    async fn sync(&self, symbol: &str) {
+        if !self.exec.has_venue() {
+            tracing::debug!(symbol, "venue protection skipped: paper book");
+            return;
+        }
+        let (side, qty, stop, take_profit) = {
+            let ledger = self.ledger.read().await;
+            match ledger.positions.get(symbol) {
+                Some(pos) => (pos.side, pos.qty.abs(), pos.stop_px, pos.take_profit_px),
+                None => (Side::Long, Decimal::ZERO, None, None),
+            }
+        };
+        tracing::debug!(
+            symbol,
+            ?side,
+            qty = %qty,
+            stop = ?stop,
+            take_profit = ?take_profit,
+            "syncing venue protection"
+        );
+        if let Err(err) = self
+            .exec
+            .sync_protection(symbol, side, qty, stop, take_profit)
+            .await
+        {
+            tracing::debug!(symbol, error = %err, "venue protection sync failed");
+            let text = format!("protection not synced for {symbol}: {err}");
+            let _ = self
+                .memory
+                .append_journal("protection", Some(symbol), &text, "", None);
+            self.bus.publish(
+                "protection",
+                serde_json::json!({ "symbol": symbol, "error": err.to_string() }),
+            );
+            alerts::send(format!("autobees: {text}"));
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub struct CountingProtection {
+    pub synced: std::sync::Mutex<Vec<String>>,
+}
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl VenueProtection for CountingProtection {
+    async fn sync(&self, symbol: &str) {
+        self.synced.lock().unwrap().push(symbol.to_string());
     }
 }

@@ -18,3 +18,25 @@ exit path rather than each writing the ledger themselves.
 
 A reasonable-looking change to route guard exits through a decision should be treated as a
 re-opening of this ADR, not a refactor.
+
+## Amendment, 2026-11-16
+
+Practice stopped matching the decision — silently. In production the runtime
+built the `Guard` but only ever read `is_some()` from it; the stop-breach
+close ran nowhere. Paper mode has no venue resting orders either, so stops
+were enforced by nothing there. Live mode relied on the venue resting order
+placed by protection sync as the sole enforcement — journal, bus event and an
+alert on failure, with no local backstop.
+
+The wiring is now real. One consolidated `agent::guard` implementation runs
+on the guard cadence: it refuses a book the venue has not vouched for
+(`venue_ok`), refuses to act on stale marks rather than guess, and books
+through the same `Book` seam as every other exit (ADR-0006). Live mode: the
+venue resting order is primary, the guard is the backstop for a
+protection-sync failure. Paper mode: the guard is the only exit authority.
+
+The no-op runner, the unused trait plumbing (`GuardRunner` /
+`GuardContext` / `LedgerStore`) and the second, diverging implementation are
+deleted. Tests drive `Guard` directly; there is no trait seam for a single
+implementation. What code-owned means here is unchanged: the model still
+cannot explain away a stop, and the guard still cannot be lobbied.

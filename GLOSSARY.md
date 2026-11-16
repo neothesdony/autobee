@@ -173,6 +173,12 @@ The Queen's output for one cycle: an ordered list of actions plus her rationale.
 anything executes, and an empty list is a legitimate decision.
 _Avoid_: response, answer, output
 
+**Snapshot**:
+The dashboard's read model: equity, positions, marks, gate and veto
+summaries, calibration and recent activity. A projection assembled from the
+book and the journal for a reader; it is never a source of truth.
+_Avoid_: status, state, board state
+
 **Hold**:
 A recorded decision to act on nothing. Not to be confused with a pause, a perception-gate skip, or an
 engine hold, none of which are decisions.

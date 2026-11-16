@@ -3,13 +3,12 @@
 //! place a close without a prior `QueenDecision`; everything it sends is a
 //! full-position, reduce-only close on the exit side.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rust_decimal::Decimal;
 
-use crate::exchange::types::{Executor, Fill, OrderReq, Side};
-use crate::ledger::{Ledger, Position};
+use crate::exchange::types::{Executor, OrderReq, Side};
+use crate::ledger::Position;
 
 /// True when the mark has crossed the position's stop. A position without a
 /// stop is never breached: the guard has no reflex to apply.
@@ -92,9 +91,22 @@ fn guard_close_id(symbol: &str) -> String {
     )
 }
 
+/// The staleness window the guard refuses to act beyond: three ticks, never
+/// less than a minute. Past it, marks could describe a market that no longer
+/// exists, and ADR-0004 refuses a guess where a close is concerned.
+#[must_use]
+pub fn stale_limit_secs(tick_secs: u64) -> i64 {
+    i64::try_from(tick_secs.max(1).saturating_mul(3))
+        .unwrap_or(30)
+        .max(60)
+}
+
 pub struct Guard {
     exec: Arc<dyn Executor>,
     take_profit: bool,
+    /// Whether the stale-mark journal row and alert were already raised for
+    /// this staleness episode.
+    stale_warned: std::sync::atomic::AtomicBool,
 }
 
 impl Guard {
@@ -102,6 +114,7 @@ impl Guard {
         Self {
             exec,
             take_profit: false,
+            stale_warned: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -114,17 +127,57 @@ impl Guard {
     }
 
     /// Close every position whose stop is breached at the current mark, and
-    /// (when enabled) every position that reached its take profit.
-    /// Returns the fills; the caller applies them to the ledger.
-    pub async fn run(&self, ledger: &Ledger, marks: &HashMap<String, Decimal>) -> Vec<Fill> {
-        let mut fills = Vec::new();
+    /// (when enabled) every position that reached its take profit. Closes are
+    /// full-position, reduce-only orders booked through the book as complete
+    /// exits. Returns the number of closes booked.
+    ///
+    /// ADR-0004: the guard never acts on a book the venue has not vouched
+    /// for, nor on marks it cannot trust. `venue_ok` is the reconciler's
+    /// word; `marks_updated_at` is zero until a mark was ever refreshed.
+    pub async fn run(
+        &self,
+        book: &crate::agent::book::Book,
+        venue_ok: bool,
+        marks_updated_at: i64,
+        stale_limit_secs: i64,
+        memory: &crate::agent::memory::Memory,
+    ) -> usize {
+        if !venue_ok {
+            tracing::debug!("guard skipped: venue not reconciled");
+            return 0;
+        }
+        let marks_are_stale = if marks_updated_at == 0 {
+            true
+        } else {
+            chrono::Utc::now()
+                .timestamp()
+                .saturating_sub(marks_updated_at)
+                > stale_limit_secs
+        };
+        let positions = book.ledger().read().await.positions.clone();
+        if !positions.is_empty() && marks_are_stale {
+            if !self
+                .stale_warned
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                let text = "marks are stale; the stop guard will not close on an old price";
+                let _ = memory.append_journal("guard", None, text, "", None);
+                crate::alerts::send(format!("autobees: {text}"));
+            }
+            return 0;
+        }
+        self.stale_warned
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+
+        let marks = book.marks().read().await.clone();
         tracing::debug!(
-            positions = ledger.positions.len(),
+            positions = positions.len(),
             marks = marks.len(),
             take_profit = self.take_profit,
             "guard scan"
         );
-        for pos in ledger.positions.values() {
+        let mut closed = 0usize;
+        for pos in positions.values() {
             let Some(mark) = marks.get(&pos.symbol).copied() else {
                 tracing::debug!(symbol = %pos.symbol, "guard skipped: no mark");
                 continue;
@@ -147,15 +200,20 @@ impl Guard {
                 .place(close_order(pos, mark, guard_close_id(&pos.symbol)))
                 .await
             {
-                Ok(fill) => {
+                Ok(fill) if !fill.qty.is_zero() => {
                     tracing::debug!(
                         symbol = %fill.symbol,
                         qty = %fill.qty,
                         price = %fill.price,
                         "guard close filled"
                     );
-                    fills.push(fill);
+                    // A guard close is a full-position, reduce-only order by
+                    // construction: the thesis is over even if the venue
+                    // leaves dust behind.
+                    book.apply_exit(&fill, "guard", true).await;
+                    closed += 1;
                 }
+                Ok(_) => {}
                 Err(err) => {
                     tracing::debug!(
                         symbol = %pos.symbol,
@@ -165,6 +223,6 @@ impl Guard {
                 }
             }
         }
-        fills
+        closed
     }
 }
