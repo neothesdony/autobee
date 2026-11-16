@@ -1002,7 +1002,11 @@ mod tests {
             positions: vec![venue_pos("64578.0952381")],
             orphan_orders: Vec::new(),
         };
-        assert!(divergence_notes(&local, &account).is_empty());
+        assert_eq!(
+            divergence_notes(&local, &account),
+            Vec::<String>::new(),
+            "precision-only entry must not diverge"
+        );
     }
 
     #[test]
