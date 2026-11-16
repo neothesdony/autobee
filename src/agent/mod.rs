@@ -26,6 +26,7 @@ pub mod risk;
 pub mod runtime;
 pub mod scan;
 pub mod sizing;
+pub mod snapshot;
 pub mod spend;
 pub mod tools;
 pub mod triggers;

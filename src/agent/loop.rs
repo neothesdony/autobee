@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use rust_decimal::Decimal;
-use rust_decimal::prelude::ToPrimitive;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -20,11 +19,11 @@ use crate::agent::memory::{Memory, PlaybookReview};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, perceive, perceive_with};
 use crate::agent::perception_state;
-use crate::agent::protection::{VenueProtection, VenueProtectionSync};
 use crate::agent::playbook_review::{
     PlaybookAnalyzer, PlaybookDiff, ReviewRequest, ReviewVerdict, build_tape, combine_verdict,
     diff_playbooks, tape_table,
 };
+use crate::agent::protection::{VenueProtection, VenueProtectionSync};
 use crate::agent::reconciler::{Reconciler, ReconcilerContext};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
@@ -379,25 +378,27 @@ impl QueenLoop {
         if self.cfg.mode == "live" {
             // Check if current reconciler is NoOpReconciler by trying to downcast
             // For now, always create a new LiveReconciler when venue is set in live mode
-            let reconciler = Arc::new(crate::agent::reconciler::LiveReconciler::new(ReconcilerContext {
-                ledger: self.ledger.clone(),
-                marks: self.marks.clone(),
-                memory: self.memory.clone(),
-                exec: self.exec.clone(),
-                exec_lock: self.exec_lock.clone(),
-                venue,
-                config: Arc::new(crate::agent::reconciler::ReconcileConfig {
-                    reconcile_secs: self.cfg.reconcile_secs,
-                    protection_max_mark_age_secs: self.cfg.protection_max_mark_age_secs,
-                    allow_protection_widen: self.cfg.allow_protection_widen,
-                    sim_fee_bps: self.cfg.sim_fee_bps,
-                    sim_slip_bps: self.cfg.sim_slip_bps,
-                    venue: self.cfg.venue.clone(),
-                }),
-                bus: self.bus.clone(),
-                archive: self.archive.clone(),
-                book: self.book.clone(),
-            }));
+            let reconciler = Arc::new(crate::agent::reconciler::LiveReconciler::new(
+                ReconcilerContext {
+                    ledger: self.ledger.clone(),
+                    marks: self.marks.clone(),
+                    memory: self.memory.clone(),
+                    exec: self.exec.clone(),
+                    exec_lock: self.exec_lock.clone(),
+                    venue,
+                    config: Arc::new(crate::agent::reconciler::ReconcileConfig {
+                        reconcile_secs: self.cfg.reconcile_secs,
+                        protection_max_mark_age_secs: self.cfg.protection_max_mark_age_secs,
+                        allow_protection_widen: self.cfg.allow_protection_widen,
+                        sim_fee_bps: self.cfg.sim_fee_bps,
+                        sim_slip_bps: self.cfg.sim_slip_bps,
+                        venue: self.cfg.venue.clone(),
+                    }),
+                    bus: self.bus.clone(),
+                    archive: self.archive.clone(),
+                    book: self.book.clone(),
+                },
+            ));
             self.reconciler = reconciler;
         }
         self
@@ -597,7 +598,6 @@ impl QueenLoop {
     pub async fn reconcile(&self) -> bool {
         self.reconciler.reconcile().await
     }
-
 
     /// Close every open position at market. The owner's last resort: it does
     /// not ask the model and it does not wait for a stop.
@@ -1184,7 +1184,7 @@ impl QueenLoop {
             );
         }
 
-        self.maybe_evolve(&marks, &decision).await;
+        crate::agent::evolution::step(self, &marks, &decision).await;
 
         if decision.actions.is_empty() {
             tracing::debug!(
@@ -1200,7 +1200,7 @@ impl QueenLoop {
                 "thought",
                 serde_json::json!({ "rationale": decision.rationale }),
             );
-            // `maybe_evolve` runs before this branch, so a cadence proposal is
+            // `evolution::step` runs before this branch, so a cadence proposal is
             // reviewed now rather than waiting a whole review interval for the
             // next cycle. There is no order to delay: the decision is a hold.
             self.review_pending_playbook().await;
@@ -1232,7 +1232,7 @@ impl QueenLoop {
         self.review_pending_playbook().await;
 
         {
-            let (closed, samples, brier) = self.evolution_inputs();
+            let (closed, samples, brier) = evolution::evolution_inputs(self);
             if evolution::evolution_due(
                 closed,
                 brier,
@@ -1334,7 +1334,10 @@ impl QueenLoop {
         }
     }
 
-    async fn propose_playbook(&self, marks: &HashMap<String, Decimal>) -> Option<String> {
+    pub(crate) async fn propose_playbook(
+        &self,
+        marks: &HashMap<String, Decimal>,
+    ) -> Option<String> {
         // A clone, not a read guard: the guard would be held across the model
         // turn and block every writer for its whole duration.
         let ledger = self.ledger.read().await.clone();
@@ -1366,7 +1369,7 @@ impl QueenLoop {
         body
     }
 
-    async fn decide_under(
+    pub(crate) async fn decide_under(
         &self,
         marks: &HashMap<String, Decimal>,
         playbook: &str,
@@ -1569,336 +1572,6 @@ impl QueenLoop {
     /// The window learns the venue's step for a coin it has not seen yet, so
     /// a replayed fill for a coin the Queen named inside the window rounds
     /// the way a paper fill rounds.
-    async fn record_shadow_decision(
-        &self,
-        live: &QueenDecision,
-        candidate: &QueenDecision,
-        marks: &HashMap<String, Decimal>,
-    ) {
-        let mut guard = self.shadow.lock().await;
-        let Some(window) = guard.as_mut() else {
-            return;
-        };
-        if let Some(venue) = &self.venue {
-            let mut coins: Vec<String> = Vec::new();
-            for decision in [live, candidate] {
-                for action in &decision.actions {
-                    if let Some(coin) = &action.coin {
-                        coins.push(coin.clone());
-                    }
-                }
-            }
-            window.learn_lots(venue.as_ref(), &coins);
-        }
-        window.record(live, candidate, marks);
-        if let Err(err) = self.memory.save_shadow(Some(&*window)) {
-            tracing::warn!(error = %err, "shadow window not saved");
-        }
-    }
-
-    fn evolution_inputs(&self) -> (u64, i64, f64) {
-        let pool = self.memory.pooled_calibration().unwrap_or_default();
-        let closed = u64::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
-        (
-            closed,
-            pool.effective_samples.round() as i64,
-            pool.effective_brier,
-        )
-    }
-
-    async fn maybe_evolve(&self, marks: &HashMap<String, Decimal>, live: &QueenDecision) {
-        let (closed, samples, brier) = self.evolution_inputs();
-        // A window recorded under rules the replay no longer uses is not a
-        // measurement: half of it was booked one way and half another. Drop
-        // it and say so, rather than evaluating a mixed book.
-        let stale = self
-            .shadow
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|window| !window.is_current_fidelity());
-        if stale {
-            tracing::debug!("shadow window restarted: the replay rules changed");
-            let _ = self.memory.append_journal(
-                "playbook_change",
-                None,
-                "shadow restart: the replay rules changed",
-                "auto",
-                None,
-            );
-            *self.shadow.lock().await = None;
-            if let Err(err) = self.memory.save_shadow(None) {
-                tracing::warn!(error = %err, "stale shadow window not cleared");
-            }
-        }
-        let idle = self.shadow.lock().await.is_none();
-
-        if idle
-            && evolution::evolution_due(
-                closed,
-                brier,
-                self.cfg.evolve_trades,
-                self.cfg.evolve_min_trades,
-                self.cfg.supersede_brier,
-                samples,
-                self.cfg.supersede_min_samples,
-            )
-            && self.last_evolved.load(Ordering::Relaxed) != closed
-        {
-            tracing::debug!(
-                closed,
-                samples,
-                brier,
-                "evolution due; proposing a playbook"
-            );
-            let Some(body) = self.propose_playbook(marks).await else {
-                tracing::debug!("evolution proposal returned nothing");
-                return;
-            };
-            if body.trim().is_empty() {
-                tracing::debug!("evolution proposal was empty");
-                return;
-            }
-            if let Err(reasons) = crate::agent::playbook::validate_playbook_body(&body) {
-                let text = format!("playbook proposal rejected: {}", reasons.join("; "));
-                let _ = self
-                    .memory
-                    .append_journal("hold", None, &text, "auto", None);
-                return;
-            }
-            let Ok(version) = evolution::propose_playbook_edit(
-                &self.memory,
-                &body,
-                "queen proposal at cadence",
-                &[],
-            ) else {
-                tracing::debug!("evolution proposal could not be stored");
-                return;
-            };
-            self.last_evolved.store(closed, Ordering::Relaxed);
-            let _ = self
-                .memory
-                .set_meta_mode("evolution:last_closed", &closed.to_string());
-            // Both books start from the book the engine holds, and the
-            // window carries the paper path's costs and the venue's steps so
-            // a replayed fill matches a paper fill.
-            let start = self.ledger.read().await.clone();
-            let mut lot_sizes = HashMap::new();
-            if let Some(venue) = &self.venue {
-                let mut coins = self.cfg.watchlist.clone();
-                for symbol in start.positions.keys() {
-                    if !coins.contains(symbol) {
-                        coins.push(symbol.clone());
-                    }
-                }
-                for coin in coins {
-                    let lot = venue.lot_size(&coin);
-                    if lot > Decimal::ZERO {
-                        lot_sizes.insert(coin, lot);
-                    }
-                }
-            }
-            // A position the engine already holds was opened under a
-            // declared edge; its stop in the replay must realise against that
-            // story, not against `other`.
-            let mut start_edges = HashMap::new();
-            for symbol in start.positions.keys() {
-                let thesis = self.memory.open_thesis_by_coin(symbol).ok().flatten();
-                let (edge, _) = crate::agent::book::thesis_edge(thesis.as_ref());
-                start_edges.insert(symbol.clone(), edge);
-            }
-            let window = evolution::ShadowWindow::new(version, body, self.cfg.shadow_trades)
-                .with_start_edges(start_edges)
-                .with_fee_bps(self.cfg.sim_fee_bps)
-                .with_slip_bps(self.cfg.sim_slip_bps)
-                .with_lot_sizes(lot_sizes)
-                .with_floor(self.cfg.min_profit_r, self.cfg.stale_bars)
-                .seeded_with(&start, chrono::Utc::now().timestamp());
-            tracing::debug!(
-                version,
-                shadow_trades = self.cfg.shadow_trades,
-                "playbook shadow window started"
-            );
-            if let Err(err) = self.memory.save_shadow(Some(&window)) {
-                tracing::warn!(version, error = %err, "shadow window not saved");
-            }
-            let _ = self.memory.append_journal(
-                "playbook_change",
-                None,
-                &format!("shadow started v{version}"),
-                "auto",
-                None,
-            );
-            *self.shadow.lock().await = Some(window);
-            self.bus.publish(
-                "playbook_change",
-                serde_json::json!({ "status": "shadow_started", "version": version, "calibration_samples": samples }),
-            );
-        }
-
-        // A window restored at its limit was recorded and never judged: the
-        // process stopped between saving it and evaluating it. Skipping it
-        // would freeze the cadence forever, so only the recording half is
-        // skipped — the verdict still happens below.
-        let recorded_full = {
-            let window = self.shadow.lock().await;
-            window
-                .as_ref()
-                .is_some_and(evolution::ShadowWindow::is_full)
-        };
-        if !recorded_full {
-            let body = {
-                let window = self.shadow.lock().await;
-                window
-                    .as_ref()
-                    .filter(|w| !w.is_full())
-                    .map(|w| w.body.clone())
-            };
-            let Some(body) = body else {
-                return;
-            };
-            let candidate = self.decide_under(marks, &body).await;
-            self.record_shadow_decision(live, &candidate, marks).await;
-            let full = {
-                let window = self.shadow.lock().await;
-                window
-                    .as_ref()
-                    .is_some_and(evolution::ShadowWindow::is_full)
-            };
-            if !full {
-                return;
-            }
-        }
-
-        let mut guard = self.shadow.lock().await;
-        let Some(window) = guard.as_mut() else {
-            return;
-        };
-
-        let (live_result, candidate_result) = window.evaluate(self.cfg.start_cash);
-        let version = window.version;
-        let body = window.body.clone();
-        let current = self.memory.current_playbook().map_or(0, |p| p.version);
-        tracing::debug!(
-            version,
-            live_pnl = %live_result.pnl,
-            live_trades = live_result.trades,
-            candidate_pnl = %candidate_result.pnl,
-            candidate_trades = candidate_result.trades,
-            current_version = current,
-            "shadow window evaluated"
-        );
-        // A candidate that never traded cannot beat the live book.
-        let mut should_promote = candidate_result.trades > 0
-            && evolution::promote(
-                u32::try_from(version).unwrap_or(0),
-                u32::try_from(current).unwrap_or(0),
-                &evolution::build_promo_metrics(&live_result, &candidate_result),
-            ) == evolution::PromoteDecision::Promote;
-
-        // The shadow path is still a path to activation, so it honours the
-        // owner's decision. A rejected proposal is never promoted, and a
-        // version that is no longer newer than the active one cannot be
-        // compared against itself: the owner may have approved it mid-window,
-        // which makes the A/B two copies of the same body.
-        let rejected = self
-            .memory
-            .playbook_review(version)
-            .ok()
-            .flatten()
-            .is_some_and(|review| review.status == "rejected");
-        if should_promote && (rejected || version <= current) {
-            tracing::debug!(
-                version,
-                current,
-                rejected,
-                "shadow promotion refused: the owner already decided"
-            );
-            let _ = self.memory.append_journal(
-                "playbook_change",
-                None,
-                &format!(
-                    "shadow skip v{version}: {}",
-                    if rejected {
-                        "the owner rejected it"
-                    } else {
-                        "it is no longer newer than the active playbook"
-                    }
-                ),
-                "auto",
-                None,
-            );
-            should_promote = false;
-        }
-
-        if should_promote {
-            match self
-                .memory
-                .activate_playbook(version, "queen", "promoted by shadow A/B")
-            {
-                Ok(()) => {
-                    if let Err(err) = crate::agent::memory::export_playbook(
-                        version,
-                        &body,
-                        &self.cfg.playbook_export_dir,
-                    ) {
-                        tracing::warn!(version, error = %err, "playbook export failed");
-                    }
-                    if let Some(archive) = &self.archive {
-                        archive.write_text(&format!("playbook/v{version}.md"), &body);
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(version, error = %err, "playbook activation failed");
-                    let _ = self.memory.append_journal(
-                        "playbook_change",
-                        None,
-                        &format!("activation failed v{version}: {err}"),
-                        "auto",
-                        None,
-                    );
-                }
-            }
-        }
-        *guard = None;
-        drop(guard);
-        if let Err(err) = self.memory.save_shadow(None) {
-            tracing::warn!(error = %err, "shadow window not cleared");
-        }
-
-        let status = if should_promote {
-            "promoted"
-        } else {
-            "discarded"
-        };
-        tracing::debug!(
-            version,
-            status,
-            live_pnl = %live_result.pnl,
-            candidate_pnl = %candidate_result.pnl,
-            "shadow decision"
-        );
-        let _ = self.memory.append_journal(
-            "playbook_change",
-            None,
-            &format!(
-                "{status} v{version}: live pnl {} vs candidate {}",
-                live_result.pnl, candidate_result.pnl
-            ),
-            "",
-            None,
-        );
-        self.bus.publish(
-            "playbook_change",
-            serde_json::json!({
-                "status": status,
-                "version": version,
-                "live_pnl": live_result.pnl.to_string(),
-                "candidate_pnl": candidate_result.pnl.to_string(),
-            }),
-        );
-    }
-
     async fn archive_metrics(&self) {
         let snapshot = self.snapshot.read().await.clone();
         let equity = snapshot.equity;
@@ -2048,174 +1721,7 @@ impl QueenLoop {
     }
 
     pub async fn refresh_snapshot(&self) {
-        let headlines = match &self.news {
-            Some(news) => news.headlines().await,
-            None => Vec::new(),
-        };
-        let marks = self.marks.read().await.clone();
-        let funding = self.funding.read().await.clone();
-        let ledger = self.ledger.read().await;
-        let equity = ledger.equity(&marks);
-        let (shadow, shadow_version, shadow_decisions, shadow_max) = {
-            let window = self.shadow.lock().await;
-            window.as_ref().map_or_else(
-                || {
-                    (
-                        format!(
-                            "idle · every {} trades · {} window",
-                            self.cfg.evolve_trades, self.cfg.shadow_trades
-                        ),
-                        0,
-                        0,
-                        0,
-                    )
-                },
-                |w| {
-                    (
-                        format!("shadow v{} · {}/{}", w.version, w.decisions, w.max),
-                        w.version,
-                        w.decisions,
-                        w.max,
-                    )
-                },
-            )
-        };
-        let mut snap = self.snapshot.write().await;
-
-        snap.agent_enabled = self.cfg.agent_enabled;
-        snap.paused = self.paused.load(Ordering::Relaxed);
-        snap.equity = equity;
-        snap.free_margin = ledger.free_margin(&marks);
-        snap.margin_used = ledger.margin_used;
-        snap.positions = ledger.positions.values().cloned().collect();
-        snap.marks = marks;
-        snap.funding = funding;
-        snap.review_min = self.cfg.review_secs / 60;
-        snap.gate = self.memory.gate_summary(86_400).unwrap_or_default();
-        snap.pnl = if snap.start_equity > Decimal::ZERO {
-            equity - snap.start_equity
-        } else {
-            Decimal::ZERO
-        };
-        snap.pnl_pct = if snap.start_equity > Decimal::ZERO {
-            (snap.pnl / snap.start_equity * Decimal::from(100))
-                .to_f64()
-                .unwrap_or(0.0)
-        } else {
-            0.0
-        };
-
-        let now = chrono::Utc::now().timestamp();
-        snap.uptime_secs = u64::try_from((now - snap.started_at).max(0)).unwrap_or(0);
-        snap.closed_trades = usize::try_from(self.memory.closed_count().unwrap_or(0)).unwrap_or(0);
-        let (calibration_samples, calibration) =
-            self.memory.calibration_summary().unwrap_or((0, 0.0));
-        snap.calibration = calibration;
-        snap.calibration_samples = calibration_samples;
-        // The live number is what this run did; the pool is what it is judged
-        // on. The board shows both so a live record that is still short cannot
-        // hide the paper prior behind it — or take credit for it.
-        snap.calibration_pool = self.memory.pooled_calibration().unwrap_or_default();
-        snap.shadow = shadow;
-        snap.shadow_version = shadow_version;
-        snap.shadow_decisions = shadow_decisions;
-        snap.shadow_max = shadow_max;
-        snap.decisions = self.memory.decision_count().unwrap_or(0);
-        snap.tool_calls = self.memory.tool_call_total().unwrap_or(0);
-        snap.workers = self.memory.worker_count().unwrap_or(0);
-        if let Ok(playbook) = self.memory.current_playbook() {
-            snap.playbook_version = playbook.version;
-            snap.playbook_reason = playbook.reason;
-            snap.playbook_body = playbook.body;
-        }
-        snap.pending_playbook = self
-            .memory
-            .pending_playbook_review()
-            .ok()
-            .flatten()
-            .map(|pending| crate::snapshot::PlaybookReviewView::from(&pending));
-        if let Some(spend) = &self.spend {
-            snap.spend_today = spend.spent();
-            snap.spend_cap = spend.cap();
-            snap.spend_tokens = spend.tokens();
-            snap.spend_unpriced = spend.is_unpriced();
-        }
-        let last_review = self.last_review_at.load(Ordering::Relaxed);
-        snap.last_cycle_at = (last_review > 0).then_some(last_review);
-        // The ETA is for the scheduled review, not the last event-driven
-        // cycle. Reading `last_review_at` here made the ETA slide forward on
-        // every candle close while the review itself never ran.
-        //
-        // The runner floors the cadence at ten seconds, so the ETA uses the
-        // same floor: a configured zero would otherwise report "paused" while
-        // reviews still fired every ten seconds.
-        let last_scheduled = self.last_scheduled_review_at.load(Ordering::Relaxed);
-        let review_secs = self.cfg.review_secs.max(10);
-        snap.next_review_at = if last_scheduled > 0 {
-            Some(last_scheduled.saturating_add(i64::try_from(review_secs).unwrap_or(0)))
-        } else {
-            None
-        };
-        let market_at = self.market_updated_at.load(Ordering::Relaxed);
-        snap.market_updated_at = (market_at > 0).then_some(market_at);
-        let db_path =
-            std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "data/autobees.sqlite".into());
-        snap.db_bytes = std::fs::metadata(db_path).map_or(0, |meta| meta.len());
-        snap.recent_activity = self.memory.recent_journal(40, None).unwrap_or_default();
-        // The veto card reads the code-level refusals: the evidence gate and
-        // the venue rules. A Queen-level hold is her own judgement, not a
-        // code veto, and is not counted here.
-        snap.recent_rejects = self
-            .memory
-            .recent_journal_kinds(&["code_veto"], 6)
-            .unwrap_or_default();
-        snap.engine_defects = self
-            .memory
-            .recent_journal_kinds(&["engine_defect"], 4)
-            .unwrap_or_default();
-        snap.workers_recent = self.memory.recent_workers(12).unwrap_or_default();
-        snap.tool_stats = self.memory.tool_stats(8).unwrap_or_default();
-        snap.calibration_rows = self.memory.calibration_rows(8).unwrap_or_default();
-        snap.recent_trades = self.memory.closed_trades(8).unwrap_or_default();
-        snap.headlines = headlines.into_iter().take(8).collect();
-        snap.theses = self.memory.open_theses().unwrap_or_default();
-        snap.standing_thesis = self.memory.standing_thesis().unwrap_or_default();
-        // The last thought is a Queen rationale, not the perception score
-        // that arrives just before it. Prefer thinking, then a hold/reject.
-        if let Ok(entries) = self.memory.recent_journal(8, None) {
-            let entry = entries
-                .iter()
-                .find(|e| matches!(e.kind.as_str(), "thesis" | "lesson" | "thought"))
-                .or_else(|| {
-                    entries
-                        .iter()
-                        .find(|e| matches!(e.kind.as_str(), "hold" | "code_veto"))
-                });
-            if let Some(entry) = entry {
-                snap.last_thought = Some(entry.text.clone());
-            }
-        }
-
-        // Keep one session's curve. A duplicate point is only added when the
-        // equity moved or a minute passed, so repeated refreshes stay smooth.
-        let push = snap
-            .equity_curve
-            .last()
-            .is_none_or(|p| p.equity != equity || now.saturating_sub(p.ts) >= 60);
-        if push {
-            snap.equity_curve
-                .push(crate::snapshot::EquityPoint { ts: now, equity });
-            if snap.equity_curve.len() > 720 {
-                snap.equity_curve.remove(0);
-            }
-        }
-
-        let published = snap.clone();
-        drop(snap);
-        self.bus.publish(
-            "snapshot",
-            serde_json::to_value(published).unwrap_or_default(),
-        );
+        crate::agent::snapshot::collect(self).await;
     }
 
     /// Run the exit guard on its own cadence so a slow model cycle cannot

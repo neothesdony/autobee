@@ -161,7 +161,7 @@ async fn a_guard_exit_leaves_a_calibration_sample() {
 
     queen.note_marks_now();
 
-queen
+    queen
         .guard
         .as_ref()
         .unwrap()
@@ -244,7 +244,7 @@ async fn a_guard_exit_is_scored_against_the_stated_confidence() {
 
     queen.note_marks_now();
 
-queen
+    queen
         .guard
         .as_ref()
         .unwrap()
@@ -318,7 +318,7 @@ async fn a_guard_exit_without_a_thesis_is_not_scored() {
 
     queen.note_marks_now();
 
-queen
+    queen
         .guard
         .as_ref()
         .unwrap()

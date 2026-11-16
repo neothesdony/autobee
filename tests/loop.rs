@@ -1707,7 +1707,7 @@ async fn guard_tick_closes_breached_before_cycle() {
 
     queen.note_marks_now();
 
-queen
+    queen
         .guard
         .as_ref()
         .unwrap()
@@ -1997,7 +1997,7 @@ async fn guard_closes_a_breached_position_exactly_once() {
         .insert("BTCUSDT".into(), Decimal::from(97));
     queen.note_marks_now();
 
-let closed = queen
+    let closed = queen
         .guard
         .as_ref()
         .unwrap()
@@ -2018,7 +2018,7 @@ let closed = queen
     );
 
     // A second tick has nothing left to close.
-let closed = queen
+    let closed = queen
         .guard
         .as_ref()
         .unwrap()

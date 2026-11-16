@@ -777,13 +777,14 @@ impl QueenLoop {
                             // the book that now exists.
                             self.book.sync_protection(&fill.symbol).await;
                             if matches!(clamped.action, Action::Close | Action::Trim) {
-                                self.book.record_exit(
-                                    &fill,
-                                    cash_before,
-                                    "queen",
-                                    clamped.action == Action::Close,
-                                )
-                                .await;
+                                self.book
+                                    .record_exit(
+                                        &fill,
+                                        cash_before,
+                                        "queen",
+                                        clamped.action == Action::Close,
+                                    )
+                                    .await;
                             }
                             if matches!(clamped.action, Action::Open | Action::Add) {
                                 if let Some(coin) = clamped.coin.as_deref() {

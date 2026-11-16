@@ -426,10 +426,7 @@ impl Book {
         // recovered or reconciled path would otherwise never be saved.
         if self.mode == "paper" {
             let ledger = self.ledger.read().await.clone();
-            if let Err(err) = self
-                .memory
-                .save_ledger("paper", self.start_cash, &ledger)
-            {
+            if let Err(err) = self.memory.save_ledger("paper", self.start_cash, &ledger) {
                 tracing::warn!("paper ledger snapshot not saved: {err}");
             }
         }

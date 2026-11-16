@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 
 use rust_decimal::Decimal;
 use rust_decimal::prelude::Signed;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::r#loop::QueenLoop;
 use crate::agent::memory::{Memory, Playbook, PlaybookError};
 use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
 use crate::ledger::Ledger;
@@ -745,4 +747,334 @@ pub fn promote(_version: u32, _current: u32, metrics: &PromoMetrics) -> PromoteD
         return PromoteDecision::Discard;
     }
     PromoteDecision::Promote
+}
+
+// ---------------------------------------------------------------------------
+// Evolution orchestration
+// ---------------------------------------------------------------------------
+//
+// When the cadence says to propose, shadow, judge and (rarely) promote — the
+// code-gated half of q-modification (ADR-0003, ADR-0005): the Queen
+// proposes, code evaluates and promotes. The model-turn plumbing
+// (`propose_playbook`, `decide_under`) stays on `QueenLoop`; this module owns
+// the cadence, the window, the verdict and the activation.
+
+pub(crate) async fn record_shadow_decision(
+    q: &QueenLoop,
+    live: &QueenDecision,
+    candidate: &QueenDecision,
+    marks: &HashMap<String, Decimal>,
+) {
+    let mut guard = q.shadow.lock().await;
+    let Some(window) = guard.as_mut() else {
+        return;
+    };
+    if let Some(venue) = &q.venue {
+        let mut coins: Vec<String> = Vec::new();
+        for decision in [live, candidate] {
+            for action in &decision.actions {
+                if let Some(coin) = &action.coin {
+                    coins.push(coin.clone());
+                }
+            }
+        }
+        window.learn_lots(venue.as_ref(), &coins);
+    }
+    window.record(live, candidate, marks);
+    if let Err(err) = q.memory.save_shadow(Some(&*window)) {
+        tracing::warn!(error = %err, "shadow window not saved");
+    }
+}
+
+pub(crate) fn evolution_inputs(q: &QueenLoop) -> (u64, i64, f64) {
+    let pool = q.memory.pooled_calibration().unwrap_or_default();
+    let closed = u64::try_from(q.memory.closed_count().unwrap_or(0)).unwrap_or(0);
+    (
+        closed,
+        pool.effective_samples.round() as i64,
+        pool.effective_brier,
+    )
+}
+
+pub(crate) async fn step(q: &QueenLoop, marks: &HashMap<String, Decimal>, live: &QueenDecision) {
+    let (closed, samples, brier) = evolution_inputs(q);
+    // A window recorded under rules the replay no longer uses is not a
+    // measurement: half of it was booked one way and half another. Drop
+    // it and say so, rather than evaluating a mixed book.
+    let stale = q
+        .shadow
+        .lock()
+        .await
+        .as_ref()
+        .is_some_and(|window| !window.is_current_fidelity());
+    if stale {
+        tracing::debug!("shadow window restarted: the replay rules changed");
+        let _ = q.memory.append_journal(
+            "playbook_change",
+            None,
+            "shadow restart: the replay rules changed",
+            "auto",
+            None,
+        );
+        *q.shadow.lock().await = None;
+        if let Err(err) = q.memory.save_shadow(None) {
+            tracing::warn!(error = %err, "stale shadow window not cleared");
+        }
+    }
+    let idle = q.shadow.lock().await.is_none();
+
+    if idle
+        && evolution_due(
+            closed,
+            brier,
+            q.cfg.evolve_trades,
+            q.cfg.evolve_min_trades,
+            q.cfg.supersede_brier,
+            samples,
+            q.cfg.supersede_min_samples,
+        )
+        && q.last_evolved.load(Ordering::Relaxed) != closed
+    {
+        tracing::debug!(
+            closed,
+            samples,
+            brier,
+            "evolution due; proposing a playbook"
+        );
+        let Some(body) = q.propose_playbook(marks).await else {
+            tracing::debug!("evolution proposal returned nothing");
+            return;
+        };
+        if body.trim().is_empty() {
+            tracing::debug!("evolution proposal was empty");
+            return;
+        }
+        if let Err(reasons) = crate::agent::playbook::validate_playbook_body(&body) {
+            let text = format!("playbook proposal rejected: {}", reasons.join("; "));
+            let _ = q.memory.append_journal("hold", None, &text, "auto", None);
+            return;
+        }
+        let Ok(version) = propose_playbook_edit(&q.memory, &body, "queen proposal at cadence", &[])
+        else {
+            tracing::debug!("evolution proposal could not be stored");
+            return;
+        };
+        q.last_evolved.store(closed, Ordering::Relaxed);
+        let _ = q
+            .memory
+            .set_meta_mode("evolution:last_closed", &closed.to_string());
+        // Both books start from the book the engine holds, and the
+        // window carries the paper path's costs and the venue's steps so
+        // a replayed fill matches a paper fill.
+        let start = q.ledger.read().await.clone();
+        let mut lot_sizes = HashMap::new();
+        if let Some(venue) = &q.venue {
+            let mut coins = q.cfg.watchlist.clone();
+            for symbol in start.positions.keys() {
+                if !coins.contains(symbol) {
+                    coins.push(symbol.clone());
+                }
+            }
+            for coin in coins {
+                let lot = venue.lot_size(&coin);
+                if lot > Decimal::ZERO {
+                    lot_sizes.insert(coin, lot);
+                }
+            }
+        }
+        // A position the engine already holds was opened under a
+        // declared edge; its stop in the replay must realise against that
+        // story, not against `other`.
+        let mut start_edges = HashMap::new();
+        for symbol in start.positions.keys() {
+            let thesis = q.memory.open_thesis_by_coin(symbol).ok().flatten();
+            let (edge, _) = crate::agent::book::thesis_edge(thesis.as_ref());
+            start_edges.insert(symbol.clone(), edge);
+        }
+        let window = ShadowWindow::new(version, body, q.cfg.shadow_trades)
+            .with_start_edges(start_edges)
+            .with_fee_bps(q.cfg.sim_fee_bps)
+            .with_slip_bps(q.cfg.sim_slip_bps)
+            .with_lot_sizes(lot_sizes)
+            .with_floor(q.cfg.min_profit_r, q.cfg.stale_bars)
+            .seeded_with(&start, chrono::Utc::now().timestamp());
+        tracing::debug!(
+            version,
+            shadow_trades = q.cfg.shadow_trades,
+            "playbook shadow window started"
+        );
+        if let Err(err) = q.memory.save_shadow(Some(&window)) {
+            tracing::warn!(version, error = %err, "shadow window not saved");
+        }
+        let _ = q.memory.append_journal(
+            "playbook_change",
+            None,
+            &format!("shadow started v{version}"),
+            "auto",
+            None,
+        );
+        *q.shadow.lock().await = Some(window);
+        q.bus.publish(
+                "playbook_change",
+                serde_json::json!({ "status": "shadow_started", "version": version, "calibration_samples": samples }),
+            );
+    }
+
+    // A window restored at its limit was recorded and never judged: the
+    // process stopped between saving it and evaluating it. Skipping it
+    // would freeze the cadence forever, so only the recording half is
+    // skipped — the verdict still happens below.
+    let recorded_full = {
+        let window = q.shadow.lock().await;
+        window.as_ref().is_some_and(ShadowWindow::is_full)
+    };
+    if !recorded_full {
+        let body = {
+            let window = q.shadow.lock().await;
+            window
+                .as_ref()
+                .filter(|w| !w.is_full())
+                .map(|w| w.body.clone())
+        };
+        let Some(body) = body else {
+            return;
+        };
+        let candidate = q.decide_under(marks, &body).await;
+        record_shadow_decision(q, live, &candidate, marks).await;
+        let full = {
+            let window = q.shadow.lock().await;
+            window.as_ref().is_some_and(ShadowWindow::is_full)
+        };
+        if !full {
+            return;
+        }
+    }
+
+    let mut guard = q.shadow.lock().await;
+    let Some(window) = guard.as_mut() else {
+        return;
+    };
+
+    let (live_result, candidate_result) = window.evaluate(q.cfg.start_cash);
+    let version = window.version;
+    let body = window.body.clone();
+    let current = q.memory.current_playbook().map_or(0, |p| p.version);
+    tracing::debug!(
+        version,
+        live_pnl = %live_result.pnl,
+        live_trades = live_result.trades,
+        candidate_pnl = %candidate_result.pnl,
+        candidate_trades = candidate_result.trades,
+        current_version = current,
+        "shadow window evaluated"
+    );
+    // A candidate that never traded cannot beat the live book.
+    let mut should_promote = candidate_result.trades > 0
+        && promote(
+            u32::try_from(version).unwrap_or(0),
+            u32::try_from(current).unwrap_or(0),
+            &build_promo_metrics(&live_result, &candidate_result),
+        ) == PromoteDecision::Promote;
+
+    // The shadow path is still a path to activation, so it honours the
+    // owner's decision. A rejected proposal is never promoted, and a
+    // version that is no longer newer than the active one cannot be
+    // compared against itself: the owner may have approved it mid-window,
+    // which makes the A/B two copies of the same body.
+    let rejected = q
+        .memory
+        .playbook_review(version)
+        .ok()
+        .flatten()
+        .is_some_and(|review| review.status == "rejected");
+    if should_promote && (rejected || version <= current) {
+        tracing::debug!(
+            version,
+            current,
+            rejected,
+            "shadow promotion refused: the owner already decided"
+        );
+        let _ = q.memory.append_journal(
+            "playbook_change",
+            None,
+            &format!(
+                "shadow skip v{version}: {}",
+                if rejected {
+                    "the owner rejected it"
+                } else {
+                    "it is no longer newer than the active playbook"
+                }
+            ),
+            "auto",
+            None,
+        );
+        should_promote = false;
+    }
+
+    if should_promote {
+        match q
+            .memory
+            .activate_playbook(version, "queen", "promoted by shadow A/B")
+        {
+            Ok(()) => {
+                if let Err(err) = crate::agent::memory::export_playbook(
+                    version,
+                    &body,
+                    &q.cfg.playbook_export_dir,
+                ) {
+                    tracing::warn!(version, error = %err, "playbook export failed");
+                }
+                if let Some(archive) = &q.archive {
+                    archive.write_text(&format!("playbook/v{version}.md"), &body);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(version, error = %err, "playbook activation failed");
+                let _ = q.memory.append_journal(
+                    "playbook_change",
+                    None,
+                    &format!("activation failed v{version}: {err}"),
+                    "auto",
+                    None,
+                );
+            }
+        }
+    }
+    *guard = None;
+    drop(guard);
+    if let Err(err) = q.memory.save_shadow(None) {
+        tracing::warn!(error = %err, "shadow window not cleared");
+    }
+
+    let status = if should_promote {
+        "promoted"
+    } else {
+        "discarded"
+    };
+    tracing::debug!(
+        version,
+        status,
+        live_pnl = %live_result.pnl,
+        candidate_pnl = %candidate_result.pnl,
+        "shadow decision"
+    );
+    let _ = q.memory.append_journal(
+        "playbook_change",
+        None,
+        &format!(
+            "{status} v{version}: live pnl {} vs candidate {}",
+            live_result.pnl, candidate_result.pnl
+        ),
+        "",
+        None,
+    );
+    q.bus.publish(
+        "playbook_change",
+        serde_json::json!({
+            "status": status,
+            "version": version,
+            "live_pnl": live_result.pnl.to_string(),
+            "candidate_pnl": candidate_result.pnl.to_string(),
+        }),
+    );
 }

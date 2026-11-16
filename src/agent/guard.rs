@@ -149,11 +149,17 @@ impl Guard {
         let marks_are_stale = if marks_updated_at == 0 {
             true
         } else {
-            chrono::Utc::now().timestamp().saturating_sub(marks_updated_at) > stale_limit_secs
+            chrono::Utc::now()
+                .timestamp()
+                .saturating_sub(marks_updated_at)
+                > stale_limit_secs
         };
         let positions = book.ledger().read().await.positions.clone();
         if !positions.is_empty() && marks_are_stale {
-            if !self.stale_warned.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            if !self
+                .stale_warned
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
                 let text = "marks are stale; the stop guard will not close on an old price";
                 let _ = memory.append_journal("guard", None, text, "", None);
                 crate::alerts::send(format!("autobees: {text}"));

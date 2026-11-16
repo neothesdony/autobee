@@ -127,13 +127,7 @@ async fn guard_close_does_not_flip_a_paper_position() {
     let guard = Guard::new(exec.clone());
     let book = book_for(&memory, exec, ledger.clone(), marks);
     let closed = guard
-        .run(
-            &book,
-            true,
-            chrono::Utc::now().timestamp(),
-            120,
-            &memory,
-        )
+        .run(&book, true, chrono::Utc::now().timestamp(), 120, &memory)
         .await;
 
     assert_eq!(closed, 1);
@@ -167,13 +161,7 @@ async fn guard_closes_breached_only() {
     let guard = Guard::new(exec.clone());
     let book = book_for(&memory, exec.clone(), ledger, marks);
     let closed = guard
-        .run(
-            &book,
-            true,
-            chrono::Utc::now().timestamp(),
-            120,
-            &memory,
-        )
+        .run(&book, true, chrono::Utc::now().timestamp(), 120, &memory)
         .await;
 
     assert_eq!(closed, 1);
@@ -192,7 +180,11 @@ async fn guard_take_profit_closes_only_when_enabled() {
     {
         let mut long = pos("BTCUSDT", Side::Long, "1", "100", Some("90"));
         long.take_profit_px = Some(Decimal::from(110));
-        ledger.write().await.positions.insert("BTCUSDT".into(), long);
+        ledger
+            .write()
+            .await
+            .positions
+            .insert("BTCUSDT".into(), long);
     }
     let marks = Arc::new(tokio::sync::RwLock::new(HashMap::from([(
         "BTCUSDT".to_string(),
@@ -267,13 +259,7 @@ async fn paper_guard_close_leaves_no_dust() {
     let guard = Guard::new(exec.clone());
     let book = book_for(&memory, exec, ledger.clone(), marks);
     let closed = guard
-        .run(
-            &book,
-            true,
-            chrono::Utc::now().timestamp(),
-            120,
-            &memory,
-        )
+        .run(&book, true, chrono::Utc::now().timestamp(), 120, &memory)
         .await;
 
     assert_eq!(closed, 1);
@@ -421,7 +407,7 @@ async fn the_guard_uses_the_mark_not_the_last_price() {
         "the guard judges the mark, not the last price"
     );
 
-queen
+    queen
         .guard
         .as_ref()
         .unwrap()
@@ -469,7 +455,7 @@ async fn a_missing_mark_does_not_become_the_last_price() {
     );
 
     queen.note_marks_now();
-queen
+    queen
         .guard
         .as_ref()
         .unwrap()
