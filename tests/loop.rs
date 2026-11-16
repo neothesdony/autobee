@@ -3071,7 +3071,7 @@ async fn apply_exit_books_a_guard_close_once() {
         leverage: 1.0,
     };
 
-    let pnl = queen.apply_exit(&fill, "test").await;
+    let pnl = queen.book.apply_exit(&fill, "test").await;
 
     assert_eq!(pnl, Decimal::from(-5) - Decimal::new(5, 2));
     assert!(queen.ledger.read().await.positions.is_empty());
@@ -3109,7 +3109,7 @@ async fn apply_exit_persists_the_paper_snapshot() {
         leverage: 1.0,
     };
 
-    queen.apply_exit(&fill, "test").await;
+    queen.book.apply_exit(&fill, "test").await;
 
     let saved = memory
         .load_ledger("paper")
@@ -4254,6 +4254,7 @@ async fn a_close_on_a_flat_book_invents_nothing() {
     *queen.ledger.write().await = local_book(1_000, Vec::new());
 
     let pnl = queen
+        .book
         .apply_exit(
             &Fill {
                 symbol: "BTCUSDT".into(),

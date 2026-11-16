@@ -9,17 +9,19 @@ use rust_decimal::prelude::ToPrimitive;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::book::Book;
 use crate::agent::channels;
 use crate::agent::diagnose;
 use crate::agent::evolution;
 use crate::agent::execute::ExecEnv;
 use crate::agent::guard::Guard;
-use crate::agent::guard_runner::{GuardRunner, GuardConfig};
+use crate::agent::guard_runner::GuardRunner;
 use crate::agent::levels;
 use crate::agent::memory::{Memory, PlaybookReview};
 use crate::agent::metrics;
 use crate::agent::perception::{Judge, perceive, perceive_with};
 use crate::agent::perception_state;
+use crate::agent::protection::{VenueProtection, VenueProtectionSync};
 use crate::agent::playbook_review::{
     PlaybookAnalyzer, PlaybookDiff, ReviewRequest, ReviewVerdict, build_tape, combine_verdict,
     diff_playbooks, tape_table,
@@ -34,7 +36,7 @@ use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use crate::alerts;
 use crate::archive::Archive;
 use crate::events::EventBus;
-use crate::exchange::types::{Executor, Fill, MarketApi, Side, VenueAccount};
+use crate::exchange::types::{Executor, Fill, MarketApi, VenueAccount};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
 use crate::market::trend_cal::TrendCalCache;
@@ -200,6 +202,9 @@ pub struct QueenLoop {
     pub memory: Arc<Memory>,
     pub ledger: Arc<RwLock<Ledger>>,
     pub marks: Arc<RwLock<HashMap<String, Decimal>>>,
+    /// The deepened book. The cycle, the reconciler and the guard all cross
+    /// this seam (ADR-0006); book rules never live in `QueenLoop` again.
+    pub book: Arc<Book>,
     pub market: Option<Arc<dyn MarketApi>>,
     /// Per-symbol trend calibrations shared by every tool call.
     pub trend_cal: Option<Arc<TrendCalCache>>,
@@ -288,6 +293,27 @@ impl QueenLoop {
             review_min: cfg.review_secs / 60,
             ..Snapshot::default()
         };
+        let ledger = Arc::new(RwLock::new(Ledger::default()));
+        let marks = Arc::new(RwLock::new(HashMap::new()));
+        let bus = EventBus::default();
+        // The protection seam: venue orders in live, nothing in paper. Book
+        // holds it so exit booking can push protection without knowing which
+        // adapter is answering.
+        let protect: Arc<dyn VenueProtection> = Arc::new(VenueProtectionSync::new(
+            exec.clone(),
+            ledger.clone(),
+            memory.clone(),
+            bus.clone(),
+        ));
+        let book = Arc::new(Book::new(
+            ledger.clone(),
+            marks.clone(),
+            memory.clone(),
+            bus.clone(),
+            protect,
+            cfg.mode.clone(),
+            cfg.start_cash,
+        ));
         // A live engine knows nothing about its book until the venue tells it.
         // It must not be able to open risk on the way up, even if the operator
         // resumes before the first reconcile.
@@ -300,8 +326,9 @@ impl QueenLoop {
         };
         Self {
             memory,
-            ledger: Arc::new(RwLock::new(Ledger::default())),
-            marks: Arc::new(RwLock::new(HashMap::new())),
+            ledger,
+            marks,
+            book,
             market: None,
             trend_cal: None,
             venue: None,
@@ -312,7 +339,7 @@ impl QueenLoop {
             archive: None,
             reviewer: None,
             exec,
-            bus: EventBus::default(),
+            bus,
             snapshot: Arc::new(RwLock::new(snapshot)),
             cfg,
             maker,
@@ -417,7 +444,8 @@ impl QueenLoop {
 
     #[must_use]
     pub fn with_archive(mut self, archive: Arc<Archive>) -> Self {
-        self.archive = Some(archive);
+        self.archive = Some(archive.clone());
+        self.book.set_archive(Some(archive));
         self
     }
 
@@ -572,50 +600,6 @@ impl QueenLoop {
         out
     }
 
-    /// Push the engine's protection for one symbol to the venue.
-    ///
-    /// The ledger is the intent; the venue is where it has to be true. Every
-    /// call replaces the symbol's resting protective orders, so an add, a
-    /// trim, a close and a stop update all converge on the same call.
-    pub(crate) async fn sync_venue_protection(&self, symbol: &str) {
-        if !self.exec.has_venue() {
-            // Paper has no venue orders: the guard is the only exit authority.
-            tracing::debug!(symbol, "venue protection skipped: paper book");
-            return;
-        }
-        let (side, qty, stop, take_profit) = {
-            let ledger = self.ledger.read().await;
-            match ledger.positions.get(symbol) {
-                Some(pos) => (pos.side, pos.qty.abs(), pos.stop_px, pos.take_profit_px),
-                None => (Side::Long, Decimal::ZERO, None, None),
-            }
-        };
-        tracing::debug!(
-            symbol,
-            ?side,
-            qty = %qty,
-            stop = ?stop,
-            take_profit = ?take_profit,
-            "syncing venue protection"
-        );
-        if let Err(err) = self
-            .exec
-            .sync_protection(symbol, side, qty, stop, take_profit)
-            .await
-        {
-            tracing::debug!(symbol, error = %err, "venue protection sync failed");
-            let text = format!("protection not synced for {symbol}: {err}");
-            let _ = self
-                .memory
-                .append_journal("protection", Some(symbol), &text, "", None);
-            self.bus.publish(
-                "protection",
-                serde_json::json!({ "symbol": symbol, "error": err.to_string() }),
-            );
-            alerts::send(format!("autobees: {text}"));
-        }
-    }
-
     /// Reconcile the local book with the venue.
     ///
     /// Delegates to the reconciler implementation.
@@ -670,7 +654,7 @@ impl QueenLoop {
                         "",
                         None,
                     );
-                    self.sync_venue_protection(&fill.symbol).await;
+                    self.book.sync_protection(&fill.symbol).await;
                     closed += 1;
                 }
                 Ok(_) => {}
@@ -762,7 +746,7 @@ impl QueenLoop {
             fee: venue.fee,
             leverage: pos.leverage,
         };
-        let pnl = self.apply_exit(&fill, "recovered").await;
+        let pnl = self.book.apply_exit(&fill, "recovered").await;
         let _ = self.memory.append_journal(
             "close_recovered",
             Some(coin),
@@ -777,51 +761,6 @@ impl QueenLoop {
             "autobees: {coin} close recovered from the venue (pnl {pnl})"
         ));
         true
-    }
-
-    /// Book every local position the venue no longer holds, from the venue's
-    /// fill history. Returns the symbols booked. A position with no readable
-    /// fill is left to the caller's unbooked-PnL report.
-    ///
-    /// The fill applied here leaves the position flat in the book before the
-    /// protection sync runs, so the sync is cancel-only: a reconcile never
-    /// places an order.
-    async fn book_vanished(&self, local: &Ledger, account: &VenueAccount) -> Vec<String> {
-        let mut booked = Vec::new();
-        for (symbol, pos) in &local.positions {
-            if account.positions.iter().any(|p| &p.symbol == symbol) {
-                continue;
-            }
-            let Ok(Some(venue)) = self.exec.last_fill(symbol).await else {
-                tracing::debug!(symbol, "no venue fill for the vanished position");
-                continue;
-            };
-            if venue.side != pos.side.exit_side()
-                || venue.qty <= Decimal::ZERO
-                || venue.price <= Decimal::ZERO
-                || venue.ts_ms <= 0
-            {
-                tracing::debug!(
-                    symbol,
-                    side = ?venue.side,
-                    qty = %venue.qty,
-                    price = %venue.price,
-                    "venue fill does not close this position"
-                );
-                continue;
-            }
-            let fill = Fill {
-                symbol: venue.symbol.clone(),
-                side: venue.side,
-                qty: venue.qty.min(pos.qty.abs()),
-                price: venue.price,
-                fee: venue.fee,
-                leverage: pos.leverage,
-            };
-            self.apply_exit(&fill, "reconcile").await;
-            booked.push(symbol.clone());
-        }
-        booked
     }
 
     /// One think cycle: decide → validate → persist → execute.
@@ -2926,6 +2865,7 @@ mod tests {
     use crate::agent::book::thesis_edge;
     use crate::agent::memory::Thesis;
     use crate::agent::types::EdgeClass;
+    use crate::exchange::types::Side;
 
     fn thesis_with(edge: &str, confidence: f64) -> Thesis {
         Thesis {

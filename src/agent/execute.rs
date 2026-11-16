@@ -623,7 +623,7 @@ impl QueenLoop {
                                 // that protect the position while this
                                 // process is down; a stop that only moved
                                 // in the local ledger is not a stop.
-                                self.sync_venue_protection(&symbol).await;
+                                self.book.sync_protection(&symbol).await;
                             }
                         }
                         continue;
@@ -775,9 +775,9 @@ impl QueenLoop {
                             // position the venue should be protecting.
                             // One call converges the venue's orders on
                             // the book that now exists.
-                            self.sync_venue_protection(&fill.symbol).await;
+                            self.book.sync_protection(&fill.symbol).await;
                             if matches!(clamped.action, Action::Close | Action::Trim) {
-                                self.record_exit(
+                                self.book.record_exit(
                                     &fill,
                                     cash_before,
                                     "queen",
