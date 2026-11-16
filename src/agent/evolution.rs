@@ -798,6 +798,29 @@ pub(crate) fn evolution_inputs(q: &QueenLoop) -> (u64, i64, f64) {
 
 pub(crate) async fn step(q: &QueenLoop, marks: &HashMap<String, Decimal>, live: &QueenDecision) {
     let (closed, samples, brier) = evolution_inputs(q);
+    // Any activation path can make the candidate the active playbook. A
+    // resumed or in-memory window loses its purpose the moment that happens,
+    // so abandon it before paying for another comparison against itself.
+    let active_version = q
+        .memory
+        .current_playbook()
+        .map_or(0, |playbook| playbook.version);
+    let stale_active = q
+        .shadow
+        .lock()
+        .await
+        .as_ref()
+        .is_some_and(|window| window.version <= active_version);
+    if stale_active {
+        let _ = q
+            .memory
+            .abandon_shadow(active_version, "candidate became active");
+        *q.shadow.lock().await = None;
+        tracing::debug!(
+            active_version,
+            "shadow window abandoned: candidate is active"
+        );
+    }
     // A window recorded under rules the replay no longer uses is not a
     // measurement: half of it was booked one way and half another. Drop
     // it and say so, rather than evaluating a mixed book.

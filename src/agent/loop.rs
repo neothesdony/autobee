@@ -231,7 +231,7 @@ pub struct QueenLoop {
     pub peak_persisted: AtomicBool,
     pub funding: Arc<RwLock<HashMap<String, Decimal>>>,
     pub spend: Option<Arc<SpendTracker>>,
-    pub shadow: tokio::sync::Mutex<Option<evolution::ShadowWindow>>,
+    pub shadow: Arc<tokio::sync::Mutex<Option<evolution::ShadowWindow>>>,
     /// Serialises order execution with the background exit guard. The model
     /// turn is deliberately not under this lock.
     pub exec_lock: Arc<tokio::sync::Mutex<()>>,
@@ -279,9 +279,12 @@ impl QueenLoop {
             .and_then(|value| value.parse::<Decimal>().ok());
         let peak_persisted = stored_peak.is_some();
         let peak_equity = stored_peak.unwrap_or(cfg.start_cash).max(cfg.start_cash);
-        // A shadow window that outlived the process is still the same forward
-        // A/B: a restart is not an evaluation, and half a sample is worse than
-        // a resumed one.
+        // A shadow window for a candidate that is already the active
+        // playbook is not a comparison; resume nothing. Activation abandons it.
+        let active_version = memory
+            .current_playbook()
+            .map_or(0, |playbook| playbook.version);
+        let _ = memory.abandon_shadow(active_version, "candidate became active");
         let shadow = memory.load_shadow();
         let snapshot = Snapshot {
             agent_enabled: cfg.agent_enabled,
@@ -345,7 +348,7 @@ impl QueenLoop {
             peak_persisted: AtomicBool::new(peak_persisted),
             funding: Arc::new(RwLock::new(HashMap::new())),
             spend: None,
-            shadow: tokio::sync::Mutex::new(shadow),
+            shadow: Arc::new(tokio::sync::Mutex::new(shadow)),
             exec_lock: Arc::new(tokio::sync::Mutex::new(())),
             started_at: now,
             last_review_at: AtomicI64::new(now),

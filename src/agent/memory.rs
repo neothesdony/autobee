@@ -395,6 +395,34 @@ impl Memory {
         Ok(())
     }
 
+    /// Abandon an open shadow window because its candidate is the active
+    /// playbook. Returns the candidate version when one was stored.
+    ///
+    /// The journal is the audit trail (`playbook_change`, `shadow_abandoned`);
+    /// the persisted row is removed so the next boot does not resume it.
+    pub fn abandon_shadow(
+        &self,
+        active_version: i64,
+        reason: &str,
+    ) -> rusqlite::Result<Option<i64>> {
+        let Some(raw) = self.meta_mode("evolution:shadow")? else {
+            return Ok(None);
+        };
+        let version = serde_json::from_str::<crate::agent::evolution::ShadowWindow>(&raw)
+            .map_or(0, |window| window.version);
+        if version > active_version {
+            return Ok(None);
+        }
+        let text = if version > 0 {
+            format!("shadow_abandoned v{version}: {reason}")
+        } else {
+            format!("shadow_abandoned: {reason}")
+        };
+        let _ = self.append_journal("playbook_change", Some("shadow"), &text, "auto", None);
+        self.save_shadow(None)?;
+        Ok(Some(version))
+    }
+
     pub fn load_shadow(&self) -> Option<crate::agent::evolution::ShadowWindow> {
         let raw = self.meta_mode("evolution:shadow").ok().flatten()?;
         serde_json::from_str(&raw).ok()
@@ -690,6 +718,13 @@ impl Memory {
             params![version, body_sha256, reason, actor, now()],
         )?;
         tx.commit()?;
+        // Drop the connection guard before re-entering `Memory`; the
+        // abandonment re-acquires it and the mutex is not re-entrant.
+        drop(conn);
+        // An activation is the moment the shadow comparison stops meaning
+        // anything. Drop the stored window so a restart does not resume it;
+        // in-memory windows are cleared by the process that owns them.
+        let _ = self.abandon_shadow(version, "candidate became active");
         Ok(())
     }
 

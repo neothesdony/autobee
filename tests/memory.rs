@@ -869,6 +869,58 @@ fn activation_writes_an_audit_row_and_exports() {
 }
 
 #[test]
+fn activation_abandons_the_open_shadow_window() {
+    use autobees::agent::evolution::ShadowWindow;
+
+    let m = Memory::in_memory().unwrap();
+    let body = valid_body();
+    m.save_playbook_version(&Playbook {
+        version: 1,
+        body: body.clone(),
+        reason: "seed".into(),
+        created: 0,
+        active: true,
+    })
+    .unwrap();
+    m.save_playbook_version(&Playbook {
+        version: 2,
+        body: "## edge_thesis
+candidate
+## risk_model
+x
+## selection
+x
+## invalidation
+x
+## tool_preferences
+x
+"
+        .into(),
+        reason: "queen proposal".into(),
+        created: 0,
+        active: false,
+    })
+    .unwrap();
+    let window = ShadowWindow::new(2, "candidate body", 25);
+    m.save_shadow(Some(&window)).unwrap();
+
+    m.activate_playbook(2, "owner", "owner approved after review")
+        .unwrap();
+
+    assert!(
+        m.load_shadow().is_none(),
+        "activation abandons the open shadow window"
+    );
+    let journal = m.recent_journal(10, None).unwrap();
+    assert!(
+        journal.iter().any(|entry| entry.kind == "playbook_change"
+            && entry.text.contains("shadow_abandoned")
+            && entry.text.contains("candidate became active")),
+        "the abandonment is journalled: {journal:?}"
+    );
+}
+
+#[test]
 fn an_invalid_body_is_refused_at_storage() {
     let m = Memory::in_memory().unwrap();
     let err = m
