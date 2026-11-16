@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rust_decimal::Decimal;
 use tokio::sync::RwLock;
 
-use crate::agent::memory::{Memory, WalletCheckpoint};
+use crate::agent::memory::{Memory, Thesis, WalletCheckpoint};
 use crate::agent::validate::VenueView;
 use crate::alerts;
 use crate::archive::Archive;
@@ -299,6 +299,15 @@ impl Reconciler for LiveReconciler {
             }
         }
 
+        // A venue-side close the local book never saw: the engine was down (or
+        // restarted empty) between the close and this reconcile, so
+        // `book_vanished` had no local position to book and the wallet delta
+        // was absorbed as an unattributed adjustment. Any thesis the journal
+        // still shows open, with no venue position and no local position, is
+        // such a close. Book it from the venue's fills, or say loudly that it
+        // could not be booked — never neither.
+        self.heal_vanished_theses().await;
+
         if !notes.is_empty() {
             let text = format!(
                 "venue and local book disagreed: {}; adopted the venue book",
@@ -437,6 +446,210 @@ impl LiveReconciler {
             booked.push(symbol.clone());
         }
         booked
+    }
+
+    /// Book closes the local book never saw. The live ledger is rebuilt
+    /// from the venue at boot, so a position that closed while the engine was
+    /// down leaves no local trace at all: `book_vanished` sees an empty book,
+    /// the wallet delta lands as an `adjustment`, and the thesis stays open
+    /// on the dashboard forever. Here the journal is the other half of the
+    /// record: an open thesis whose coin is flat at the venue and flat
+    /// locally is a ghost. Book its close from the venue's own fills, or
+    /// report that it cannot be booked — never leave it silent.
+    async fn heal_vanished_theses(&self) {
+        let open = match self.ctx.memory.open_theses() {
+            Ok(theses) => theses,
+            Err(err) => {
+                tracing::warn!("open theses unreadable; skipping vanished-thesis heal: {err}");
+                return;
+            }
+        };
+        if open.is_empty() {
+            return;
+        }
+        let held: std::collections::HashSet<String> = self
+            .ctx
+            .ledger
+            .read()
+            .await
+            .positions
+            .keys()
+            .cloned()
+            .collect();
+        for thesis in open {
+            if held.contains(&thesis.coin) {
+                continue;
+            }
+            self.heal_thesis(&thesis).await;
+        }
+    }
+
+    /// One ghost thesis: book its close from the venue's fill history.
+    async fn heal_thesis(&self, thesis: &Thesis) {
+        let coin = thesis.coin.as_str();
+        let exit_side = if thesis.side == "long" {
+            Side::Short
+        } else {
+            Side::Long
+        };
+        let fill = match self.ctx.exec.last_fill(coin).await {
+            Ok(Some(fill))
+                if fill.side == exit_side
+                    && fill.qty > Decimal::ZERO
+                    && fill.price > Decimal::ZERO
+                    && fill.ts_ms > 0
+                    && fill.ts_ms >= thesis.created * 1000 =>
+            {
+                fill
+            }
+            Ok(Some(fill)) => {
+                self.report_unhealed(
+                    thesis,
+                    &format!(
+                        "latest venue fill (side {:?} qty {} @ {}) does not close this thesis",
+                        fill.side, fill.qty, fill.price
+                    ),
+                );
+                return;
+            }
+            Ok(None) => {
+                self.report_unhealed(thesis, "no venue fill found");
+                return;
+            }
+            Err(err) => {
+                self.report_unhealed(thesis, &format!("venue fills unreadable: {err}"));
+                return;
+            }
+        };
+        let Some(entry) = thesis.entry_px.filter(|entry| *entry > Decimal::ZERO) else {
+            self.report_unhealed(thesis, "thesis carries no entry price");
+            return;
+        };
+        let gross = if thesis.side == "long" {
+            (fill.price - entry) * fill.qty
+        } else {
+            (entry - fill.price) * fill.qty
+        };
+        let pnl = gross - fill.fee;
+        let (edge, stated) = crate::agent::book::thesis_edge(Some(thesis));
+        let risk = thesis.size_usd.zip(thesis.stop_px).and_then(|(size, stop)| {
+            let risk = size * (entry - stop).abs() / entry;
+            (!risk.is_zero()).then_some(risk)
+        });
+        let r_multiple = risk.map(|risk| pnl / risk);
+        if let Err(err) = self.ctx.memory.record_trade(coin, edge.as_str(), pnl, r_multiple) {
+            tracing::warn!(coin, "healed close could not be booked: {err}");
+            return;
+        }
+        if let Some(confidence) = stated {
+            let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
+            let brier = crate::agent::metrics::brier(confidence, &[realised]);
+            let _ = self.ctx.memory.append_calibration(confidence, realised, brier);
+            if let Some(archive) = &self.ctx.archive {
+                archive.append_daily(
+                    "calibration",
+                    &serde_json::json!({
+                        "ts": chrono::Utc::now().to_rfc3339(),
+                        "said": confidence,
+                        "realised": realised,
+                        "brier": brier,
+                        "pnl": pnl.to_string(),
+                        "exit": "reconcile",
+                    }),
+                );
+            }
+        }
+        if let Err(err) = self.ctx.memory.close_thesis(coin) {
+            tracing::warn!(coin, "healed close could not close thesis: {err}");
+        }
+        // The wallet moved when the venue filled; the parity audit may have
+        // booked that move as one or more `adjustment` rows before this heal
+        // ran. When those adjustments already account for about this much of
+        // the move, re-base the checkpoint's booked side so the audit does
+        // not book the same money a second time. Otherwise leave the
+        // checkpoint alone: the audit runs after this and books the
+        // (small, honest) residual itself.
+        let prior = self
+            .ctx
+            .memory
+            .adjustment_since(thesis.created)
+            .unwrap_or_default();
+        let mostly = Decimal::from(8);
+        let whole = Decimal::from(10);
+        if !pnl.is_zero()
+            && ((prior > Decimal::ZERO) == (pnl > Decimal::ZERO))
+            && prior.abs() * whole >= pnl.abs() * mostly
+        {
+            if let Err(err) = self
+                .ctx
+                .memory
+                .bump_wallet_checkpoint_booked(&self.ctx.config.venue, pnl)
+            {
+                tracing::warn!(coin, "parity checkpoint not re-based: {err}");
+            }
+        }
+        let text = format!(
+            "closed at the venue while the local book was empty; booked from the venue fill: \
+             {} {} @ {} (thesis #{}, edge {}), pnl {}",
+            fill.qty,
+            if thesis.side == "long" { "sold" } else { "bought" },
+            fill.price,
+            thesis.id,
+            edge.as_str(),
+            pnl
+        );
+        let _ = self
+            .ctx
+            .memory
+            .append_journal("reconcile_close", Some(coin), &text, "", None);
+        if let Some(archive) = &self.ctx.archive {
+            archive.append_daily(
+                "theses",
+                &serde_json::json!({
+                    "event": "close",
+                    "coin": coin,
+                    "thesis": thesis.thesis,
+                    "invalidation": thesis.invalidation,
+                    "edge_class": edge.as_str(),
+                }),
+            );
+            archive.append_daily(
+                "fills",
+                &serde_json::json!({
+                    "symbol": fill.symbol,
+                    "side": fill.side,
+                    "qty": fill.qty.to_string(),
+                    "price": fill.price.to_string(),
+                    "exit": "reconcile",
+                    "ts": chrono::Utc::now().to_rfc3339(),
+                }),
+            );
+        }
+        alerts::send(format!("autobees: {text}"));
+    }
+
+    /// A ghost thesis we cannot book: say so, at most once per few hours, so
+    /// the journal and the operator learn about it without spamming.
+    fn report_unhealed(&self, thesis: &Thesis, why: &str) {
+        let marker = format!("heal_pending thesis {}", thesis.id);
+        let seen = self
+            .ctx
+            .memory
+            .recent_journal(80, None)
+            .map(|rows| rows.iter().any(|row| row.text.contains(&marker)))
+            .unwrap_or(true);
+        if seen {
+            return;
+        }
+        let text = format!(
+            "{marker} ({} {} opened {}): {why}; thesis left open for manual review",
+            thesis.coin, thesis.side, thesis.created
+        );
+        let _ = self
+            .ctx
+            .memory
+            .append_journal("unbooked_pnl", Some(&thesis.coin), &text, "", None);
+        alerts::send(format!("autobees: {text}"));
     }
 
     /// Reconcile the venue's wallet with the booked trade table.
@@ -871,5 +1084,140 @@ mod tests {
         let notes = divergence_notes(&local, &account);
         assert_eq!(notes.len(), 1);
         assert!(notes[0].contains("entry"));
+    }
+
+    struct HealExec {
+        wallet: StdMutex<Decimal>,
+        fill: Option<crate::exchange::types::VenueFill>,
+    }
+
+    #[async_trait::async_trait]
+    impl Executor for HealExec {
+        async fn place(&self, _req: OrderReq) -> Result<Fill, ExchangeError> {
+            Err(ExchangeError::Other("no orders in this test".into()))
+        }
+        fn has_venue(&self) -> bool {
+            true
+        }
+        async fn account(&self) -> Result<Option<VenueAccount>, ExchangeError> {
+            let wallet = *self.wallet.lock().unwrap();
+            Ok(Some(VenueAccount {
+                wallet,
+                equity: wallet,
+                positions: Vec::new(),
+                orphan_orders: Vec::new(),
+            }))
+        }
+        async fn last_fill(&self, _symbol: &str) -> Result<Option<crate::exchange::types::VenueFill>, ExchangeError> {
+            Ok(self.fill.clone())
+        }
+    }
+
+    fn heal_reconciler(memory: Arc<Memory>, exec: Arc<HealExec>) -> LiveReconciler {
+        let exec: Arc<dyn Executor> = exec;
+        let ledger = Arc::new(RwLock::new(Ledger::default()));
+        let marks = Arc::new(RwLock::new(HashMap::new()));
+        let bus = EventBus::default();
+        let protect: Arc<dyn crate::agent::protection::VenueProtection> =
+            Arc::new(crate::agent::protection::VenueProtectionSync::new(
+                exec.clone(),
+                ledger.clone(),
+                memory.clone(),
+                bus.clone(),
+            ));
+        let book = Arc::new(crate::agent::book::Book::new(
+            ledger.clone(),
+            marks.clone(),
+            memory.clone(),
+            bus.clone(),
+            protect,
+            "live".into(),
+            Decimal::ZERO,
+        ));
+        LiveReconciler::new(ReconcilerContext {
+            ledger,
+            marks,
+            memory,
+            exec,
+            exec_lock: Arc::new(tokio::sync::Mutex::new(())),
+            venue: Arc::new(StubVenue),
+            config: Arc::new(ReconcileConfig {
+                venue: "mainnet".into(),
+                ..ReconcileConfig::default()
+            }),
+            bus,
+            archive: None,
+            book,
+        })
+    }
+
+    fn seed_open_short(memory: &Memory) {
+        memory
+            .upsert_thesis(&crate::agent::memory::Thesis {
+                id: 0,
+                coin: "BTCUSDT".into(),
+                side: "short".into(),
+                thesis: "test edge".into(),
+                invalidation: "stop".into(),
+                edge_class: "news".into(),
+                created: chrono::Utc::now().timestamp() - 3600,
+                closed: false,
+                confidence: 0.6,
+                entry_px: Some(Decimal::from(100)),
+                stop_px: Some(Decimal::from(110)),
+                size_usd: Some(Decimal::from(1000)),
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_venue_side_close_the_local_book_never_saw_is_booked() {
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        seed_open_short(&memory);
+        let fill = crate::exchange::types::VenueFill {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::from(10),
+            price: Decimal::from(90),
+            fee: Decimal::new(1, 1),
+            ts_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        let exec = Arc::new(HealExec {
+            wallet: StdMutex::new(Decimal::from(1_000)),
+            fill: Some(fill),
+        });
+        let reconciler = heal_reconciler(memory.clone(), exec);
+
+        assert!(reconciler.reconcile().await);
+
+        assert!(memory.open_theses().unwrap().is_empty());
+        let trades = memory.closed_trades(5).unwrap();
+        assert_eq!(trades.len(), 1);
+        // (100 entry − 90 exit) × 10 − 0.1 fee = 99.9
+        assert_eq!(trades[0].pnl, Decimal::new(999, 1));
+        assert_eq!(memory.calibration_rows(5).unwrap().len(), 1);
+        let journal = memory
+            .recent_journal_kinds(&["reconcile_close"], 5)
+            .unwrap();
+        assert_eq!(journal.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_venue_side_close_without_a_usable_fill_keeps_the_thesis_and_reports() {
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        seed_open_short(&memory);
+        let exec = Arc::new(HealExec {
+            wallet: StdMutex::new(Decimal::from(1_000)),
+            fill: None,
+        });
+        let reconciler = heal_reconciler(memory.clone(), exec);
+
+        assert!(reconciler.reconcile().await);
+
+        assert_eq!(memory.open_theses().unwrap().len(), 1);
+        let journal = memory
+            .recent_journal_kinds(&["unbooked_pnl"], 5)
+            .unwrap();
+        assert!(journal.iter().any(|entry| entry.text.contains("heal_pending")));
     }
 }

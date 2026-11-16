@@ -1600,6 +1600,46 @@ impl Memory {
         Ok(total)
     }
 
+    /// Sum of the `adjustment` rows booked at or after `since` (unix
+    /// seconds). The parity audit books venue-side cash moves it cannot
+    /// attribute as adjustments; the reconciler uses this to recognise one it
+    /// can attribute after all.
+    pub fn adjustment_since(&self, since: i64) -> rusqlite::Result<Decimal> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT pnl FROM queen_trades WHERE mode = ?1 AND edge_class = 'adjustment' AND ts >= ?2",
+        )?;
+        let rows = stmt.query_map(params![self.mode, since], |row| row.get::<_, String>(0))?;
+        let mut total = Decimal::ZERO;
+        for row in rows {
+            total += row?.parse().unwrap_or(Decimal::ZERO);
+        }
+        Ok(total)
+    }
+
+    /// Re-base the venue checkpoint's booked component by `delta` without
+    /// touching the wallet side. Used when a trade is booked for a close
+    /// whose wallet delta the parity audit already absorbed as adjustments,
+    /// so the audit does not book the same money a second time. A no-op when
+    /// no checkpoint exists yet; the audit baselines itself on its next run.
+    pub fn bump_wallet_checkpoint_booked(
+        &self,
+        venue: &str,
+        delta: Decimal,
+    ) -> rusqlite::Result<()> {
+        let Some(checkpoint) = self.wallet_checkpoint(venue)? else {
+            return Ok(());
+        };
+        self.set_wallet_checkpoint(
+            venue,
+            WalletCheckpoint {
+                wallet: checkpoint.wallet,
+                booked: checkpoint.booked + delta,
+                ts: now(),
+            },
+        )
+    }
+
     /// The wallet and booked total at the last parity check for one venue.
     pub fn wallet_checkpoint(&self, venue: &str) -> rusqlite::Result<Option<WalletCheckpoint>> {
         let key = format!("wallet:{}:{venue}", self.mode);
