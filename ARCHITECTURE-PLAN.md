@@ -4,6 +4,14 @@
 
 **Strategy**: Incremental extraction from the inside out. Each slice leaves the system working and tested.
 
+> **Status, 2026-11-16.** The slices below record what was attempted, not what ships. After ebfe2c3 landed the doc claimed all of it complete; an architecture review on 2026-11-16 found otherwise:
+>
+> - **Slices 1–2 (Reconciler, GuardRunner)** landed as traits. Production wires `LiveReconciler` (slice 1 is real), but production **never calls `with_guard_runner`**, so the guard half of slice 2 was the `NoOpGuardRunner` everywhere in prod — stops were enforced by nothing in paper and by the venue resting stop alone in live. Fixed in the exit-path remediation (#9): one `agent::guard`, wired in `guard_loop`.
+> - **Slice 3 (LedgerStore)** landed a pass-through trait whose only consumer was the unwired guard runner. Deleted with it (#9); the live path always used `Arc<RwLock<Ledger>>` directly.
+> - **Slices 4–6 (ExecutionEngine, PerceptionGate, EvolutionEngine + PromotionGate)** landed as parallel, unwired implementations next to the production paths (`execute.rs`, the inline gate, `maybe_evolve`). They were never called in `src/` or `tests/`, one carried a live latent bug (`sim_fee_bps=4` passed as `evaluate(start_cash)`), and they were deleted on 2026-11-16 rather than wired in. ebfe2c3's claim that QueenLoop shrank toward ~300 lines never happened; `impl QueenLoop` blocks remained the real structure. Treat the "✅ COMPLETE" markers below as historical record, not current state.
+>
+> The deepening that does ship keeps ADR-0006's promise: `agent::book` is now a real module (`Book`) owning book mechanics behind a narrow interface, and the cycle, the reconciler and the guard cross the same seam (#9).
+
 ---
 
 ## Dependency Graph
