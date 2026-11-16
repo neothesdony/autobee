@@ -753,6 +753,24 @@ fn positions_equal(
     true
 }
 
+/// The venue reports prices at its own scale; the local book carries the
+/// weighted average at full `Decimal` precision. A value equal at the venue's
+/// scale is the same price, not a divergence.
+fn agrees_at_venue_scale(local: Decimal, venue: Decimal) -> bool {
+    local.round_dp(venue.scale()) == venue
+}
+
+/// Protection may be absent on one side and present on the other: that is a
+/// real gap and must be reported. Only a both-present precision difference is
+/// tolerated.
+fn protection_agrees(local: Option<Decimal>, venue: Option<Decimal>) -> bool {
+    match (local, venue) {
+        (Some(l), Some(v)) => agrees_at_venue_scale(l, v),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// Compute divergence notes between local book and venue account.
 fn divergence_notes(local: &Ledger, account: &VenueAccount) -> Vec<String> {
     let mut notes = Vec::new();
@@ -770,19 +788,19 @@ fn divergence_notes(local: &Ledger, account: &VenueAccount) -> Vec<String> {
                     pos.qty, vp.qty
                 ));
             }
-            if pos.entry != vp.entry {
+            if !agrees_at_venue_scale(pos.entry, vp.entry) {
                 notes.push(format!(
                     "{symbol} entry: local {} vs venue {}",
                     pos.entry, vp.entry
                 ));
             }
-            if pos.stop_px != vp.stop_px {
+            if !protection_agrees(pos.stop_px, vp.stop_px) {
                 notes.push(format!(
                     "{symbol} stop: local {:?} vs venue {:?}",
                     pos.stop_px, vp.stop_px
                 ));
             }
-            if pos.take_profit_px != vp.take_profit_px {
+            if !protection_agrees(pos.take_profit_px, vp.take_profit_px) {
                 notes.push(format!(
                     "{symbol} tp: local {:?} vs venue {:?}",
                     pos.take_profit_px, vp.take_profit_px
@@ -942,5 +960,90 @@ mod tests {
             memory.recent_journal_kinds(&["funding"], 10).unwrap().len(),
             1
         );
+    }
+
+    fn local_pos(entry: &str) -> crate::ledger::Position {
+        crate::ledger::Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::ONE,
+            entry: entry.parse().unwrap(),
+            leverage: 1.0,
+            stop_px: None,
+            take_profit_px: None,
+        }
+    }
+
+    fn venue_pos(entry: &str) -> crate::exchange::types::VenuePosition {
+        crate::exchange::types::VenuePosition {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::ONE,
+            entry: entry.parse().unwrap(),
+            leverage: 1.0,
+            stop_px: None,
+            take_profit_px: None,
+        }
+    }
+
+    #[test]
+    fn sub_micro_entry_precision_is_not_a_divergence() {
+        let local = Ledger {
+            cash: Decimal::ZERO,
+            margin_used: Decimal::ZERO,
+            positions: HashMap::from([(
+                "BTCUSDT".to_string(),
+                local_pos("64578.095238095238095238095238"),
+            )]),
+        };
+        let account = VenueAccount {
+            wallet: Decimal::ZERO,
+            equity: Decimal::ZERO,
+            positions: vec![venue_pos("64578.0952381")],
+            orphan_orders: Vec::new(),
+        };
+        assert!(divergence_notes(&local, &account).is_empty());
+    }
+
+    #[test]
+    fn a_missing_venue_stop_is_reported() {
+        let mut local = local_pos("100");
+        local.stop_px = Some(Decimal::from(95));
+        let mut venue = venue_pos("100");
+        venue.stop_px = None;
+        let ledger = Ledger {
+            cash: Decimal::ZERO,
+            margin_used: Decimal::ZERO,
+            positions: HashMap::from([("BTCUSDT".to_string(), local)]),
+        };
+        let account = VenueAccount {
+            wallet: Decimal::ZERO,
+            equity: Decimal::ZERO,
+            positions: vec![venue],
+            orphan_orders: Vec::new(),
+        };
+        let notes = divergence_notes(&ledger, &account);
+        assert!(
+            notes.iter().any(|note| note.contains("stop")),
+            "a stop present locally and absent at the venue is a real gap: {notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_real_entry_difference_is_reported() {
+        let local = Ledger {
+            cash: Decimal::ZERO,
+            margin_used: Decimal::ZERO,
+            positions: HashMap::from([("BTCUSDT".to_string(), local_pos("100"))]),
+        };
+        let account = VenueAccount {
+            wallet: Decimal::ZERO,
+            equity: Decimal::ZERO,
+            positions: vec![venue_pos("101")],
+            orphan_orders: Vec::new(),
+        };
+        let notes = divergence_notes(&local, &account);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("entry"));
     }
 }
