@@ -142,6 +142,33 @@ impl EvidenceReport {
         }
     }
 
+    /// One line naming what the code counted for and against `side`:
+    /// `short: votes=[flow] 1/2, opposing=[]`.
+    ///
+    /// The veto text is how the Queen and the dashboard learn why a trade
+    /// was refused, so it names the actual count instead of leaving the
+    /// reader to reconstruct it from the debug log.
+    #[must_use]
+    pub fn side_tally(&self, side: Side) -> String {
+        let (name, votes, against) = match side {
+            Side::Long => ("long", &self.long_votes, &self.short_votes),
+            Side::Short => ("short", &self.short_votes, &self.long_votes),
+        };
+        let list = |items: &[&str]| {
+            if items.is_empty() {
+                "none".to_string()
+            } else {
+                items.join(",")
+            }
+        };
+        format!(
+            "{name}: votes=[{}] {}/{MIN_AGREEMENTS}, opposing=[{}]",
+            list(votes),
+            votes.len(),
+            list(against),
+        )
+    }
+
     /// True when the evidence supports a long AND a short with enough
     /// breadth on each side that it cannot pick one.
     ///

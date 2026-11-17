@@ -89,9 +89,14 @@ impl WorkerMemo {
         } else {
             format!(" [{}]", numbers.join(", "))
         };
+        let coin = if self.coin.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", self.coin)
+        };
         format!(
-            "- {}{}{} (confidence {:.3}){}: {}\n",
-            self.name, status, meta, self.confidence, numbers, findings
+            "- {}{}{}{} (confidence {:.3}){}: {}\n",
+            self.name, coin, status, meta, self.confidence, numbers, findings
         )
     }
 }

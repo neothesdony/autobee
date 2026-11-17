@@ -537,3 +537,19 @@ fn the_structure_1h_memo_is_a_veto_helper_not_a_vote() {
     assert!(structure_1h_lower_lows(&memos, "BTCUSDT"));
     assert!(!structure_1h_lower_lows(&memos, "SOLUSDT"));
 }
+
+#[test]
+fn side_tally_names_the_votes_and_the_needed_count() {
+    let memos = [
+        memo("price-structure", &[("trend", 0.0), ("setup", 0.0)]),
+        memo(
+            "flow",
+            &[("news_sentiment", -1.0), ("mentions", 51.0)],
+        ),
+    ];
+    let report = evidence_report("BTCUSDT", &memos);
+    let summary = report.side_tally(Side::Short);
+    assert_eq!(summary, "short: votes=[flow] 1/2, opposing=[none]");
+    let summary_long = report.side_tally(Side::Long);
+    assert_eq!(summary_long, "long: votes=[none] 0/2, opposing=[flow]");
+}

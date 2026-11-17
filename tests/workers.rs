@@ -328,3 +328,21 @@ fn a_long_memo_is_truncated_in_the_prompt_line() {
         line.chars().count()
     );
 }
+
+#[test]
+fn prompt_line_names_the_coin_when_the_memo_belongs_to_one() {
+    let mut m = memo("flow", &[("news_sentiment", -1.0), ("mentions", 51.0)], 1.0);
+    m.coin = "BTCUSDT".into();
+    let line = m.prompt_line();
+    assert!(
+        line.starts_with("- flow [BTCUSDT] (confidence 1.000) [news_sentiment=-1, mentions=51]: finding"),
+        "{line}"
+    );
+}
+
+#[test]
+fn prompt_line_omits_the_coin_when_the_memo_is_cross_coin() {
+    let line = memo("flow", &[("news_sentiment", -1.0)], 1.0).prompt_line();
+    assert!(line.starts_with("- flow (confidence 1.000) "), "{line}");
+    assert!(!line.contains(" [BTCUSDT]"), "{line}");
+}

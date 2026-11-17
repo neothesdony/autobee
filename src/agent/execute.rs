@@ -360,12 +360,16 @@ impl QueenLoop {
                             );
                             continue;
                         }
-                        match sizing::verdict(&report, intent.side.unwrap_or(Side::Long)) {
+                        let side = intent.side.unwrap_or(Side::Long);
+                        match sizing::verdict(&report, side) {
                             sizing::Verdict::Allow => {}
                             sizing::Verdict::OpposesSide => {
                                 self.record_code_veto(
                                     &coin,
-                                    "evidence veto: the channels oppose the side",
+                                    &format!(
+                                        "evidence veto: the channels oppose the side ({})",
+                                        report.side_tally(side)
+                                    ),
                                     decision_id,
                                 );
                                 continue;
@@ -373,7 +377,10 @@ impl QueenLoop {
                             sizing::Verdict::TooWeak => {
                                 self.record_code_veto(
                                     &coin,
-                                    "evidence veto: fewer than two channels agree",
+                                    &format!(
+                                        "evidence veto: fewer than two channels agree ({})",
+                                        report.side_tally(side)
+                                    ),
                                     decision_id,
                                 );
                                 continue;

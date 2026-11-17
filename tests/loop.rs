@@ -2601,6 +2601,11 @@ async fn a_refusal_names_the_channel_agreement() {
         "the refusal must name what it wanted: {}",
         refusal.text
     );
+    assert!(
+        refusal.text.contains("votes=["),
+        "the refusal must name which channels voted and how many: {}",
+        refusal.text
+    );
 }
 
 /// The judge does not rewrite the Queen's edge class.
