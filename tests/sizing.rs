@@ -106,7 +106,7 @@ fn the_price_structure_channel_votes_once_per_side() {
 fn side_opposes_score() {
     // Both voting channels are bearish.
     let memos = [
-        memo("price-structure", &[("trend", -1.0)]),
+        memo("price-structure", &[("setup", -1.0)]),
         memo("flow", &[("news_sentiment", -1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
@@ -126,18 +126,31 @@ fn neutral_evidence_is_covered_but_zero() {
     assert!(report.covered);
 }
 
+/// A falling trend alone is drift, not a fadeable extension: it must not
+/// vote short. Only an overbought/distributing setup (`setup<0`) votes short.
+#[test]
+fn a_falling_trend_without_a_short_setup_does_not_vote_short() {
+    let memos = [memo("price-structure", &[("trend", -1.0), ("setup", 0.0)])];
+    let report = evidence_report("BTCUSDT", &memos);
+
+    assert_eq!(report.short_votes, Vec::<&str>::new());
+    assert_eq!(report.long_votes, Vec::<&str>::new());
+    assert!(report.covered, "the channel spoke (trend present)");
+    assert_eq!(verdict(&report, Side::Short), Verdict::TooWeak);
+}
+
 /// A bearish quorum on a short must not be vetoed as a conflict.
 #[test]
 fn bearish_evidence_supports_a_short() {
     // Both voting channels are bearish.
     let memos = [
-        memo("price-structure", &[("trend", -1.0)]),
+        memo("price-structure", &[("setup", -1.0)]),
         memo("flow", &[("news_sentiment", -1.0)]),
     ];
 
     let report = evidence_report("BTCUSDT", &memos);
 
-    // price-structure supports a short (falling trend); flow supports it too.
+    // price-structure supports a short (overbought setup); flow supports it too.
     assert_eq!(report.agreements(Side::Short), 2);
     assert_eq!(report.agreements(Side::Long), 0);
     assert_eq!(verdict(&report, Side::Short), Verdict::Allow);
@@ -233,15 +246,21 @@ fn a_single_agreeing_channel_is_too_weak() {
     assert_eq!(verdict(&report, Side::Short), Verdict::OpposesSide);
 }
 
-/// The rules are symmetric: what blocks a long blocks a short.
+/// Long and short are not symmetric around `trend`: a rising trend votes
+/// long, but a falling trend is drift and does not vote short. Only an
+/// overbought/distributing setup votes short.
 #[test]
-fn the_verdict_is_symmetric_around_zero() {
-    let bullish = [memo("price-structure", &[("trend", 1.0)])];
-    let bearish = [memo("price-structure", &[("trend", -1.0)])];
-    let up = evidence_report("BTCUSDT", &bullish);
-    let down = evidence_report("BTCUSDT", &bearish);
-    assert_eq!(verdict(&up, Side::Long), verdict(&down, Side::Short));
-    assert_eq!(verdict(&up, Side::Short), verdict(&down, Side::Long));
+fn a_falling_trend_does_not_mirror_a_rising_trend() {
+    let rising = [memo("price-structure", &[("trend", 1.0)])];
+    let falling = [memo("price-structure", &[("trend", -1.0)])];
+    let up = evidence_report("BTCUSDT", &rising);
+    let down = evidence_report("BTCUSDT", &falling);
+    assert_eq!(up.agreements(Side::Long), 1, "rising trend votes long");
+    assert_eq!(
+        down.agreements(Side::Short),
+        0,
+        "falling trend does not vote short"
+    );
 }
 
 /// A coin whose workers all failed carries no evidence, and the quorum
@@ -357,7 +376,8 @@ fn a_coin_that_is_rising_and_washed_out_supports_the_long() {
     );
 }
 
-/// A coin that is falling AND overbought supports a short on both readings.
+/// A coin that is falling AND overbought supports a short on the overbought
+/// setup.
 #[test]
 fn a_coin_that_is_falling_and_overbought_supports_the_short() {
     let memos = [memo("price-structure", &[("trend", -1.0), ("setup", -1.0)])];
@@ -416,7 +436,7 @@ fn the_quorum_bar_is_two_channels() {
 #[test]
 fn funding_alone_does_not_complete_a_quorum() {
     let memos = [
-        memo("price-structure", &[("trend", -1.0)]),
+        memo("price-structure", &[("setup", -1.0)]),
         memo("positioning", &[("funding_sign", 1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
@@ -427,7 +447,7 @@ fn funding_alone_does_not_complete_a_quorum() {
 #[test]
 fn price_structure_and_flow_complete_a_quorum() {
     let memos = [
-        memo("price-structure", &[("trend", -1.0)]),
+        memo("price-structure", &[("setup", -1.0)]),
         memo("flow", &[("news_sentiment", -1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
@@ -438,7 +458,7 @@ fn price_structure_and_flow_complete_a_quorum() {
 #[test]
 fn a_noisy_oi_vote_does_not_change_the_verdict() {
     let base = vec![
-        memo("price-structure", &[("trend", -1.0), ("setup", 0.0)]),
+        memo("price-structure", &[("setup", -1.0)]),
         memo("flow", &[("news_sentiment", -1.0)]),
     ];
     let with_oi = {

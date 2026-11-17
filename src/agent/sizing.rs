@@ -88,9 +88,10 @@ const CHANNEL_KEYS: [(&str, &[&str]); 2] = [
 
 /// The price-structure channel reports two readings, and they are
 /// complementary per side rather than competing: a long is supported by a
-/// rising trend OR by a washed-out setup; a short by a falling trend OR by
-/// an overbought setup. So the channel votes for a side when EITHER reading
-/// supports that side, and it can support both sides at once.
+/// rising trend OR by a washed-out setup; a short by an overbought/
+/// distributing setup only — a falling trend is drift, not a fade. So the
+/// channel votes for a side when a reading supports that side, and it can
+/// support both sides at once.
 const PRICE_STRUCTURE_KEYS: [&str; 2] = ["trend", SETUP_KEY];
 
 /// The key the price-structure channel reports for the SETUP reading: is
@@ -198,10 +199,11 @@ impl EvidenceReport {
 /// telemetry inputs, not quorum channels.
 /// The price-structure channel is handled apart from the others because its
 /// two readings are complementary per side, not two numbers to add: a long is
-/// supported by a rising trend OR by a washed-out setup, and a short by a
-/// falling trend OR by an overbought setup. So it votes for a side when
-/// EITHER reading supports that side, and a coin that is rising AND overbought
-/// supports a long (on the trend) and a short (on the setup) at the same time.
+/// supported by a rising trend OR by a washed-out setup, and a short by an
+/// overbought setup only (a falling trend is drift, not a fade). So it votes
+/// for a side when EITHER reading supports that side, and a coin that is
+/// rising AND overbought supports a long (on the trend) and a short (on the
+/// setup) at the same time.
 pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
     let mut long_votes: Vec<&'static str> = Vec::new();
     let mut short_votes: Vec<&'static str> = Vec::new();
@@ -275,11 +277,11 @@ pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
     if spoke_structure {
         covered = true;
         // A long is supported by a rising trend or a washed-out setup; a
-        // short by a falling trend or an overbought setup.
+        // short by an overbought setup.
         if trend > 0 || setup > 0 {
             long_votes.push("price-structure");
         }
-        if trend < 0 || setup < 0 {
+        if setup < 0 {
             short_votes.push("price-structure");
         }
     }
