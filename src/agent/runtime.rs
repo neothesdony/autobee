@@ -305,7 +305,9 @@ CORE RULES
 EVIDENCE RULE
 If the EVIDENCE row says TooWeak for the side you intend, return
 {"actions":[],"rationale":"..."} and say why. Do not claim a different channel
-count. Your 15m read is only a vote when the row shows structure-15m.
+count. The EVIDENCE rows are the complete board: a coin with no row was not
+sensed, and the gate will refuse it. Do not open or add a coin without a row.
+Your 15m read is only a vote when the row shows structure-15m.
 6. Do not open a coin you already hold on the opposite side. Close it first.
 7. Scan the universe for edges beyond your holdings; do not concentrate in one
    name when other coins offer a separate, stated edge.
@@ -626,6 +628,8 @@ pub fn init(
             stale_bars: cfg.agent_stale_bars,
             scan_enabled: cfg.agent_scan_enabled,
             scan_coins: cfg.agent_scan_coins,
+            sense_watchlist: cfg.agent_sense_watchlist,
+            sense_coins: cfg.agent_sense_coins,
             playbook_auto_approve: cfg.agent_playbook_auto_approve,
             playbook_review: cfg.agent_playbook_review,
             playbook_review_coins: cfg.agent_playbook_review_coins,

@@ -110,6 +110,10 @@ pub struct LoopConfig {
     /// watchlist coin per cycle.
     pub scan_enabled: bool,
     pub scan_coins: usize,
+    /// Sense the whole watchlist every cycle instead of rotating one coin.
+    pub sense_watchlist: bool,
+    /// Cap on sensed coins per cycle (watchlist ∪ holdings ∪ scan shortlist).
+    pub sense_coins: usize,
     /// Kept for compatibility. Queen proposals always shadow; this flag does
     /// not permit activating one without the A/B window.
     pub playbook_auto_approve: bool,
@@ -176,6 +180,8 @@ impl Default for LoopConfig {
             stale_bars: 8,
             scan_enabled: false,
             scan_coins: 3,
+            sense_watchlist: true,
+            sense_coins: 6,
             playbook_auto_approve: false,
             playbook_review: true,
             playbook_review_coins: 10,
@@ -993,6 +999,8 @@ impl QueenLoop {
                 &self.cfg.watchlist,
                 round as usize,
                 shortlist.as_deref(),
+                self.cfg.sense_watchlist,
+                self.cfg.sense_coins,
             );
             tracing::debug!(
                 cycle = round,
@@ -2216,7 +2224,10 @@ fn fanout_specs(
     watchlist: &[String],
     round: usize,
     shortlist: Option<&[String]>,
+    sense_watchlist: bool,
+    sense_coins: usize,
 ) -> Vec<WorkerSpec> {
+    // Watchlist order first, then held coins not already listed.
     let mut rotation: Vec<String> = watchlist.to_vec();
     for pos in ledger.positions.values() {
         if !rotation.contains(&pos.symbol) {
@@ -2224,14 +2235,31 @@ fn fanout_specs(
         }
     }
 
-    let coins: Vec<String> = match shortlist {
-        Some(list) if !list.is_empty() => list.to_vec(),
-        // No shortlist keeps the one-coin rotation exactly as before.
-        _ => {
-            if rotation.is_empty() {
-                Vec::new()
-            } else {
-                vec![rotation[round % rotation.len()].clone()]
+    let coins: Vec<String> = if sense_watchlist {
+        // Sense the tradeable board every cycle: watchlist, then holdings,
+        // then the scan shortlist, deduped and capped so a top-10 auto
+        // watchlist cannot fan out 30 workers.
+        let mut coins = rotation.clone();
+        if let Some(list) = shortlist {
+            for coin in list {
+                if !coins.contains(coin) {
+                    coins.push(coin.clone());
+                }
+            }
+        }
+        coins.truncate(sense_coins);
+        coins
+    } else {
+        // No board sense keeps the one-coin rotation exactly as before, and
+        // the scan shortlist still replaces the rotation when it exists.
+        match shortlist {
+            Some(list) if !list.is_empty() => list.to_vec(),
+            _ => {
+                if rotation.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![rotation[round % rotation.len()].clone()]
+                }
             }
         }
     };
@@ -2623,17 +2651,17 @@ mod tests {
             "ETHUSDT".to_string(),
             "XRPUSDT".to_string(),
         ];
-        let specs = fanout_specs(&ledger, &watchlist, 0, None);
+        let specs = fanout_specs(&ledger, &watchlist, 0, None, false, 6);
         assert_eq!(sensed_coin(&specs), "BTCUSDT");
 
-        let specs = fanout_specs(&ledger, &watchlist, 1, None);
+        let specs = fanout_specs(&ledger, &watchlist, 1, None, false, 6);
         assert_eq!(sensed_coin(&specs), "ETHUSDT");
 
-        let specs = fanout_specs(&ledger, &watchlist, 2, None);
+        let specs = fanout_specs(&ledger, &watchlist, 2, None, false, 6);
         assert_eq!(sensed_coin(&specs), "XRPUSDT");
 
         // Wraps around rather than pinning to the first symbol.
-        let specs = fanout_specs(&ledger, &watchlist, 3, None);
+        let specs = fanout_specs(&ledger, &watchlist, 3, None, false, 6);
         assert_eq!(sensed_coin(&specs), "BTCUSDT");
     }
 
@@ -2645,6 +2673,8 @@ mod tests {
             &["BTCUSDT".into(), "ETHUSDT".into()],
             0,
             None,
+            false,
+            6,
         );
         assert_eq!(sensed_coin(&specs), "BTCUSDT");
     }
@@ -2652,12 +2682,21 @@ mod tests {
     #[test]
     fn fanout_senses_every_shortlisted_coin() {
         let shortlist = vec!["XRPUSDT".to_string(), "DOGEUSDT".to_string()];
-        let specs = fanout_specs(&Ledger::default(), &["BTCUSDT".into()], 0, Some(&shortlist));
-        let coins: Vec<&str> = specs
-            .iter()
-            .map(|spec| spec.coin.as_str())
-            .filter(|coin| !coin.is_empty())
-            .collect();
+        let specs = fanout_specs(
+            &Ledger::default(),
+            &["BTCUSDT".into()],
+            0,
+            Some(&shortlist),
+            false,
+            6,
+        );
+        let mut coins: Vec<&str> = Vec::new();
+        for spec in &specs {
+            let coin = spec.coin.as_str();
+            if !coin.is_empty() && !coins.contains(&coin) {
+                coins.push(coin);
+            }
+        }
         assert!(coins.contains(&"XRPUSDT"), "{coins:?}");
         assert!(coins.contains(&"DOGEUSDT"), "{coins:?}");
         // The watchlist rotation is not used when a shortlist exists.
@@ -2687,8 +2726,81 @@ mod tests {
         );
         let watchlist = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
         // The held coin is appended to the rotation, so it is sensed in turn.
-        let specs = fanout_specs(&ledger, &watchlist, 2, None);
+        let specs = fanout_specs(&ledger, &watchlist, 2, None, false, 6);
         assert_eq!(sensed_coin(&specs), "SOLUSDT");
+    }
+
+    #[test]
+    fn fanout_senses_the_full_watchlist_when_enabled() {
+        let watchlist = vec![
+            "BTCUSDT".to_string(),
+            "ETHUSDT".to_string(),
+            "XRPUSDT".to_string(),
+        ];
+        let specs = fanout_specs(&Ledger::default(), &watchlist, 0, None, true, 6);
+        let mut coins: Vec<&str> = Vec::new();
+        for spec in &specs {
+            let coin = spec.coin.as_str();
+            if !coin.is_empty() && !coins.contains(&coin) {
+                coins.push(coin);
+            }
+        }
+        for coin in ["BTCUSDT", "ETHUSDT", "XRPUSDT"] {
+            assert!(coins.contains(&coin), "{coins:?}");
+        }
+        // Three coins, each sensed once — not one rotation coin.
+        assert_eq!(coins.len(), 3, "{coins:?}");
+    }
+
+    #[test]
+    fn fanout_caps_the_sensed_watchlist() {
+        let watchlist = vec![
+            "BTCUSDT".to_string(),
+            "ETHUSDT".to_string(),
+            "XRPUSDT".to_string(),
+            "SOLUSDT".to_string(),
+        ];
+        let specs = fanout_specs(&Ledger::default(), &watchlist, 0, None, true, 2);
+        let mut coins: Vec<&str> = Vec::new();
+        for spec in &specs {
+            let coin = spec.coin.as_str();
+            if !coin.is_empty() && !coins.contains(&coin) {
+                coins.push(coin);
+            }
+        }
+        assert_eq!(coins, vec!["BTCUSDT", "ETHUSDT"], "cap keeps watchlist order");
+    }
+
+    #[test]
+    fn fanout_unions_holdings_and_shortlist_after_the_watchlist() {
+        let mut ledger = Ledger::default();
+        ledger.positions.insert(
+            "SOLUSDT".into(),
+            crate::ledger::Position {
+                symbol: "SOLUSDT".into(),
+                side: crate::agent::types::Side::Long,
+                qty: Decimal::ONE,
+                entry: Decimal::from(100),
+                leverage: 1.0,
+                stop_px: None,
+                take_profit_px: None,
+            },
+        );
+        let watchlist = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
+        let shortlist = vec!["XRPUSDT".to_string()];
+        let specs = fanout_specs(&ledger, &watchlist, 0, Some(&shortlist), true, 6);
+        let mut coins: Vec<&str> = Vec::new();
+        for spec in &specs {
+            let coin = spec.coin.as_str();
+            if !coin.is_empty() && !coins.contains(&coin) {
+                coins.push(coin);
+            }
+        }
+        assert_eq!(
+            coins,
+            vec!["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"],
+            "watchlist, then holdings, then shortlist"
+        );
     }
 
     /// The Queen is told to scan the whole universe and may open any coin.

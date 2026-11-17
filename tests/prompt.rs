@@ -43,3 +43,10 @@ fn the_prompt_requires_holding_on_a_too_weak_evidence_row() {
     assert!(p.contains("If the EVIDENCE row says TooWeak"), "{p}");
     assert!(p.contains("structure-15m"), "{p}");
 }
+
+#[test]
+fn the_prompt_tells_the_queen_the_evidence_rows_are_the_complete_board() {
+    let p = system_prompt(false);
+    assert!(p.contains("The EVIDENCE rows are the complete board"), "{p}");
+    assert!(p.contains("Do not open or add a coin without a row"), "{p}");
+}

@@ -174,6 +174,11 @@ pub struct Config {
     /// watchlist coin per cycle.
     pub agent_scan_enabled: bool,
     pub agent_scan_coins: usize,
+    /// Sense the whole watchlist every cycle instead of rotating one coin.
+    pub agent_sense_watchlist: bool,
+    /// Cap on sensed coins per cycle (watchlist ∪ holdings ∪ scan shortlist),
+    /// so a top-10 auto watchlist cannot fan out 30 workers.
+    pub agent_sense_coins: usize,
     /// How much of paper's calibration record a live decision keeps hearing,
     /// forever. Zero restores the old live-only behaviour exactly.
     pub agent_paper_weight: f64,
@@ -415,6 +420,8 @@ impl Config {
             agent_stale_bars: parse_or("AGENT_STALE_BARS", 8)?,
             agent_scan_enabled: parse_or("AGENT_SCAN_ENABLED", false)?,
             agent_scan_coins: parse_or("AGENT_SCAN_COINS", 3)?,
+            agent_sense_watchlist: parse_or("AGENT_SENSE_WATCHLIST", true)?,
+            agent_sense_coins: parse_or("AGENT_SENSE_COINS", 6)?,
             agent_paper_weight,
             agent_playbook_auto_approve: parse_or("AGENT_PLAYBOOK_AUTO_APPROVE", false)?,
             agent_playbook_review: parse_or("AGENT_PLAYBOOK_REVIEW", true)?,
