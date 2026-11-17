@@ -355,8 +355,8 @@ pub enum ShortLocationVeto {
 /// A missing reading is never permission to short.
 #[must_use]
 pub fn short_location_veto(memos: &[WorkerMemo], coin: &str) -> ShortLocationVeto {
-    match range_reading(coin, memos) {
-        Some(position) if position >= crate::agent::levels::V9_SHORT_FLOOR => {
+    match structure_1h_range_reading(memos, coin) {
+        Some(position) if position >= crate::agent::levels::SHORT_RANGE_FLOOR => {
             ShortLocationVeto::AllowedAboveFloor
         }
         Some(_) => {
@@ -422,13 +422,23 @@ fn sign(value: f64) -> i32 {
     }
 }
 
-/// The price-structure worker's 1h range position for `coin`, when it
-/// reported a finite one. 0 is the range low, 1 the high.
+/// The `structure-1h` memo's range position for `coin`, when present.
+#[must_use]
+pub(crate) fn structure_1h_range_reading(memos: &[WorkerMemo], coin: &str) -> Option<f64> {
+    range_reading_from(memos, coin, Some("structure-1h"))
+}
+
+/// The reported 1h range position for `coin`, when one exists.
+/// 0 is the range low, 1 the high.
 #[must_use]
 pub fn range_reading(coin: &str, memos: &[WorkerMemo]) -> Option<f64> {
+    range_reading_from(memos, coin, None)
+}
+
+fn range_reading_from(memos: &[WorkerMemo], coin: &str, name: Option<&str>) -> Option<f64> {
     let mut reading: Option<f64> = None;
     for memo in memos {
-        if memo.coin != coin {
+        if memo.coin != coin || name.is_none_or(|name| memo.name != name) {
             continue;
         }
         if let Some(value) = memo.numbers.get("range_pos_1h").copied() {

@@ -540,7 +540,7 @@ async fn call_inner(
                 .instruments()
                 .await
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
-            instruments.retain(crate::agent::runtime::is_coin_perp);
+            instruments.retain(crate::agent::runtime::is_tradeable_usdt_coin);
             if ctx.universe_max > 0 {
                 // Rank by 24h quote volume, the same ordering the auto-watchlist
                 // uses. `exchangeInfo` order is venue-internal, not the liquid

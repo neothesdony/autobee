@@ -28,9 +28,9 @@ pub const MIN_HIGHER_LOWS: usize = 2;
 pub const MIN_LOWER_LOWS_1H: usize = 2;
 /// A short below this 1h range position needs a completed breakdown, not a
 /// hunch. The playbook prose alone was not sufficient enforcement.
-pub const V9_SHORT_FLOOR: f64 = 0.25;
-/// How many completed 1h bars before the trigger define the prior low and
-/// the downside trigger level.
+pub const SHORT_RANGE_FLOOR: f64 = 0.25;
+/// Previous-bar low window required before a short at an oversold 1h range is
+/// allowed without a breakdown.
 pub const PRIOR_LOW_BARS: usize = 20;
 
 /// The gate numbers an approved playbook carries.

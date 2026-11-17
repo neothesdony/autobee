@@ -78,6 +78,14 @@ The squared error between stated confidence and outcome, averaged over a pool. L
 engine also blends in a weighted prior from paper.
 _Avoid_: error rate, score
 
+**Range position**:
+The location of the latest completed close inside a rolling high-low range, normalized from 0 at the low to 1 at the high. Used for gate decisions, not as a prediction by itself.
+_Avoid_: range score, market position, oversold flag
+
+**Confirmed breakdown**:
+The most recent completed 1h bar closes below the prior 20-bar low on volume at least the configured multiple of the baseline. A wick alone is not a confirmed breakdown.
+_Avoid_: breakdown candle, breakdown confirmation, fakeout
+
 **Risk**:
 The cash lost if the stop is hit, for one position. It is a distance to the stop, not a feeling about
 the trade.

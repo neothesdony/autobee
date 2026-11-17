@@ -223,7 +223,7 @@ From the repository before restarting a long-running engine, run:
 cargo run --quiet --bin playbook -- drift
 ```
 
-A `match=false` result means the database body and `docs/playbook/vN.md` differ. Treat that as a failed deployment: pause live new risk, inspect the diff, and repair it through `playbook store` and `playbook activate`. Do not `UPDATE` `queen_playbook` directly and do not mark the release green.
+A `match=false` result means the database body and `docs/playbook/vN.md` differ. Treat that as a failed deployment: pause live new risk, inspect the diff, and repair it through `playbook store` and `playbook activate`. The check opens the database read-only; it does not create, migrate, update, or repair one. Do not `UPDATE` `queen_playbook` directly and do not mark the release green.
 
 ### Paper account persistence
 

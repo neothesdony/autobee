@@ -115,21 +115,25 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
         "drift" => {
-            let memory = open_memory()?;
-            let active = memory.current_playbook()?;
-            let report = playbook_drift::drift_report(&active, &export_dir())?;
+            let active = playbook_drift::read_active_playbook(&db_path())
+                .map_err(|message| std::io::Error::other(message))?;
+            let report =
+                playbook_drift::drift_report_body(active.version, &active.body, &export_dir());
+
             let tracked = report
                 .tracked_sha256
                 .as_deref()
                 .unwrap_or("missing")
                 .to_string();
+            let tracked_error = report.tracked_error.as_deref().unwrap_or("-");
             println!(
-                "active=v{} match={} db_sha256={} tracked={} tracked_sha256={}",
+                "active=v{} match={} db_sha256={} tracked={} tracked_sha256={} tracked_error={}",
                 report.version,
                 report.matches,
                 report.db_sha256,
                 report.tracked_path.display(),
                 tracked,
+                tracked_error,
             );
             Ok(if report.matches {
                 ExitCode::SUCCESS

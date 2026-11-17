@@ -4593,6 +4593,7 @@ async fn a_partial_trim_still_executes() {
 struct StructureMarket {
     lower_lows: bool,
     reclaim: bool,
+    breakdown: bool,
 }
 
 #[async_trait]
@@ -4604,7 +4605,24 @@ impl MarketApi for StructureMarket {
         _limit: usize,
     ) -> Result<Vec<Candle>, ExchangeError> {
         let now = chrono::Utc::now().timestamp_millis();
-        let bars: Vec<Candle> = if interval == "1h" {
+        let bars: Vec<Candle> = if interval == "1h" && self.breakdown {
+            (0..30)
+                .map(|i| {
+                    let low = 300 - 2 * i;
+                    let close = low + 1;
+                    Candle {
+                        open_time: now - (30 - i) * 3_600_000,
+                        open: Decimal::from(close + 1),
+                        high: Decimal::from(close + 2),
+                        low: Decimal::from(low),
+                        close: Decimal::from(close),
+                        volume: Decimal::from(if i == 29 { 2_000 } else { 100 }),
+                        quote_volume: Decimal::ZERO,
+                        taker_buy_quote_volume: Decimal::ZERO,
+                    }
+                })
+                .collect()
+        } else if interval == "1h" {
             (0..30)
                 .map(|i| {
                     let low = if self.lower_lows { 130 - i } else { 100 + i };
@@ -4702,6 +4720,7 @@ async fn the_queen_prompt_sees_the_15m_reclaim() {
     .with_market(Arc::new(StructureMarket {
         lower_lows: false,
         reclaim: true,
+        breakdown: false,
     }));
     let _ = queen.cycle(&StubVenue, Decimal::from(1_000)).await;
     let memos = captured.lock().unwrap();
@@ -4731,6 +4750,7 @@ async fn a_1h_lower_low_run_adds_the_veto_memo_instead() {
     .with_market(Arc::new(StructureMarket {
         lower_lows: true,
         reclaim: true,
+        breakdown: false,
     }));
     let _ = queen.cycle(&StubVenue, Decimal::from(1_000)).await;
     let memos = captured.lock().unwrap();
@@ -4798,6 +4818,7 @@ async fn a_short_under_the_floor_without_confirmed_breakdown_is_vetoed() {
     .with_market(Arc::new(StructureMarket {
         lower_lows: true,
         reclaim: false,
+        breakdown: false,
     }));
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
@@ -4837,6 +4858,7 @@ async fn a_1h_lower_low_veto_blocks_a_15m_reclaim() {
     .with_market(Arc::new(StructureMarket {
         lower_lows: true,
         reclaim: true,
+        breakdown: false,
     }));
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
@@ -4876,6 +4898,7 @@ async fn a_named_coin_outside_the_watchlist_gets_a_structure_vote() {
     .with_market(Arc::new(StructureMarket {
         lower_lows: false,
         reclaim: true,
+        breakdown: false,
     }));
     queen.cfg.watchlist = vec!["BTCUSDT".into()];
 
@@ -5482,5 +5505,41 @@ async fn a_full_window_restored_from_a_crash_is_judged_not_frozen() {
     assert!(
         log.iter().any(|e| e.text.contains("discarded v1")),
         "the verdict is journalled"
+    );
+}
+
+#[tokio::test]
+async fn a_short_under_the_floor_with_confirmed_breakdown_reaches_the_other_checks() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(243),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open_short(100)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(MissingRangeWorkers))
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: true,
+        reclaim: false,
+        breakdown: true,
+    }));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 10).unwrap();
+    assert!(
+        !vetoes
+            .iter()
+            .any(|entry| entry.text.contains("short at the range extreme")),
+        "a confirmed breakdown must not be refused as an oversold short: {vetoes:?}"
     );
 }

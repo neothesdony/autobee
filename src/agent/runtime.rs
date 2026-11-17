@@ -363,14 +363,16 @@ pub fn system_prompt(live: bool) -> String {
     SYSTEM_TEMPLATE.replace("{{LEVERAGE_RULE}}", &leverage_rule)
 }
 
+pub const MIN_QUOTE_VOLUME_USDT: u64 = 100_000_000;
+
 /// Minimum 24h quote volume required for an instrument to enter the automatic universe.
 pub fn min_quote_volume_usdt() -> Decimal {
-    Decimal::new(100_000_000, 0)
+    Decimal::new(MIN_QUOTE_VOLUME_USDT as i64, 0)
 }
 
 /// A Binance USDⓈ-M perpetual eligible for automatic selection.
 #[must_use]
-pub fn is_coin_perp(instrument: &Instrument) -> bool {
+pub fn is_tradeable_usdt_coin(instrument: &Instrument) -> bool {
     instrument.status == "TRADING"
         && instrument.underlying_type == "COIN"
         && instrument.quote_asset == "USDT"
@@ -389,7 +391,7 @@ pub fn top_by_volume(
     }
     let mut ranked: Vec<(&Instrument, Decimal)> = instruments
         .iter()
-        .filter(|instrument| is_coin_perp(instrument))
+        .filter(|instrument| is_tradeable_usdt_coin(instrument))
         .filter_map(|instrument| {
             volumes
                 .get(&instrument.symbol)

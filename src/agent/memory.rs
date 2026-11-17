@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -140,12 +140,22 @@ pub struct PendingReview {
     pub reason: String,
 }
 
+#[must_use]
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+#[must_use]
+pub(crate) fn tracked_playbook_path(dir: &Path, version: i64) -> PathBuf {
+    dir.join(format!("v{version}.md"))
+}
+
 /// Write a playbook body to `dir/vN.md`. The tracked copy lives under
 /// `docs/playbook`; the caller decides the directory so a test can use a temp
 /// dir and production can honour `PLAYBOOK_EXPORT_DIR`.
 pub fn export_playbook(version: i64, body: &str, dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(format!("v{version}.md")), body)
+    std::fs::write(tracked_playbook_path(dir, version), body)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -660,7 +670,7 @@ impl Memory {
         if p.active {
             tx.execute("UPDATE queen_playbook SET active = 0", [])?;
         }
-        let body_sha256 = hex::encode(Sha256::digest(p.body.as_bytes()));
+        let body_sha256 = sha256_hex(p.body.as_bytes());
         tx.execute(
             "INSERT INTO queen_playbook (version, body, reason, created, active, body_sha256)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -703,7 +713,7 @@ impl Memory {
             .ok_or(rusqlite::Error::QueryReturnedNoRows)?
         };
         crate::agent::playbook::validate_playbook_body(&body).map_err(PlaybookError::Validation)?;
-        let body_sha256 = hex::encode(Sha256::digest(body.as_bytes()));
+        let body_sha256 = sha256_hex(body.as_bytes());
         let mut conn = self.guard();
         let tx = conn.transaction()?;
         tx.execute("UPDATE queen_playbook SET active = 0", [])?;
@@ -890,7 +900,7 @@ impl Memory {
             )
             .optional()?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-        let body_sha256 = hex::encode(Sha256::digest(body.as_bytes()));
+        let body_sha256 = sha256_hex(body.as_bytes());
         conn.execute(
             "INSERT INTO queen_playbook_audit
                 (version, body_sha256, reason, actor, created, active)

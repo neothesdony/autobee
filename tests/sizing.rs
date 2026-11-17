@@ -592,3 +592,27 @@ fn a_short_at_the_range_extreme_with_a_confirmed_breakdown_is_location_allowed()
         ShortLocationVeto::ConfirmedBreakdown,
     );
 }
+
+#[test]
+fn a_price_structure_memo_cannot_spoof_the_short_gate_range() {
+    let memos = [memo("price-structure", &[("range_pos_1h", 0.8)])];
+    assert_eq!(
+        short_location_veto(&memos, "BTCUSDT"),
+        ShortLocationVeto::MissingRange,
+    );
+}
+
+#[test]
+fn a_price_structure_memo_cannot_launder_an_oversold_range() {
+    let memos = [
+        memo("price-structure", &[("range_pos_1h", 0.8)]),
+        memo(
+            "structure-1h",
+            &[("range_pos_1h", 0.1), ("breakdown_confirmed", 0.0)],
+        ),
+    ];
+    assert_eq!(
+        short_location_veto(&memos, "BTCUSDT"),
+        ShortLocationVeto::ShortAtRangeExtreme,
+    );
+}

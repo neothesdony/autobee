@@ -327,7 +327,8 @@ impl QueenLoop {
                                 continue;
                             }
                             sizing::ShortLocationVeto::ShortAtRangeExtreme => {
-                                let range = sizing::range_reading(&coin, memos).unwrap_or_default();
+                                let range = sizing::structure_1h_range_reading(memos, &coin)
+                                    .unwrap_or_default();
                                 self.record_code_veto(
                                     &coin,
                                     &format!(
