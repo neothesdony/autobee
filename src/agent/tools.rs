@@ -486,7 +486,8 @@ async fn call_inner(
             let market = ctx
                 .market
                 .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no market feed"))?;
-            let coin = str_arg(&args, "coin")?;
+            let coin =
+                crate::agent::symbol::resolve_coin(ctx.market, &str_arg(&args, "coin")?).await?;
             let tf = args.get("tf").and_then(Value::as_str).unwrap_or("15m");
             let n = args.get("n").and_then(Value::as_u64).unwrap_or(50) as usize;
             let candles = market
@@ -505,7 +506,8 @@ async fn call_inner(
             let market = ctx
                 .market
                 .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no market feed"))?;
-            let coin = str_arg(&args, "coin")?;
+            let coin =
+                crate::agent::symbol::resolve_coin(ctx.market, &str_arg(&args, "coin")?).await?;
             let funding = market
                 .funding(&coin)
                 .await
@@ -519,7 +521,8 @@ async fn call_inner(
             let market = ctx
                 .market
                 .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no market feed"))?;
-            let coin = str_arg(&args, "coin")?;
+            let coin =
+                crate::agent::symbol::resolve_coin(ctx.market, &str_arg(&args, "coin")?).await?;
             let oi = market
                 .open_interest(&coin)
                 .await
@@ -597,7 +600,8 @@ async fn call_inner(
             let market = ctx
                 .market
                 .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no market feed"))?;
-            let coin = str_arg(&args, "coin")?;
+            let coin =
+                crate::agent::symbol::resolve_coin(ctx.market, &str_arg(&args, "coin")?).await?;
             let tf = args.get("tf").and_then(Value::as_str).unwrap_or("15m");
             let candles = market
                 .candles(&coin, tf, 200)
@@ -1164,5 +1168,200 @@ mod tests {
         );
         let brier = out.0["mean_brier"].as_f64().unwrap();
         assert!((brier - 0.277_81).abs() < 1e-4, "pooled brier {brier}");
+    }
+
+    fn inst(symbol: &str) -> crate::exchange::types::Instrument {
+        crate::exchange::types::Instrument {
+            symbol: symbol.to_string(),
+            min_notional: Decimal::from(5),
+            lot_size: Decimal::ONE,
+            tick_size: Decimal::new(1, 2),
+        }
+    }
+
+    /// Records which symbols the read tools ask the venue for, and can fail
+    /// the instruments fetch to exercise the fail-open path.
+    struct SymbolMarket {
+        funding_calls: std::sync::Mutex<Vec<String>>,
+        candles_calls: std::sync::atomic::AtomicUsize,
+        fail_instruments: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl MarketApi for SymbolMarket {
+        async fn candles(
+            &self,
+            _symbol: &str,
+            _interval: &str,
+            _limit: usize,
+        ) -> Result<Vec<Candle>, crate::exchange::types::ExchangeError> {
+            self.candles_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(walk(200, 0.006, 5))
+        }
+
+        async fn instruments(
+            &self,
+        ) -> Result<Vec<crate::exchange::types::Instrument>, crate::exchange::types::ExchangeError>
+        {
+            if self.fail_instruments {
+                return Err(crate::exchange::types::ExchangeError::Other(
+                    "exchangeInfo unavailable".into(),
+                ));
+            }
+            Ok(vec![inst("BTCUSDT"), inst("ETHUSDT"), inst("1000PEPEUSDT")])
+        }
+
+        async fn funding(
+            &self,
+            symbol: &str,
+        ) -> Result<crate::exchange::types::Funding, crate::exchange::types::ExchangeError>
+        {
+            self.funding_calls.lock().unwrap().push(symbol.to_string());
+            Ok(crate::exchange::types::Funding {
+                rate: Decimal::ZERO,
+            })
+        }
+
+        async fn open_interest(
+            &self,
+            _symbol: &str,
+        ) -> Result<Decimal, crate::exchange::types::ExchangeError> {
+            Ok(Decimal::from(1))
+        }
+
+        async fn ticker(
+            &self,
+            _symbol: &str,
+        ) -> Result<crate::exchange::types::Ticker, crate::exchange::types::ExchangeError> {
+            Err(crate::exchange::types::ExchangeError::Other(
+                "unused".into(),
+            ))
+        }
+    }
+
+    fn symbol_ctx<'a>(
+        market: &'a SymbolMarket,
+        memory: &'a Memory,
+        ledger: &'a Ledger,
+        marks: &'a HashMap<String, Decimal>,
+    ) -> ToolCtx<'a> {
+        ToolCtx {
+            memory,
+            trend_cal: None,
+            market: Some(market),
+            executor: None,
+            ledger,
+            marks,
+            worker: false,
+            workers: None,
+            news: None,
+            archive: None,
+            spawned: None,
+            max_workers: 0,
+            universe_max: 0,
+            bus: None,
+            judge: None,
+            playbook_auto_approve: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn funding_normalizes_case_and_whitespace() {
+        let memory = Memory::in_memory().unwrap();
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let market = SymbolMarket {
+            funding_calls: std::sync::Mutex::new(Vec::new()),
+            candles_calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_instruments: false,
+        };
+        let ctx = symbol_ctx(&market, &memory, &ledger, &marks);
+        let out = call(ToolName::Funding, json!({"coin": "  ethusdt\n"}), &ctx)
+            .await
+            .expect("normalized symbol must reach the venue");
+        assert_eq!(out.0["rate"], json!("0"));
+        assert_eq!(market.funding_calls.lock().unwrap().as_slice(), ["ETHUSDT"]);
+    }
+
+    #[tokio::test]
+    async fn unknown_symbol_suggests_closest_match() {
+        let memory = Memory::in_memory().unwrap();
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let market = SymbolMarket {
+            funding_calls: std::sync::Mutex::new(Vec::new()),
+            candles_calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_instruments: false,
+        };
+        let ctx = symbol_ctx(&market, &memory, &ledger, &marks);
+        let err = call(ToolName::Funding, json!({"coin": "BTCUSMA"}), &ctx)
+            .await
+            .expect_err("a typo must not reach the venue");
+        assert_eq!(err.code, ToolErrorCode::BadArgs);
+        assert!(err.message.contains("BTCUSDT"), "{}", err.message);
+        assert!(market.funding_calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn short_prefix_suggests_full_symbol() {
+        let memory = Memory::in_memory().unwrap();
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let market = SymbolMarket {
+            funding_calls: std::sync::Mutex::new(Vec::new()),
+            candles_calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_instruments: false,
+        };
+        let ctx = symbol_ctx(&market, &memory, &ledger, &marks);
+        let err = call(ToolName::OpenInterest, json!({"coin": "ETH"}), &ctx)
+            .await
+            .expect_err("a bare base asset must not reach the venue");
+        assert_eq!(err.code, ToolErrorCode::BadArgs);
+        assert!(err.message.contains("ETHUSDT"), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn instruments_fetch_failure_fails_open() {
+        let memory = Memory::in_memory().unwrap();
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let market = SymbolMarket {
+            funding_calls: std::sync::Mutex::new(Vec::new()),
+            candles_calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_instruments: true,
+        };
+        let ctx = symbol_ctx(&market, &memory, &ledger, &marks);
+        let out = call(ToolName::Funding, json!({"coin": "WHATEVERUSDT"}), &ctx)
+            .await
+            .expect("an unavailable instrument list must not block the call");
+        assert_eq!(out.0["rate"], json!("0"));
+        assert_eq!(
+            market.funding_calls.lock().unwrap().as_slice(),
+            ["WHATEVERUSDT"]
+        );
+    }
+
+    #[tokio::test]
+    async fn market_tool_rejects_unknown_symbol_before_fetching_candles() {
+        let memory = Memory::in_memory().unwrap();
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let market = SymbolMarket {
+            funding_calls: std::sync::Mutex::new(Vec::new()),
+            candles_calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_instruments: false,
+        };
+        let ctx = symbol_ctx(&market, &memory, &ledger, &marks);
+        let err = call(ToolName::Market, json!({"coin": "BTCUSMA"}), &ctx)
+            .await
+            .expect_err("a typo must not reach the candle feed");
+        assert_eq!(err.code, ToolErrorCode::BadArgs);
+        assert_eq!(
+            market
+                .candles_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
     }
 }

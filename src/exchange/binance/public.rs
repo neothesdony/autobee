@@ -21,11 +21,21 @@ use crate::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketA
 /// in the evidence rather than a refusal the journal can show.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the instrument list is cached before refetching.
+///
+/// Read tools validate the `coin` argument against this list on every call;
+/// without a cache each validation would be another multi-hundred-kilobyte
+/// `exchangeInfo` round trip. Symbols change rarely (listings/delistings are
+/// rare events), so five minutes of staleness is acceptable — worst case a
+/// just-listed symbol is rejected until the cache refreshes.
+const INSTRUMENTS_TTL: Duration = Duration::from_secs(300);
+
 /// Binance USDⓈ-M public data. No keys.
 pub struct BinanceMarket {
     client: reqwest::Client,
     base: String,
     limiter: Arc<RateLimiter>,
+    instruments_cache: tokio::sync::Mutex<Option<(std::time::Instant, Vec<Instrument>)>>,
 }
 
 impl BinanceMarket {
@@ -44,6 +54,7 @@ impl BinanceMarket {
                 .unwrap_or_default(),
             base: base.into(),
             limiter,
+            instruments_cache: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -95,9 +106,39 @@ impl BinanceMarket {
         Err(last)
     }
 
+    /// Always-fresh fetch; also refreshes the shared cache. Use at startup.
     pub async fn fetch_instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
         let value = self.get("/fapi/v1/exchangeInfo", &[]).await?;
-        parse_exchange_info(&value).map_err(ExchangeError::Other)
+        let instruments = parse_exchange_info(&value).map_err(ExchangeError::Other)?;
+        *self.instruments_cache.lock().await =
+            Some((std::time::Instant::now(), instruments.clone()));
+        Ok(instruments)
+    }
+
+    /// Cached instruments for hot paths (tool-layer symbol validation, the
+    /// universe tool). Refreshes after `INSTRUMENTS_TTL`; on a fetch failure
+    /// with a stale cache present, serves the stale list rather than failing
+    /// every validation outright.
+    async fn cached_instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        {
+            let guard = self.instruments_cache.lock().await;
+            if let Some((fetched_at, instruments)) = guard.as_ref() {
+                if fetched_at.elapsed() < INSTRUMENTS_TTL {
+                    return Ok(instruments.clone());
+                }
+            }
+        }
+        match self.fetch_instruments().await {
+            Ok(instruments) => Ok(instruments),
+            Err(err) => {
+                let guard = self.instruments_cache.lock().await;
+                if let Some((_, instruments)) = guard.as_ref() {
+                    tracing::warn!(%err, "exchangeInfo refresh failed; serving stale instrument list");
+                    return Ok(instruments.clone());
+                }
+                Err(err)
+            }
+        }
     }
 
     pub async fn fetch_quote_volumes(&self) -> Result<HashMap<String, Decimal>, ExchangeError> {
@@ -134,7 +175,7 @@ impl MarketApi for BinanceMarket {
     }
 
     async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
-        self.fetch_instruments().await
+        self.cached_instruments().await
     }
 
     async fn quote_volumes(&self) -> Result<HashMap<String, Decimal>, ExchangeError> {

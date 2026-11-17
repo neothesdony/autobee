@@ -28,6 +28,7 @@ pub mod scan;
 pub mod sizing;
 pub mod snapshot;
 pub mod spend;
+pub mod symbol;
 pub mod tools;
 pub mod triggers;
 pub mod types;
