@@ -120,6 +120,9 @@ impl MarketApi for StubMarket {
                 min_notional: Decimal::from(5),
                 lot_size: Decimal::new(1, 3),
                 tick_size: Decimal::new(1, 1),
+                underlying_type: "COIN".to_string(),
+                status: "TRADING".to_string(),
+                quote_asset: "USDT".to_string(),
             })
             .collect())
     }
@@ -296,15 +299,18 @@ impl MarketApi for VolumeMarket {
                 min_notional: Decimal::from(5),
                 lot_size: Decimal::new(1, 3),
                 tick_size: Decimal::new(1, 1),
+                underlying_type: "COIN".to_string(),
+                status: "TRADING".to_string(),
+                quote_asset: "USDT".to_string(),
             })
             .collect())
     }
 
     async fn quote_volumes(&self) -> Result<HashMap<String, Decimal>, ExchangeError> {
         Ok(HashMap::from([
-            ("BTCUSDT".to_string(), Decimal::from(100)),
-            ("ETHUSDT".to_string(), Decimal::from(200)),
-            ("SOLUSDT".to_string(), Decimal::from(300)),
+            ("BTCUSDT".to_string(), Decimal::new(100_000_000, 0)),
+            ("ETHUSDT".to_string(), Decimal::new(200_000_000, 0)),
+            ("SOLUSDT".to_string(), Decimal::new(300_000_000, 0)),
         ]))
     }
 

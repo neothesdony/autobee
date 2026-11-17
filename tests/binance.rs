@@ -42,6 +42,9 @@ fn exchange_info_filters() {
                 "symbol": "BTCUSDT",
                 "status": "TRADING",
                 "contractType": "PERPETUAL",
+                "baseAsset": "BTC",
+                "quoteAsset": "USDT",
+                "underlyingType": "COIN",
                 "filters": [
                     {"filterType": "MIN_NOTIONAL", "notional": "5"},
                     {"filterType": "LOT_SIZE", "stepSize": "0.001"},
@@ -274,12 +277,18 @@ fn exchange_info_skips_symbols_without_size_filters() {
                 "symbol": "NOSIZEUSDT",
                 "status": "TRADING",
                 "contractType": "PERPETUAL",
+                "baseAsset": "NOSIZE",
+                "quoteAsset": "USDT",
+                "underlyingType": "COIN",
                 "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.1"}]
             },
             {
                 "symbol": "BTCUSDT",
                 "status": "TRADING",
                 "contractType": "PERPETUAL",
+                "baseAsset": "BTC",
+                "quoteAsset": "USDT",
+                "underlyingType": "COIN",
                 "filters": [
                     {"filterType": "LOT_SIZE", "stepSize": "0.001"},
                     {"filterType": "PRICE_FILTER", "tickSize": "0.1"}
@@ -326,4 +335,88 @@ fn the_premium_index_carries_the_mark() {
         Some(Decimal::new(1001, 1))
     );
     assert_eq!(parse_mark(&json!({})), None);
+}
+
+#[test]
+fn exchange_info_filters_non_coin_and_non_usdt_instruments() {
+    let value = json!({
+        "symbols": [
+            {
+                "symbol": "BTCUSDT",
+                "status": "TRADING",
+                "contractType": "PERPETUAL",
+                "baseAsset": "BTC",
+                "quoteAsset": "USDT",
+                "underlyingType": "COIN",
+                "filters": [
+                    {"filterType": "MIN_NOTIONAL", "notional": "5"},
+                    {"filterType": "LOT_SIZE", "stepSize": "0.001"},
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.1"}
+                ]
+            },
+            {
+                "symbol": "NVDAUSDT",
+                "status": "TRADING",
+                "contractType": "PERPETUAL",
+                "baseAsset": "NVDA",
+                "quoteAsset": "USDT",
+                "underlyingType": "EQUITY",
+                "filters": [
+                    {"filterType": "MIN_NOTIONAL", "notional": "5"},
+                    {"filterType": "LOT_SIZE", "stepSize": "0.001"},
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.01"}
+                ]
+            },
+            {
+                "symbol": "BTCFDUSD",
+                "status": "TRADING",
+                "contractType": "PERPETUAL",
+                "baseAsset": "BTC",
+                "quoteAsset": "FDUSD",
+                "underlyingType": "COIN",
+                "filters": [
+                    {"filterType": "MIN_NOTIONAL", "notional": "5"},
+                    {"filterType": "LOT_SIZE", "stepSize": "0.001"},
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.01"}
+                ]
+            },
+            {
+                "symbol": "SETTLEUSDT",
+                "status": "SETTLING",
+                "contractType": "PERPETUAL",
+                "baseAsset": "SETTLE",
+                "quoteAsset": "USDT",
+                "underlyingType": "COIN",
+                "filters": [
+                    {"filterType": "MIN_NOTIONAL", "notional": "5"},
+                    {"filterType": "LOT_SIZE", "stepSize": "0.001"},
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.01"}
+                ]
+            }
+        ]
+    });
+    let instruments = parse_exchange_info(&value).unwrap();
+    assert_eq!(instruments.len(), 1);
+    assert_eq!(instruments[0].symbol, "BTCUSDT");
+    assert_eq!(instruments[0].underlying_type, "COIN");
+    assert_eq!(instruments[0].quote_asset, "USDT");
+    assert_eq!(instruments[0].status, "TRADING");
+}
+
+#[test]
+fn exchange_info_fails_closed_on_missing_underlying_type() {
+    let value = json!({
+        "symbols": [{
+            "symbol": "ABCUSDT",
+            "status": "TRADING",
+            "contractType": "PERPETUAL",
+            "quoteAsset": "USDT",
+            "filters": [
+                {"filterType": "MIN_NOTIONAL", "notional": "5"},
+                {"filterType": "LOT_SIZE", "stepSize": "0.001"},
+                {"filterType": "PRICE_FILTER", "tickSize": "0.01"}
+            ]
+        }]
+    });
+    assert!(parse_exchange_info(&value).unwrap().is_empty());
 }

@@ -55,6 +55,19 @@ pub fn parse_exchange_info(value: &Value) -> Result<Vec<Instrument>, String> {
         if symbol["contractType"].as_str() != Some("PERPETUAL") {
             continue;
         }
+        let Some(underlying_type) = symbol["underlyingType"].as_str() else {
+            continue;
+        };
+        if underlying_type != "COIN" {
+            continue;
+        }
+        let Some(quote_asset) = symbol["quoteAsset"].as_str() else {
+            continue;
+        };
+        if quote_asset != "USDT" {
+            continue;
+        }
+        let status = "TRADING".to_string();
         let filters = symbol["filters"].as_array().cloned().unwrap_or_default();
         let find = |kind: &str| {
             filters
@@ -87,6 +100,9 @@ pub fn parse_exchange_info(value: &Value) -> Result<Vec<Instrument>, String> {
             min_notional,
             lot_size,
             tick_size,
+            underlying_type: underlying_type.to_string(),
+            status,
+            quote_asset: quote_asset.to_string(),
         });
     }
     Ok(out)

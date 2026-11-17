@@ -16,7 +16,7 @@ use crate::agent::validate::VenueView;
 use crate::agent::workers::{BrainWorkerService, SharedChat, WorkerMemo, WorkerPool};
 use crate::archive::Archive;
 use crate::config::Config;
-use crate::exchange::types::{Executor, Instrument, MarketApi, is_usdt_pair};
+use crate::exchange::types::{Executor, Instrument, MarketApi};
 use crate::market::rss_news::{NewsApi, RssNews};
 
 pub struct AgentRuntime {
@@ -363,8 +363,21 @@ pub fn system_prompt(live: bool) -> String {
     SYSTEM_TEMPLATE.replace("{{LEVERAGE_RULE}}", &leverage_rule)
 }
 
+/// Minimum 24h quote volume required for an instrument to enter the automatic universe.
+pub fn min_quote_volume_usdt() -> Decimal {
+    Decimal::new(100_000_000, 0)
+}
+
+/// A Binance USDⓈ-M perpetual eligible for automatic selection.
+#[must_use]
+pub fn is_coin_perp(instrument: &Instrument) -> bool {
+    instrument.status == "TRADING"
+        && instrument.underlying_type == "COIN"
+        && instrument.quote_asset == "USDT"
+}
+
 /// Top `n` tradeable symbols by 24h quote volume (descending, symbol tie-break).
-/// Symbols without a volume are skipped.
+/// Only COIN-underlying USDT perpetuals over the liquidity floor are eligible.
 #[allow(clippy::implicit_hasher)]
 pub fn top_by_volume(
     instruments: &[Instrument],
@@ -376,10 +389,11 @@ pub fn top_by_volume(
     }
     let mut ranked: Vec<(&Instrument, Decimal)> = instruments
         .iter()
-        .filter(|instrument| is_usdt_pair(&instrument.symbol))
+        .filter(|instrument| is_coin_perp(instrument))
         .filter_map(|instrument| {
             volumes
                 .get(&instrument.symbol)
+                .filter(|volume| **volume >= min_quote_volume_usdt())
                 .map(|volume| (instrument, *volume))
         })
         .collect();
@@ -696,6 +710,9 @@ mod tests {
             min_notional: Decimal::from(5),
             lot_size: Decimal::new(1, 3),
             tick_size: Decimal::new(1, 2),
+            underlying_type: "COIN".to_string(),
+            status: "TRADING".to_string(),
+            quote_asset: "USDT".to_string(),
         }
     }
 
@@ -816,8 +833,8 @@ mod tests {
     fn top_by_volume_orders_descending() {
         let instruments = vec![instrument("BTCUSDT"), instrument("ETHUSDT")];
         let volumes = HashMap::from([
-            ("BTCUSDT".to_string(), Decimal::from(100)),
-            ("ETHUSDT".to_string(), Decimal::from(300)),
+            ("BTCUSDT".to_string(), Decimal::new(150_000_000, 0)),
+            ("ETHUSDT".to_string(), Decimal::new(300_000_000, 0)),
         ]);
 
         assert_eq!(
@@ -834,9 +851,9 @@ mod tests {
             instrument("SOLUSDT"),
         ];
         let volumes = HashMap::from([
-            ("BTCUSDT".to_string(), Decimal::from(100)),
-            ("ETHUSDT".to_string(), Decimal::from(300)),
-            ("SOLUSDT".to_string(), Decimal::from(200)),
+            ("BTCUSDT".to_string(), Decimal::new(150_000_000, 0)),
+            ("ETHUSDT".to_string(), Decimal::new(300_000_000, 0)),
+            ("SOLUSDT".to_string(), Decimal::new(200_000_000, 0)),
         ]);
 
         assert_eq!(
@@ -844,7 +861,7 @@ mod tests {
             vec!["ETHUSDT".to_string(), "SOLUSDT".to_string()]
         );
 
-        let partial = HashMap::from([("BTCUSDT".to_string(), Decimal::from(100))]);
+        let partial = HashMap::from([("BTCUSDT".to_string(), Decimal::new(150_000_000, 0))]);
         assert_eq!(
             top_by_volume(&instruments, &partial, 5),
             vec!["BTCUSDT".to_string()]
@@ -1067,8 +1084,8 @@ mod tests {
     fn top_by_volume_ties_break_by_symbol() {
         let instruments = vec![instrument("BTCUSDT"), instrument("ETHUSDT")];
         let volumes = HashMap::from([
-            ("BTCUSDT".to_string(), Decimal::from(100)),
-            ("ETHUSDT".to_string(), Decimal::from(100)),
+            ("BTCUSDT".to_string(), Decimal::new(150_000_000, 0)),
+            ("ETHUSDT".to_string(), Decimal::new(150_000_000, 0)),
         ]);
 
         assert_eq!(
@@ -1078,18 +1095,44 @@ mod tests {
     }
 
     #[test]
+    fn top_by_volume_filters_by_metadata_and_volume_floor() {
+        let mut coin = instrument("BTCUSDT");
+        let equity = Instrument {
+            underlying_type: "EQUITY".to_string(),
+            ..instrument("NVDAUSDT")
+        };
+        let thin = instrument("LOWUSDT");
+        coin.status = "TRADING".into();
+        let instruments = vec![coin, equity, thin];
+        let volumes = HashMap::from([
+            ("BTCUSDT".to_string(), Decimal::new(150_000_000, 0)),
+            ("NVDAUSDT".to_string(), Decimal::new(150_000_000, 0)),
+            ("LOWUSDT".to_string(), Decimal::new(99_999_999, 0)),
+        ]);
+
+        assert_eq!(
+            top_by_volume(&instruments, &volumes, 10),
+            vec!["BTCUSDT".to_string()]
+        );
+    }
+
+    #[test]
     fn top_by_volume_skips_non_usdt_pairs() {
+        let stablecoin_pair = |symbol: &str| Instrument {
+            quote_asset: "USDC".to_string(),
+            ..instrument(symbol)
+        };
         let instruments = vec![
             instrument("BTCUSDT"),
-            instrument("BTCUSDC"),
+            stablecoin_pair("BTCUSDC"),
             instrument("ETHUSDT"),
-            instrument("ETHUSDC"),
+            stablecoin_pair("ETHUSDC"),
         ];
         let volumes = HashMap::from([
-            ("BTCUSDT".to_string(), Decimal::from(100)),
-            ("BTCUSDC".to_string(), Decimal::from(900)),
-            ("ETHUSDT".to_string(), Decimal::from(300)),
-            ("ETHUSDC".to_string(), Decimal::from(800)),
+            ("BTCUSDT".to_string(), Decimal::new(150_000_000, 0)),
+            ("BTCUSDC".to_string(), Decimal::new(900_000_000, 0)),
+            ("ETHUSDT".to_string(), Decimal::new(300_000_000, 0)),
+            ("ETHUSDC".to_string(), Decimal::new(800_000_000, 0)),
         ]);
 
         assert_eq!(

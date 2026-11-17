@@ -9,7 +9,7 @@ use crate::agent::perception::Judge;
 use crate::agent::workers::{WorkerService, WorkerSpec, announce_spawn, record_memo};
 use crate::archive::Archive;
 use crate::events::EventBus;
-use crate::exchange::types::{Candle, Executor, MarketApi, is_usdt_pair};
+use crate::exchange::types::{Candle, Executor, MarketApi};
 use crate::ledger::Ledger;
 use crate::market::indicators::{NIS_MISFIT_MAX, TREND_TARGET_BARS, TrendReading};
 use crate::market::rss_news::NewsApi;
@@ -540,7 +540,7 @@ async fn call_inner(
                 .instruments()
                 .await
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
-            instruments.retain(|instrument| is_usdt_pair(&instrument.symbol));
+            instruments.retain(crate::agent::runtime::is_coin_perp);
             if ctx.universe_max > 0 {
                 // Rank by 24h quote volume, the same ordering the auto-watchlist
                 // uses. `exchangeInfo` order is venue-internal, not the liquid
@@ -1176,6 +1176,9 @@ mod tests {
             min_notional: Decimal::from(5),
             lot_size: Decimal::ONE,
             tick_size: Decimal::new(1, 2),
+            underlying_type: "COIN".to_string(),
+            status: "TRADING".to_string(),
+            quote_asset: "USDT".to_string(),
         }
     }
 

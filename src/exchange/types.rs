@@ -57,6 +57,9 @@ pub struct Instrument {
     pub min_notional: Decimal,
     pub lot_size: Decimal,
     pub tick_size: Decimal,
+    pub underlying_type: String,
+    pub status: String,
+    pub quote_asset: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
