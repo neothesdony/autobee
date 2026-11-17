@@ -1,4 +1,6 @@
-use autobees::agent::levels::{GateParams, parse_gate_params, reclaim_confirmed};
+use autobees::agent::levels::{
+    GateParams, breakdown_confirmed, parse_gate_params, reclaim_confirmed,
+};
 use autobees::agent::playbook_review::lower_lows;
 use autobees::exchange::types::Candle;
 use autobees::market::candles::FIFTEEN_MIN_MS;
@@ -137,4 +139,73 @@ fn the_tracked_v10_body_parses_to_the_remaining_numbers() {
     assert_eq!(params.volume_bars, 10);
     assert!((params.volume_ratio - 1.5).abs() < f64::EPSILON);
     assert!(!params.require_range_reading);
+}
+
+fn breakdown_bars(
+    prior_low: i64,
+    trigger_close: i64,
+    trigger_low: i64,
+    trigger_volume: i64,
+) -> Vec<Candle> {
+    let mut bars = (0..20)
+        .map(|i| Candle {
+            open_time: i * 60 * 60 * 1000,
+            open: Decimal::from(prior_low + 20 - i),
+            high: Decimal::from(prior_low + 21 - i),
+            low: Decimal::from(prior_low + 20 - i),
+            close: Decimal::from(prior_low + 20 - i),
+            volume: Decimal::from(100),
+            quote_volume: Decimal::ZERO,
+            taker_buy_quote_volume: Decimal::ZERO,
+        })
+        .collect::<Vec<_>>();
+    bars.push(Candle {
+        open_time: 20 * 60 * 60 * 1000,
+        open: Decimal::from(prior_low + 2),
+        high: Decimal::from(prior_low + 2),
+        low: Decimal::from(trigger_low),
+        close: Decimal::from(trigger_close),
+        volume: Decimal::from(trigger_volume),
+        quote_volume: Decimal::ZERO,
+        taker_buy_quote_volume: Decimal::ZERO,
+    });
+    bars
+}
+
+#[test]
+fn breakdown_confirmed_requires_completed_close_below_prior_20_bar_low_on_volume() {
+    let params = GateParams::default();
+    let bars = breakdown_bars(100, 99, 89, 200);
+    assert!(breakdown_confirmed(&bars, &params));
+}
+
+#[test]
+fn breakdown_confirmed_rejects_a_low_volume_breakdown() {
+    let params = GateParams::default();
+    let bars = breakdown_bars(100, 99, 89, 120);
+    assert!(!breakdown_confirmed(&bars, &params));
+}
+
+#[test]
+fn breakdown_confirmed_rejects_a_wick_that_closes_inside_the_range() {
+    let params = GateParams::default();
+    let bars = breakdown_bars(100, 101, 89, 200);
+    assert!(!breakdown_confirmed(&bars, &params));
+}
+
+#[test]
+fn breakdown_confirmed_uses_the_most_recent_completed_bar() {
+    let params = GateParams::default();
+    let mut bars = breakdown_bars(100, 99, 89, 200);
+    bars.push(Candle {
+        open_time: 21 * 60 * 60 * 1000,
+        open: Decimal::from(102),
+        high: Decimal::from(103),
+        low: Decimal::from(101),
+        close: Decimal::from(102),
+        volume: Decimal::from(100),
+        quote_volume: Decimal::ZERO,
+        taker_buy_quote_volume: Decimal::ZERO,
+    });
+    assert!(!breakdown_confirmed(&bars, &params));
 }

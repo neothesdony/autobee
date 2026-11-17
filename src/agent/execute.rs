@@ -277,11 +277,12 @@ impl QueenLoop {
                     // watchlist sweep did not cover gets its reading now, so
                     // the v9 long confirmation can count wherever it applies.
                     let mut memos = memos.to_vec();
-                    if self.workers.is_some()
+                    if self.market.is_some()
                         && !memos.iter().any(|m| {
                             m.coin == coin
                                 && (m.name == "structure-15m" || m.name == "structure-1h")
                         })
+                        && (self.workers.is_some() || intent.side == Some(Side::Short))
                     {
                         memos.extend(
                             self.structure_memos(std::slice::from_ref(&coin), &gate)
@@ -309,6 +310,34 @@ impl QueenLoop {
                         };
                         self.record_code_veto(&coin, text, decision_id);
                         continue;
+                    }
+                    // A short into an oversold range is only
+                    // allowed when the completed bar actually broke down. A
+                    // missing reading is never permission to sell.
+                    if intent.side == Some(Side::Short) {
+                        match sizing::short_location_veto(memos, &coin) {
+                            sizing::ShortLocationVeto::AllowedAboveFloor
+                            | sizing::ShortLocationVeto::ConfirmedBreakdown => {}
+                            sizing::ShortLocationVeto::MissingRange => {
+                                self.record_code_veto(
+                                    &coin,
+                                    "evidence veto: short requires a 1h range reading",
+                                    decision_id,
+                                );
+                                continue;
+                            }
+                            sizing::ShortLocationVeto::ShortAtRangeExtreme => {
+                                let range = sizing::range_reading(&coin, memos).unwrap_or_default();
+                                self.record_code_veto(
+                                    &coin,
+                                    &format!(
+                                        "evidence veto: short at the range extreme ({range:.2})"
+                                    ),
+                                    decision_id,
+                                );
+                                continue;
+                            }
+                        }
                     }
                     // With no worker service at all there is no sensing to
                     // speak of, so the quorum does not apply and the

@@ -26,6 +26,12 @@ pub const RECLAIM_EMA_BARS: usize = 20;
 pub const MIN_HIGHER_LOWS: usize = 2;
 /// How many strictly falling completed 1h lows refuse a new long.
 pub const MIN_LOWER_LOWS_1H: usize = 2;
+/// A short below this 1h range position needs a completed breakdown, not a
+/// hunch. The playbook prose alone was not sufficient enforcement.
+pub const V9_SHORT_FLOOR: f64 = 0.25;
+/// How many completed 1h bars before the trigger define the prior low and
+/// the downside trigger level.
+pub const PRIOR_LOW_BARS: usize = 20;
 
 /// The gate numbers an approved playbook carries.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,6 +82,31 @@ pub fn reclaim_confirmed(candles: &[Candle], now_ms: i64, params: &GateParams) -
     }
     crate::agent::playbook_review::volume_ratio_with(completed, params.volume_bars)
         >= params.volume_ratio
+}
+
+/// The lowest low in the `bars` immediately before the trigger bar.
+#[must_use]
+pub fn prior_low(completed: &[Candle], bars: usize) -> Option<Decimal> {
+    let prior = completed.get(..completed.len().saturating_sub(1))?;
+    if prior.len() < bars {
+        return None;
+    }
+    prior[prior.len() - bars..].iter().map(|bar| bar.low).min()
+}
+
+/// True when the most recent completed 1h bar closed below the prior 20-bar
+/// low on sufficient volume. The close, not the low, is the trigger.
+#[must_use]
+pub fn breakdown_confirmed(completed: &[Candle], params: &GateParams) -> bool {
+    let Some(trigger) = completed.last() else {
+        return false;
+    };
+    let Some(floor) = prior_low(completed, PRIOR_LOW_BARS) else {
+        return false;
+    };
+    trigger.close < floor
+        && crate::agent::playbook_review::volume_ratio_with(completed, params.volume_bars)
+            >= params.volume_ratio
 }
 
 /// The body with the leading parameter block removed, so prose limits and

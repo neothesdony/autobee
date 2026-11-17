@@ -3882,8 +3882,8 @@ fn missing_range_cycle() -> (Arc<Memory>, Arc<RecordingExec>, QueenLoop) {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
-            actions: vec![open_short(50)],
-            rationale: "short".into(),
+            actions: vec![open(50)],
+            rationale: "long".into(),
         })),
         exec.clone(),
         true,
@@ -3944,10 +3944,10 @@ impl autobees::agent::workers::WorkerService for MissingRangeWorkers {
         _ctx: &ToolCtx<'_>,
     ) -> autobees::agent::workers::WorkerMemo {
         let numbers = match spec.name.as_str() {
-            "price-structure" => HashMap::from([("trend".to_string(), -1.0)]),
-            "positioning" => HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
+            "price-structure" => HashMap::from([("trend".to_string(), 1.0)]),
+            "positioning" => HashMap::from([("oi_delta_sign".to_string(), 1.0)]),
             _ => HashMap::from([
-                ("news_sentiment".to_string(), -1.0),
+                ("news_sentiment".to_string(), 1.0),
                 ("mentions".to_string(), 3.0),
             ]),
         };
@@ -4774,6 +4774,45 @@ impl autobees::agent::workers::WorkerService for FlowOnlyWorkers {
             ..Default::default()
         }
     }
+}
+
+#[tokio::test]
+async fn a_short_under_the_floor_without_confirmed_breakdown_is_vetoed() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open_short(100)],
+            rationale: "x".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(MissingRangeWorkers))
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: true,
+        reclaim: false,
+    }));
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "an oversold short must wait for a confirmed breakdown"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 10).unwrap();
+    assert!(
+        vetoes
+            .iter()
+            .any(|entry| entry.text.contains("short at the range extreme")),
+        "the refusal must name the range extreme: {vetoes:?}"
+    );
 }
 
 #[tokio::test]

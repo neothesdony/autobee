@@ -341,6 +341,42 @@ pub fn verdict(report: &EvidenceReport, side: Side) -> Verdict {
     Verdict::Allow
 }
 
+/// The code's location check for a short. The short is either allowed by
+/// location, allowed by a confirmed breakdown, or refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortLocationVeto {
+    AllowedAboveFloor,
+    ConfirmedBreakdown,
+    MissingRange,
+    ShortAtRangeExtreme,
+}
+
+/// Refuse a short at an oversold location unless it is a confirmed breakdown.
+/// A missing reading is never permission to short.
+#[must_use]
+pub fn short_location_veto(memos: &[WorkerMemo], coin: &str) -> ShortLocationVeto {
+    match range_reading(coin, memos) {
+        Some(position) if position >= crate::agent::levels::V9_SHORT_FLOOR => {
+            ShortLocationVeto::AllowedAboveFloor
+        }
+        Some(_) => {
+            if memos.iter().any(|memo| {
+                memo.coin == coin
+                    && memo.name == "structure-1h"
+                    && memo
+                        .numbers
+                        .get("breakdown_confirmed")
+                        .is_some_and(|value| *value > 0.0)
+            }) {
+                ShortLocationVeto::ConfirmedBreakdown
+            } else {
+                ShortLocationVeto::ShortAtRangeExtreme
+            }
+        }
+        None => ShortLocationVeto::MissingRange,
+    }
+}
+
 /// True when the code's 1h structure read says this coin is still making
 /// lower lows. That reading is a veto on a new long, not a quorum vote: the
 /// playbook refuses a long into falling structure even when the 15m tape

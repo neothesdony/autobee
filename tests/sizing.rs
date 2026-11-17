@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use autobees::agent::sizing::{
-    MIN_AGREEMENTS, Verdict, evidence_report, longs_favourable_funding_sign,
-    structure_1h_lower_lows, verdict,
+    MIN_AGREEMENTS, ShortLocationVeto, Verdict, evidence_report, longs_favourable_funding_sign,
+    short_location_veto, structure_1h_lower_lows, verdict,
 };
 use autobees::agent::workers::WorkerMemo;
 use autobees::exchange::types::Side;
@@ -542,14 +542,53 @@ fn the_structure_1h_memo_is_a_veto_helper_not_a_vote() {
 fn side_tally_names_the_votes_and_the_needed_count() {
     let memos = [
         memo("price-structure", &[("trend", 0.0), ("setup", 0.0)]),
-        memo(
-            "flow",
-            &[("news_sentiment", -1.0), ("mentions", 51.0)],
-        ),
+        memo("flow", &[("news_sentiment", -1.0), ("mentions", 51.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
     let summary = report.side_tally(Side::Short);
     assert_eq!(summary, "short: votes=[flow] 1/2, opposing=[none]");
     let summary_long = report.side_tally(Side::Long);
     assert_eq!(summary_long, "long: votes=[none] 0/2, opposing=[flow]");
+}
+
+#[test]
+fn a_short_above_the_range_floor_is_not_location_blocked() {
+    let memos = [memo("structure-1h", &[("range_pos_1h", 0.3)])];
+    assert_eq!(
+        short_location_veto(&memos, "BTCUSDT"),
+        ShortLocationVeto::AllowedAboveFloor,
+    );
+}
+
+#[test]
+fn a_short_without_a_range_reading_is_blocked() {
+    let memos = [memo("structure-1h", &[("lower_lows", 0.0)])];
+    assert_eq!(
+        short_location_veto(&memos, "BTCUSDT"),
+        ShortLocationVeto::MissingRange,
+    );
+}
+
+#[test]
+fn a_short_at_the_range_extreme_needs_a_confirmed_breakdown() {
+    let memos = [memo(
+        "structure-1h",
+        &[("range_pos_1h", 0.1), ("breakdown_confirmed", 0.0)],
+    )];
+    assert_eq!(
+        short_location_veto(&memos, "BTCUSDT"),
+        ShortLocationVeto::ShortAtRangeExtreme,
+    );
+}
+
+#[test]
+fn a_short_at_the_range_extreme_with_a_confirmed_breakdown_is_location_allowed() {
+    let memos = [memo(
+        "structure-1h",
+        &[("range_pos_1h", 0.1), ("breakdown_confirmed", 1.0)],
+    )];
+    assert_eq!(
+        short_location_veto(&memos, "BTCUSDT"),
+        ShortLocationVeto::ConfirmedBreakdown,
+    );
 }

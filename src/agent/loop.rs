@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -551,6 +552,7 @@ impl QueenLoop {
                         numbers: HashMap::from([
                             ("lower_lows".to_string(), 1.0),
                             ("unknown".to_string(), 1.0),
+                            ("breakdown_confirmed".to_string(), 0.0),
                         ]),
                         confidence: 1.0,
                         coin: coin.clone(),
@@ -560,16 +562,33 @@ impl QueenLoop {
                 }
             };
             let hourly = crate::market::candles::completed_bars(&hourly, now);
-            let lower = crate::agent::playbook_review::lower_lows(hourly);
+            let range_pos =
+                crate::market::indicators::range_position(&hourly).and_then(|r| r.to_f64());
+            let breakdown = levels::breakdown_confirmed(&hourly, gate);
+            let lower = crate::agent::playbook_review::lower_lows(&hourly);
+            let mut one_hour = HashMap::from([
+                ("lower_lows".to_string(), lower as f64),
+                (
+                    "breakdown_confirmed".to_string(),
+                    if breakdown { 1.0 } else { 0.0 },
+                ),
+            ]);
+            if let Some(range_pos) = range_pos {
+                one_hour.insert("range_pos_1h".to_string(), range_pos);
+            }
+            out.push(WorkerMemo {
+                name: "structure-1h".into(),
+                findings: if lower >= levels::MIN_LOWER_LOWS_1H {
+                    format!("1h lower lows: {lower}")
+                } else {
+                    "1h structure read".to_string()
+                },
+                numbers: one_hour,
+                confidence: 1.0,
+                coin: coin.clone(),
+                ..Default::default()
+            });
             if lower >= levels::MIN_LOWER_LOWS_1H {
-                out.push(WorkerMemo {
-                    name: "structure-1h".into(),
-                    findings: format!("1h lower lows: {lower}"),
-                    numbers: HashMap::from([("lower_lows".to_string(), 1.0)]),
-                    confidence: 1.0,
-                    coin: coin.clone(),
-                    ..Default::default()
-                });
                 continue;
             }
             let quarter = market.candles(coin, "15m", 50).await.unwrap_or_default();
