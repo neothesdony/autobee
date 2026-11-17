@@ -532,19 +532,29 @@ impl LiveReconciler {
         };
         let pnl = gross - fill.fee;
         let (edge, stated) = crate::agent::book::thesis_edge(Some(thesis));
-        let risk = thesis.size_usd.zip(thesis.stop_px).and_then(|(size, stop)| {
-            let risk = size * (entry - stop).abs() / entry;
-            (!risk.is_zero()).then_some(risk)
-        });
+        let risk = thesis
+            .size_usd
+            .zip(thesis.stop_px)
+            .and_then(|(size, stop)| {
+                let risk = size * (entry - stop).abs() / entry;
+                (!risk.is_zero()).then_some(risk)
+            });
         let r_multiple = risk.map(|risk| pnl / risk);
-        if let Err(err) = self.ctx.memory.record_trade(coin, edge.as_str(), pnl, r_multiple) {
+        if let Err(err) = self
+            .ctx
+            .memory
+            .record_trade(coin, edge.as_str(), pnl, r_multiple)
+        {
             tracing::warn!(coin, "healed close could not be booked: {err}");
             return;
         }
         if let Some(confidence) = stated {
             let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
             let brier = crate::agent::metrics::brier(confidence, &[realised]);
-            let _ = self.ctx.memory.append_calibration(confidence, realised, brier);
+            let _ = self
+                .ctx
+                .memory
+                .append_calibration(confidence, realised, brier);
             if let Some(archive) = &self.ctx.archive {
                 archive.append_daily(
                     "calibration",
@@ -592,7 +602,11 @@ impl LiveReconciler {
             "closed at the venue while the local book was empty; booked from the venue fill: \
              {} {} @ {} (thesis #{}, edge {}), pnl {}",
             fill.qty,
-            if thesis.side == "long" { "sold" } else { "bought" },
+            if thesis.side == "long" {
+                "sold"
+            } else {
+                "bought"
+            },
             fill.price,
             thesis.id,
             edge.as_str(),
@@ -1108,7 +1122,10 @@ mod tests {
                 orphan_orders: Vec::new(),
             }))
         }
-        async fn last_fill(&self, _symbol: &str) -> Result<Option<crate::exchange::types::VenueFill>, ExchangeError> {
+        async fn last_fill(
+            &self,
+            _symbol: &str,
+        ) -> Result<Option<crate::exchange::types::VenueFill>, ExchangeError> {
             Ok(self.fill.clone())
         }
     }
@@ -1215,9 +1232,11 @@ mod tests {
         assert!(reconciler.reconcile().await);
 
         assert_eq!(memory.open_theses().unwrap().len(), 1);
-        let journal = memory
-            .recent_journal_kinds(&["unbooked_pnl"], 5)
-            .unwrap();
-        assert!(journal.iter().any(|entry| entry.text.contains("heal_pending")));
+        let journal = memory.recent_journal_kinds(&["unbooked_pnl"], 5).unwrap();
+        assert!(
+            journal
+                .iter()
+                .any(|entry| entry.text.contains("heal_pending"))
+        );
     }
 }
