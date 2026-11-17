@@ -17,6 +17,7 @@ pub mod metrics;
 pub mod perception;
 pub mod perception_state;
 pub mod playbook;
+pub mod playbook_drift;
 pub mod playbook_review;
 pub mod position_view;
 pub mod protection;

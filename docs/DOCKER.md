@@ -215,6 +215,16 @@ Daily evidence (`market-*`, `decisions`, `equity`, `theses`, `calibration`,
 `rejections`) is pruned after `ARCHIVE_RETENTION_DAYS` (default 365).
 Playbooks, worker memos, run manifests and backups are kept.
 
+## Playbook drift check
+
+From the repository before restarting a long-running engine, run:
+
+```sh
+cargo run --quiet --bin playbook -- drift
+```
+
+A `match=false` result means the database body and `docs/playbook/vN.md` differ. Treat that as a failed deployment: pause live new risk, inspect the diff, and repair it through `playbook store` and `playbook activate`. Do not `UPDATE` `queen_playbook` directly and do not mark the release green.
+
 ### Paper account persistence
 
 The paper ledger is snapshotted into SQLite (`meta`, key `ledger:paper`) after

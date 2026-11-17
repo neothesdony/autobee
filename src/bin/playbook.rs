@@ -2,13 +2,15 @@
 //!
 //! `playbook list` shows every stored version; `validate` checks a body
 //! against the same contract the engine enforces; `activate` is the one
-//! journaling command that makes a version live and exports the tracked copy.
+//! journaling command that makes a version live and exports the tracked copy;
+//! `drift` reports whether the live active body matches that tracked copy.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use autobees::agent::memory::{Memory, export_playbook};
 use autobees::agent::playbook::validate_playbook_body;
+use autobees::agent::playbook_drift;
 
 fn db_path() -> PathBuf {
     PathBuf::from(std::env::var("AUTOBEES_DB").unwrap_or_else(|_| "data/autobees.sqlite".into()))
@@ -28,7 +30,7 @@ fn open_memory() -> Result<Memory, Box<dyn std::error::Error>> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  playbook list\n  playbook validate <file>\n  playbook store <file> [--reason <text>]\n  playbook activate <version> [--reason <text>]"
+        "usage:\n  playbook list\n  playbook validate <file>\n  playbook store <file> [--reason <text>]\n  playbook activate <version> [--reason <text>]\n  playbook drift"
     );
     ExitCode::from(2)
 }
@@ -111,6 +113,29 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             })?;
             println!("stored v{next}");
             Ok(ExitCode::SUCCESS)
+        }
+        "drift" => {
+            let memory = open_memory()?;
+            let active = memory.current_playbook()?;
+            let report = playbook_drift::drift_report(&active, &export_dir())?;
+            let tracked = report
+                .tracked_sha256
+                .as_deref()
+                .unwrap_or("missing")
+                .to_string();
+            println!(
+                "active=v{} match={} db_sha256={} tracked={} tracked_sha256={}",
+                report.version,
+                report.matches,
+                report.db_sha256,
+                report.tracked_path.display(),
+                tracked,
+            );
+            Ok(if report.matches {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         "activate" => {
             let Some(version) = args.get(1).and_then(|v| v.parse::<i64>().ok()) else {
