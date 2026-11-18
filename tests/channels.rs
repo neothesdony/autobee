@@ -68,6 +68,21 @@ fn the_price_structure_channel_asks_for_both_trend_and_setup() {
 }
 
 #[test]
+fn the_price_structure_channel_does_not_report_range_pos_1h() {
+    let spec = spec_for(Channel::PriceStructure, "BTCUSDT");
+    assert!(
+        !spec.question.contains("range_pos_1h"),
+        "the code owns range_pos_1h: {}",
+        spec.question
+    );
+    assert!(
+        spec.question.contains("range_position"),
+        "the setup judgment still uses the range: {}",
+        spec.question
+    );
+}
+
+#[test]
 fn coin_channels_excludes_self_review() {
     let channels = coin_channels();
     assert_eq!(channels.len(), 3);

@@ -31,15 +31,14 @@ impl Channel {
             Self::PriceStructure => format!(
                 "Assess {coin} price structure with market and indicators. \
                  Return {{\"actions\":[],\"rationale\":\"<numbers used>\",\
-                 \"metrics\":{{\"trend\":1,\"setup\":1,\"range_pos_1h\":0.09}}}}. \
+                 \"metrics\":{{\"trend\":1,\"setup\":1}}}}. \
                  trend: 1 up, 0 flat, -1 down, from the 1h trend reading's \
                  velocity_z and 1h ema20_slope_pct (if the trend object is null, \
                  use ema20_slope_pct alone). setup: 1 washed out/oversold/ \
                  capitulating (long entry), 0 neither, -1 overbought/ \
                  distributing/breaking down (short entry), from rsi14 and \
-                 range_position on the requested timeframe. range_pos_1h: the 1h \
-                 range_position, 0 at the range low, 1 at the range high. The \
-                 readings differ: a falling price can still be a bullish setup."
+                 range_position on the requested timeframe. The readings \
+                 differ: a falling price can still be a bullish setup."
             ),
             Self::Positioning => format!(
                 "Assess {coin} positioning with funding and open_interest. \
