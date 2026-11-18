@@ -303,7 +303,7 @@ impl WorkerService for BrainWorkerService {
             // A worker stopped by its own ceiling has no answer to offer. A
             // half-answer at zero confidence would still be read as a vote,
             // so it is reported missing instead.
-            let cut = decision.rationale == crate::agent::brain::TOKEN_BUDGET_HOLD;
+            let cut = brain.stopped_by_budget();
             let confidence = if cut {
                 0.0
             } else {

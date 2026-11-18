@@ -799,6 +799,10 @@ async fn each_brain_counts_its_own_tokens() {
     assert_eq!(quick.used_tokens(), 2);
     assert_eq!(unattached.used_tokens(), 4);
     assert_eq!(unattached.used_cost(), Decimal::ZERO);
+    assert!(
+        !slow.stopped_by_budget(),
+        "a finished run did not stop at a ceiling"
+    );
 }
 
 #[tokio::test]
@@ -838,6 +842,7 @@ async fn a_brain_stops_before_the_request_that_breaks_its_budget() {
         .await;
 
     assert_eq!(decision.rationale, TOKEN_BUDGET_HOLD);
+    assert!(brain.stopped_by_budget());
     assert_eq!(calls.load(Ordering::SeqCst), 1, "no second request");
 }
 

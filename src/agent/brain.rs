@@ -3,7 +3,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::agent::tools::{ToolCtx, ToolName, call_named};
 use crate::agent::types::QueenDecision;
@@ -487,6 +487,9 @@ pub struct ChatToolBrain<T: ChatTransport> {
     /// concurrent brain reports only its own; the shared tracker reports the
     /// sum of all of them.
     used_tokens: AtomicU64,
+    /// Set only when a run stopped at the ceiling, so a caller can tell "no
+    /// answer" from a judgement that happens to end over budget.
+    budget_stopped: AtomicBool,
     used_cost: Mutex<Decimal>,
     /// A hard ceiling on `used_tokens`. `None` means no ceiling.
     token_budget: Option<u64>,
@@ -501,6 +504,7 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             definitions,
             spend: None,
             used_tokens: AtomicU64::new(0),
+            budget_stopped: AtomicBool::new(false),
             used_cost: Mutex::new(Decimal::ZERO),
             token_budget: None,
         }
@@ -526,6 +530,13 @@ impl<T: ChatTransport> ChatToolBrain<T> {
         self.used_tokens.load(Ordering::Relaxed)
     }
 
+    /// True when the last run stopped because the ceiling was reached. The
+    /// decision then carries `TOKEN_BUDGET_HOLD` and is not an answer.
+    #[must_use]
+    pub fn stopped_by_budget(&self) -> bool {
+        self.budget_stopped.load(Ordering::Relaxed)
+    }
+
     /// What those tokens cost, when a spend tracker priced them.
     #[must_use]
     pub fn used_cost(&self) -> Decimal {
@@ -542,12 +553,10 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             usage.input_tokens.saturating_add(usage.output_tokens),
             Ordering::Relaxed,
         );
-        if cost > Decimal::ZERO {
-            *self
-                .used_cost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) += cost;
-        }
+        *self
+            .used_cost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += cost;
     }
 
     /// Checked before every request, so no repair turn slips past the ceiling.
@@ -633,6 +642,7 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                     budget = ?self.token_budget,
                     "brain stopped by its token budget"
                 );
+                self.budget_stopped.store(true, Ordering::Relaxed);
                 return QueenDecision::hold(TOKEN_BUDGET_HOLD);
             }
             let final_step = step + 1 >= budget.steps;
@@ -844,6 +854,7 @@ impl<T: ChatTransport> ChatToolBrain<T> {
     /// point straight at it.
     async fn repair_decision(&self, session: &Session) -> QueenDecision {
         if self.over_budget() {
+            self.budget_stopped.store(true, Ordering::Relaxed);
             return QueenDecision::hold(TOKEN_BUDGET_HOLD);
         }
         let mut wire = Vec::with_capacity(session.messages.len() + 2);
