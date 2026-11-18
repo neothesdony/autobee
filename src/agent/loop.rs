@@ -597,25 +597,56 @@ impl QueenLoop {
             if lower >= levels::MIN_LOWER_LOWS_1H {
                 continue;
             }
-            let quarter = market.candles(coin, "15m", 50).await.unwrap_or_default();
-            if levels::reclaim_confirmed(&quarter, now, gate) {
-                let completed = crate::market::candles::completed_bars_with(
-                    &quarter,
-                    now,
-                    crate::market::candles::FIFTEEN_MIN_MS,
-                );
-                let hl = crate::agent::playbook_review::higher_lows(completed);
-                let vr =
-                    crate::agent::playbook_review::volume_ratio_with(completed, gate.volume_bars);
-                out.push(WorkerMemo {
-                    name: "structure-15m".into(),
-                    findings: format!("15m reclaim: higher_lows={hl}, volume_ratio={vr:.2}"),
-                    numbers: HashMap::from([("reclaim".to_string(), 1.0)]),
-                    confidence: 1.0,
-                    coin: coin.clone(),
-                    ..Default::default()
-                });
-            }
+            let quarter = match market.candles(coin, "15m", 50).await {
+                Ok(candles) => candles,
+                Err(err) => {
+                    // No 15m reading is not a measured failure, and it is not
+                    // a pass. Say the feed was unreadable so the prompt does
+                    // not turn an absent row into an implied confirmation.
+                    tracing::warn!(
+                        coin = %coin,
+                        %err,
+                        "structure: 15m fetch failed; reclaim unreadable"
+                    );
+                    out.push(WorkerMemo {
+                        name: "structure-15m".into(),
+                        findings: format!("15m structure unreadable: {err}"),
+                        numbers: HashMap::from([("reclaim".to_string(), 0.0)]),
+                        confidence: 1.0,
+                        coin: coin.clone(),
+                        ..Default::default()
+                    });
+                    continue;
+                }
+            };
+            let reading = levels::reclaim_reading(&quarter, now, gate);
+            let findings = if reading.confirmed {
+                format!(
+                    "15m reclaim: higher_lows={}, volume_ratio={:.2}",
+                    reading.higher_lows, reading.volume_ratio
+                )
+            } else {
+                format!(
+                    "15m reclaim not confirmed: higher_lows={}, volume_ratio={:.2}, \
+                     close_above_ema20={}",
+                    reading.higher_lows, reading.volume_ratio, reading.close_above_ema20
+                )
+            };
+            out.push(WorkerMemo {
+                name: "structure-15m".into(),
+                findings,
+                numbers: HashMap::from([
+                    (
+                        "reclaim".to_string(),
+                        if reading.confirmed { 1.0 } else { 0.0 },
+                    ),
+                    ("higher_lows".to_string(), reading.higher_lows as f64),
+                    ("volume_ratio".to_string(), reading.volume_ratio),
+                ]),
+                confidence: 1.0,
+                coin: coin.clone(),
+                ..Default::default()
+            });
         }
         out
     }

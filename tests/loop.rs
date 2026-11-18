@@ -4594,6 +4594,7 @@ struct StructureMarket {
     lower_lows: bool,
     reclaim: bool,
     breakdown: bool,
+    fail_15m: bool,
 }
 
 #[async_trait]
@@ -4604,6 +4605,9 @@ impl MarketApi for StructureMarket {
         interval: &str,
         _limit: usize,
     ) -> Result<Vec<Candle>, ExchangeError> {
+        if interval == "15m" && self.fail_15m {
+            return Err(ExchangeError::Other("15m feed down".into()));
+        }
         // The cycle captures its clock before the fetch. Anchor the series one
         // bar earlier so the last bar has closed even with that gap; otherwise
         // the reclaim fixture's final bar is read as forming.
@@ -4725,6 +4729,7 @@ async fn the_queen_prompt_sees_the_15m_reclaim() {
         lower_lows: false,
         reclaim: true,
         breakdown: false,
+        fail_15m: false,
     }));
     let _ = queen.cycle(&StubVenue, Decimal::from(1_000)).await;
     let memos = captured.lock().unwrap();
@@ -4734,6 +4739,76 @@ async fn the_queen_prompt_sees_the_15m_reclaim() {
             .any(|m| m.coin == "BTCUSDT" && m.name == "structure-15m"),
         "memos: {memos:?}"
     );
+}
+
+#[tokio::test]
+async fn a_failed_15m_reclaim_is_named_not_omitted() {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let queen = QueenLoop::new(
+        Arc::new(Memory::in_memory().unwrap()),
+        Arc::new(NoopExec),
+        Box::new(CaptureMemosMaker {
+            memos: captured.clone(),
+        }),
+        LoopConfig {
+            agent_enabled: true,
+            watchlist: vec!["BTCUSDT".into()],
+            ..LoopConfig::default()
+        },
+    )
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: false,
+        reclaim: false,
+        breakdown: false,
+        fail_15m: false,
+    }));
+
+    let _ = queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    let memos = captured.lock().unwrap();
+    let memo = memos
+        .iter()
+        .find(|m| m.coin == "BTCUSDT" && m.name == "structure-15m")
+        .expect("a failed reclaim must still be reported");
+    assert_eq!(memo.numbers["reclaim"], 0.0);
+    assert!(memo.findings.contains("higher_lows="), "{}", memo.findings);
+    assert!(
+        !autobees::agent::sizing::evidence_report("BTCUSDT", &memos)
+            .long_votes
+            .contains(&"structure-15m"),
+        "a zero reclaim must not vote"
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_15m_feed_is_named_not_scored_zero() {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let queen = QueenLoop::new(
+        Arc::new(Memory::in_memory().unwrap()),
+        Arc::new(NoopExec),
+        Box::new(CaptureMemosMaker {
+            memos: captured.clone(),
+        }),
+        LoopConfig {
+            agent_enabled: true,
+            watchlist: vec!["BTCUSDT".into()],
+            ..LoopConfig::default()
+        },
+    )
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: false,
+        reclaim: true,
+        breakdown: false,
+        fail_15m: true,
+    }));
+
+    let _ = queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    let memos = captured.lock().unwrap();
+    let memo = memos
+        .iter()
+        .find(|m| m.coin == "BTCUSDT" && m.name == "structure-15m")
+        .expect("an unreadable feed must still be reported");
+    assert_eq!(memo.numbers["reclaim"], 0.0);
+    assert!(memo.findings.contains("unreadable"), "{}", memo.findings);
 }
 
 #[tokio::test]
@@ -4755,6 +4830,7 @@ async fn a_1h_lower_low_run_adds_the_veto_memo_instead() {
         lower_lows: true,
         reclaim: true,
         breakdown: false,
+        fail_15m: false,
     }));
     let _ = queen.cycle(&StubVenue, Decimal::from(1_000)).await;
     let memos = captured.lock().unwrap();
@@ -4823,6 +4899,7 @@ async fn a_short_under_the_floor_without_confirmed_breakdown_is_vetoed() {
         lower_lows: true,
         reclaim: false,
         breakdown: false,
+        fail_15m: false,
     }));
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
@@ -4863,6 +4940,7 @@ async fn a_1h_lower_low_veto_blocks_a_15m_reclaim() {
         lower_lows: true,
         reclaim: true,
         breakdown: false,
+        fail_15m: false,
     }));
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
@@ -4903,6 +4981,7 @@ async fn a_named_coin_outside_the_watchlist_gets_a_structure_vote() {
         lower_lows: false,
         reclaim: true,
         breakdown: false,
+        fail_15m: false,
     }));
     queen.cfg.watchlist = vec!["BTCUSDT".into()];
 
@@ -5535,6 +5614,7 @@ async fn a_short_under_the_floor_with_confirmed_breakdown_reaches_the_other_chec
         lower_lows: true,
         reclaim: false,
         breakdown: true,
+        fail_15m: false,
     }));
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
