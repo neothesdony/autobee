@@ -101,6 +101,30 @@ pub fn stale_limit_secs(tick_secs: u64) -> i64 {
         .max(60)
 }
 
+/// What one guard pass did.
+///
+/// `unclosed` is the caller's signal that the local book may describe a
+/// position the venue no longer holds: a reduce-only close is rejected with
+/// `-2022` once the venue is flat (the resting stop filled first), and a book
+/// that still shows the position would retry that order every tick until the
+/// next scheduled reconcile. Counted, not swallowed, so the caller can ask the
+/// venue instead of repeating the attempt.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GuardRun {
+    /// Closes booked through the book this pass.
+    pub closed: usize,
+    /// Stop- or target-breached positions the guard could not close.
+    pub unclosed: usize,
+}
+
+impl GuardRun {
+    /// True when the venue must be read before the guard acts again.
+    #[must_use]
+    pub fn reconcile_due(&self) -> bool {
+        self.unclosed > 0
+    }
+}
+
 pub struct Guard {
     exec: Arc<dyn Executor>,
     take_profit: bool,
@@ -129,7 +153,7 @@ impl Guard {
     /// Close every position whose stop is breached at the current mark, and
     /// (when enabled) every position that reached its take profit. Closes are
     /// full-position, reduce-only orders booked through the book as complete
-    /// exits. Returns the number of closes booked.
+    /// exits.
     ///
     /// ADR-0004: the guard never acts on a book the venue has not vouched
     /// for, nor on marks it cannot trust. `venue_ok` is the reconciler's
@@ -141,10 +165,10 @@ impl Guard {
         marks_updated_at: i64,
         stale_limit_secs: i64,
         memory: &crate::agent::memory::Memory,
-    ) -> usize {
+    ) -> GuardRun {
         if !venue_ok {
             tracing::debug!("guard skipped: venue not reconciled");
-            return 0;
+            return GuardRun::default();
         }
         let marks_are_stale = if marks_updated_at == 0 {
             true
@@ -164,7 +188,7 @@ impl Guard {
                 let _ = memory.append_journal("guard", None, text, "", None);
                 crate::alerts::send(format!("autobees: {text}"));
             }
-            return 0;
+            return GuardRun::default();
         }
         self.stale_warned
             .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -177,6 +201,7 @@ impl Guard {
             "guard scan"
         );
         let mut closed = 0usize;
+        let mut unclosed = 0usize;
         for pos in positions.values() {
             let Some(mark) = marks.get(&pos.symbol).copied() else {
                 tracing::debug!(symbol = %pos.symbol, "guard skipped: no mark");
@@ -213,16 +238,26 @@ impl Guard {
                     book.apply_exit(&fill, "guard", true).await;
                     closed += 1;
                 }
-                Ok(_) => {}
+                Ok(fill) => {
+                    // Nothing closed: the venue has nothing left on this
+                    // symbol, so the book is behind. Ask it, do not repeat.
+                    tracing::debug!(
+                        symbol = %pos.symbol,
+                        qty = %fill.qty,
+                        "guard close filled nothing"
+                    );
+                    unclosed += 1;
+                }
                 Err(err) => {
                     tracing::debug!(
                         symbol = %pos.symbol,
                         error = %err,
                         "guard close failed"
                     );
+                    unclosed += 1;
                 }
             }
         }
-        closed
+        GuardRun { closed, unclosed }
     }
 }

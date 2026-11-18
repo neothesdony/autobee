@@ -38,6 +38,17 @@ impl Executor for Recorder {
     }
 }
 
+struct Rejecting;
+
+#[async_trait]
+impl Executor for Rejecting {
+    async fn place(&self, _req: OrderReq) -> Result<Fill, ExchangeError> {
+        Err(ExchangeError::Other(
+            "binance /fapi/v1/order 400 Bad Request: {\"code\":-2022}".into(),
+        ))
+    }
+}
+
 #[test]
 fn long_breaches_on_mark_below_stop() {
     let p = pos("BTCUSDT", Side::Long, "1", "100", Some("100"));
@@ -126,11 +137,12 @@ async fn guard_close_does_not_flip_a_paper_position() {
 
     let guard = Guard::new(exec.clone());
     let book = book_for(&memory, exec, ledger.clone(), marks);
-    let closed = guard
+    let run = guard
         .run(&book, true, chrono::Utc::now().timestamp(), 120, &memory)
         .await;
 
-    assert_eq!(closed, 1);
+    assert_eq!(run.closed, 1);
+    assert_eq!(run.unclosed, 0);
     assert!(
         ledger.read().await.positions.is_empty(),
         "a close at a different mark must not leave a reversed position"
@@ -160,16 +172,48 @@ async fn guard_closes_breached_only() {
 
     let guard = Guard::new(exec.clone());
     let book = book_for(&memory, exec.clone(), ledger, marks);
-    let closed = guard
+    let run = guard
         .run(&book, true, chrono::Utc::now().timestamp(), 120, &memory)
         .await;
 
-    assert_eq!(closed, 1);
+    assert_eq!(run.closed, 1);
 
     let calls = exec.0.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert!(calls[0].reduce_only);
     assert_eq!(calls[0].symbol, "BTCUSDT");
+}
+
+/// A venue that is already flat rejects the reduce-only close (`-2022`). The
+/// guard must report it, so the caller re-reads the venue instead of replaying
+/// the same order every tick until the five-minute reconcile.
+#[tokio::test]
+async fn a_rejected_close_is_reported_as_unclosed() {
+    let exec: Arc<dyn Executor> = Arc::new(Rejecting);
+    let memory = Arc::new(autobees::agent::memory::Memory::in_memory().unwrap());
+    let ledger = Arc::new(tokio::sync::RwLock::new(Ledger::default()));
+    ledger.write().await.positions.insert(
+        "SOLUSDT".into(),
+        pos("SOLUSDT", Side::Long, "6.66", "75.07", Some("74.5")),
+    );
+    let marks = Arc::new(tokio::sync::RwLock::new(HashMap::from([(
+        "SOLUSDT".to_string(),
+        Decimal::new(7447, 2),
+    )])));
+    let guard = Guard::new(exec.clone());
+    let book = book_for(&memory, exec, ledger.clone(), marks);
+
+    let run = guard
+        .run(&book, true, chrono::Utc::now().timestamp(), 120, &memory)
+        .await;
+
+    assert_eq!(run.closed, 0);
+    assert_eq!(run.unclosed, 1, "a rejected close is an unclosed position");
+    assert!(run.reconcile_due(), "the caller must re-read the venue");
+    assert!(
+        ledger.read().await.positions.contains_key("SOLUSDT"),
+        "a failed close must not invent an exit"
+    );
 }
 
 #[tokio::test]
@@ -195,10 +239,16 @@ async fn guard_take_profit_closes_only_when_enabled() {
     let live_guard = Guard::new(exec.clone());
     let book = book_for(&memory, exec.clone(), ledger.clone(), marks.clone());
     let now = chrono::Utc::now().timestamp();
-    assert_eq!(live_guard.run(&book, true, now, 120, &memory).await, 0);
+    assert_eq!(
+        live_guard.run(&book, true, now, 120, &memory).await.closed,
+        0
+    );
 
     let paper_guard = Guard::new(exec.clone()).with_take_profit(true);
-    assert_eq!(paper_guard.run(&book, true, now, 120, &memory).await, 1);
+    assert_eq!(
+        paper_guard.run(&book, true, now, 120, &memory).await.closed,
+        1
+    );
     let calls = exec.0.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert!(calls[0].reduce_only);
@@ -258,11 +308,11 @@ async fn paper_guard_close_leaves_no_dust() {
     let exec: Arc<dyn Executor> = Arc::new(SimExecutor::new(marks_raw));
     let guard = Guard::new(exec.clone());
     let book = book_for(&memory, exec, ledger.clone(), marks);
-    let closed = guard
+    let run = guard
         .run(&book, true, chrono::Utc::now().timestamp(), 120, &memory)
         .await;
 
-    assert_eq!(closed, 1);
+    assert_eq!(run.closed, 1);
     assert!(
         ledger.read().await.positions.is_empty(),
         "a guard close must flatten the position, not leave dust"

@@ -1966,11 +1966,26 @@ impl QueenLoop {
                     if let Some(guard) = &self.guard {
                         let updated = self.market_updated_at.load(Ordering::Relaxed);
                         let limit = crate::agent::guard::stale_limit_secs(self.cfg.tick_secs);
-                        let closed = guard
+                        let run = guard
                             .run(&self.book, self.venue_ok(), updated, limit, &self.memory)
                             .await;
-                        if closed > 0 {
-                            tracing::warn!(closed, "guard closed stop-breached position(s)");
+                        if run.reconcile_due() {
+                            // A close the guard could not place means the
+                            // venue may already be flat: the resting stop
+                            // filled first, or the position was closed by
+                            // hand. Re-read before the next pass instead of
+                            // replaying a reduce-only order every tick until
+                            // the five-minute reconcile.
+                            tracing::debug!(
+                                unclosed = run.unclosed,
+                                "guard could not close; re-reading the venue"
+                            );
+                            if !self.reconcile().await {
+                                self.reconcile_due.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        if run.closed > 0 {
+                            tracing::warn!(closed = run.closed, "guard closed stop-breached position(s)");
                         }
                     }
                 }

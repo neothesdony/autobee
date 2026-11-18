@@ -2061,7 +2061,8 @@ async fn guard_closes_a_breached_position_exactly_once() {
             &queen.memory,
         )
         .await;
-    assert_eq!(closed, 1);
+    assert_eq!(closed.closed, 1);
+    assert_eq!(closed.unclosed, 0);
     assert!(
         queen.ledger.read().await.positions.is_empty(),
         "the guard must flatten the position, not leave dust"
@@ -2082,7 +2083,7 @@ async fn guard_closes_a_breached_position_exactly_once() {
             &queen.memory,
         )
         .await;
-    assert_eq!(closed, 0);
+    assert_eq!(closed.closed, 0);
     assert_eq!(memory.closed_count().unwrap(), 1, "one close, one trade");
 
     // The guard's fill belongs in the same archive as the model's fills, or
