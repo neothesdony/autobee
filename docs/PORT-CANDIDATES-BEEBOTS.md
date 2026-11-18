@@ -737,7 +737,7 @@ positioning channel frequently abstains (its two keys sum to zero). With `fundSl
 | `src/setup.ts` (434) + `src/openai.ts` (340) | First-run wizard with AI-designed bees. autobees has one Queen, no setup. |
 | `src/bees/succession.ts`, `beekeeper.ts` | Bee death/replacement. The Queen doesn't die and get replaced. |
 | `src/bees/design.ts` | Same as above. |
-| `src/ai/laya_labels.ts` (50) | Label aliasing for a 74-label fine-tune that included `KEEP`/`HOLD`. autobees' judge labels are `["opportunity", "no_edge"]` — no aliasing needed. |
+| `src/ai/laya_labels.ts` (50) | Adopted as an idea, not as a port: the closed, described label table lives in `src/agent/labels.rs` (ADR 0008). beebots' 74-label menu map is **not** ported — it presumes keeping `laya-beebots-futures`, which ADR 0007 leaves as the owner's checkpoint decision. |
 | `src/bees/import_lessons.ts` (69) | Imports lessons from a dry DB into a live DB. autobees has one mode per DB; the archive already covers it. |
 | `src/pipeline/resume.ts` (30) | Layer-resume for a multi-stage pipeline. autobees's loop is a single cycle. |
 | `src/research/laya/{capture,backfill,export,capture_brain,capture_run}.ts` | The *instrumentation* for the labeller (C3). Only worth building if C3 is built. |

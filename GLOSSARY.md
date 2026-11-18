@@ -176,6 +176,12 @@ the option order swapped); a failure or a disagreement
 reaches the deep loop. The only gate that can prevent the Queen from being asked.
 _Avoid_: gate, filter
 
+**Option label**:
+The string a `choice` question offers and the model returns verbatim, paired with the description
+the model reads. The table is code-owned (`agent::labels`); a label the table does not know is no
+judgement, never an answer.
+_Avoid_: class, tag, category, option name
+
 **Decision**:
 The Queen's output for one cycle: an ordered list of actions plus her rationale. Recorded before
 anything executes, and an empty list is a legitimate decision.
