@@ -1047,6 +1047,7 @@ mod tests {
                 cost: "0".into(),
                 outcome: "ok".into(),
                 memo_id: None,
+                coin: "BTCUSDT".into(),
             })
             .unwrap();
         memory.put_memo(worker, "flow", marker, 0.5).unwrap();

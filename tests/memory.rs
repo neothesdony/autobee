@@ -561,6 +561,7 @@ fn recent_memos_returns_latest() {
             cost: "0".into(),
             outcome: "ok".into(),
             memo_id: None,
+            coin: "SOLUSDT".into(),
         })
         .unwrap();
     m.put_memo(first, "text1", "trend=1", 0.8).unwrap();
@@ -573,6 +574,7 @@ fn recent_memos_returns_latest() {
             cost: "0".into(),
             outcome: "ok".into(),
             memo_id: None,
+            coin: "ETHUSDT".into(),
         })
         .unwrap();
     m.put_memo(second, "text2", "news neutral", 0.5).unwrap();
@@ -580,6 +582,7 @@ fn recent_memos_returns_latest() {
     let memos = m.recent_memos(1).unwrap();
     assert_eq!(memos.len(), 1);
     assert_eq!(memos[0].name, "flow");
+    assert_eq!(memos[0].coin, "ETHUSDT", "the newest memo keeps its coin");
     assert_eq!(memos[0].findings, "news neutral");
 }
 
@@ -594,6 +597,7 @@ fn context_pack_includes_memos() {
             cost: "0".into(),
             outcome: "ok".into(),
             memo_id: None,
+            coin: String::new(),
         })
         .unwrap();
     m.put_memo(id, "t", "trend=1 ema20=82000", 0.8).unwrap();
@@ -622,6 +626,7 @@ fn context_pack_keeps_calibration_and_memos_ahead_of_a_long_journal() {
             cost: "0".into(),
             outcome: "ok".into(),
             memo_id: None,
+            coin: String::new(),
         })
         .unwrap();
     m.put_memo(id, "t", "trend=1 ema20=82000", 0.8).unwrap();
@@ -681,6 +686,7 @@ fn record(memory: &Memory, name: &str) {
             cost: "0".into(),
             outcome: "ok".into(),
             memo_id: None,
+            coin: String::new(),
         })
         .unwrap();
     memory.put_memo(worker, name, name, 0.5).unwrap();
@@ -780,6 +786,7 @@ fn attribution_does_not_evict_the_current_memos() {
             cost: "0.01".into(),
             outcome: "ok".into(),
             memo_id: None,
+            coin: String::new(),
         })
         .unwrap();
     m.put_memo(

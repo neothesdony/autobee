@@ -210,6 +210,8 @@ pub struct WorkerRecord {
     pub cost: String,
     pub outcome: String,
     pub memo_id: Option<i64>,
+    /// The coin this shift analysed, or empty for a cross-coin question.
+    pub coin: String,
 }
 
 /// Persisted paper account: the start cash is part of the key so changing
@@ -913,8 +915,8 @@ impl Memory {
     pub fn record_worker(&self, w: &WorkerRecord) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_workers (mode, name, question, tokens, cost, outcome, memo_id, created)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO queen_workers (mode, name, question, tokens, cost, outcome, memo_id, created, coin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 self.mode,
                 w.name,
@@ -923,7 +925,8 @@ impl Memory {
                 w.cost,
                 w.outcome,
                 w.memo_id,
-                now()
+                now(),
+                w.coin
             ],
         )?;
         Ok(conn.last_insert_rowid())
@@ -1076,7 +1079,7 @@ impl Memory {
     pub fn recent_memos(&self, n: usize) -> rusqlite::Result<Vec<WorkerMemo>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT w.name, m.findings, m.confidence, w.outcome
+            "SELECT w.name, w.coin, m.findings, m.confidence, w.outcome
              FROM queen_worker_memos m
              JOIN queen_workers w ON w.id = m.worker_id
              WHERE m.mode = ?1 AND w.mode = ?1
@@ -1085,16 +1088,16 @@ impl Memory {
         let rows = stmt.query_map(
             params![self.mode, i64::try_from(n).unwrap_or(i64::MAX)],
             |row| {
-                let outcome: String = row.get(3)?;
+                let outcome: String = row.get(4)?;
                 Ok(WorkerMemo {
                     name: row.get(0)?,
-                    findings: row.get(1)?,
+                    coin: row.get(1)?,
+                    findings: row.get(2)?,
                     numbers: HashMap::new(),
-                    confidence: row.get(2)?,
+                    confidence: row.get(3)?,
                     missing: outcome == "missing",
                     tokens: 0,
                     cost: Decimal::ZERO,
-                    coin: String::new(),
                 })
             },
         )?;
@@ -2125,6 +2128,7 @@ mod tests {
                 cost: "0".into(),
                 outcome: "ok".into(),
                 memo_id: None,
+                coin: "BTCUSDT".into(),
             })
             .unwrap();
         paper.put_memo(worker, "memo", "findings", 0.5).unwrap();

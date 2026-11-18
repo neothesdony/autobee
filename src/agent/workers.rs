@@ -502,6 +502,7 @@ pub fn record_memo(ctx: &ToolCtx<'_>, spec: &WorkerSpec, memo: &WorkerMemo) -> O
             cost: memo.cost.to_string(),
             outcome: if memo.missing { "missing" } else { "ok" }.into(),
             memo_id: None,
+            coin: spec.coin.clone(),
         })
         .ok()?;
     let memo_id = ctx

@@ -82,7 +82,8 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
             cost     TEXT NOT NULL DEFAULT '0',
             outcome  TEXT NOT NULL DEFAULT '',
             memo_id  INTEGER,
-            created  INTEGER NOT NULL
+            created  INTEGER NOT NULL,
+            coin     TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS queen_worker_memos (
@@ -203,6 +204,10 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
     ] {
         add_column_if_missing(conn, table, column, definition)?;
     }
+
+    // A prior-cycle memo injected into the prompt must say which coin it is
+    // about; without this column the block mixes coins with no attribution.
+    add_column_if_missing(conn, "queen_workers", "coin", "TEXT NOT NULL DEFAULT ''")?;
 
     // The evidence gate used to journal its refusals as `hold`, the same kind
     // as the Queen's own decisions, so the dashboard's veto card could not
@@ -406,5 +411,38 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn an_old_workers_table_gains_a_coin_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE queen_workers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                mode TEXT NOT NULL DEFAULT 'paper',
+                name TEXT NOT NULL,
+                question TEXT NOT NULL,
+                tokens INTEGER NOT NULL DEFAULT 0,
+                cost TEXT NOT NULL DEFAULT '0',
+                outcome TEXT NOT NULL DEFAULT '',
+                memo_id INTEGER,
+                created INTEGER NOT NULL
+            );
+            INSERT INTO queen_workers (name, question, created)
+            VALUES ('flow', 'q', 1);",
+        )
+        .unwrap();
+
+        create_schema(&conn).unwrap();
+
+        assert!(column_exists(&conn, "queen_workers", "coin").unwrap());
+        let coin: String = conn
+            .query_row(
+                "SELECT coin FROM queen_workers WHERE name = 'flow'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(coin, "");
     }
 }
