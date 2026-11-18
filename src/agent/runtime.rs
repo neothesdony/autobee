@@ -310,7 +310,9 @@ CORE RULES
    - Price structure short: falling with intact lower highs, OR overbought or
      distributing.
    Name the agreeing channels and the exact price-structure reading you trade on
-   in the thesis.
+   in the thesis. The card's `reclaim 0` and its volume ratio are the code's
+   reading at its own baseline, not an entry threshold: no volume multiple is
+   required and nothing refuses a trade for a low one.
 5. An opposing channel is opposition, not a veto: report it, never subtract it
    from an agreement. With two voting channels a split is not a quorum, so it
    reads as too weak, not as a refusal.
