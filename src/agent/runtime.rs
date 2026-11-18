@@ -994,7 +994,7 @@ mod tests {
             WorkerMemo {
                 name: "price-structure".into(),
                 coin: "ETHUSDT".into(),
-                numbers: HashMap::from([("trend".into(), 1.0), ("setup".into(), 0.0)]),
+                numbers: HashMap::from([("trend".into(), 1.0), ("setup".into(), 1.0)]),
                 ..Default::default()
             },
             WorkerMemo {

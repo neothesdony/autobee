@@ -337,7 +337,9 @@ fn prompt_line_names_the_coin_when_the_memo_belongs_to_one() {
     m.coin = "BTCUSDT".into();
     let line = m.prompt_line();
     assert!(
-        line.starts_with("- flow [BTCUSDT] (confidence 1.000) [news_sentiment=-1, mentions=51]: finding"),
+        line.starts_with(
+            "- flow [BTCUSDT] (confidence 1.000) [news_sentiment=-1, mentions=51]: finding"
+        ),
         "{line}"
     );
 }

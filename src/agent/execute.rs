@@ -287,12 +287,8 @@ impl QueenLoop {
                         && (self.workers.is_some() || intent.side == Some(Side::Short))
                     {
                         memos.extend(
-                            self.structure_memos(
-                                std::slice::from_ref(&coin),
-                                &gate,
-                                env.now_ms,
-                            )
-                            .await,
+                            self.structure_memos(std::slice::from_ref(&coin), &gate, env.now_ms)
+                                .await,
                         );
                     }
                     let memos = memos.as_slice();

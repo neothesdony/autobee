@@ -2826,7 +2826,11 @@ mod tests {
                 coins.push(coin);
             }
         }
-        assert_eq!(coins, vec!["BTCUSDT", "ETHUSDT"], "cap keeps watchlist order");
+        assert_eq!(
+            coins,
+            vec!["BTCUSDT", "ETHUSDT"],
+            "cap keeps watchlist order"
+        );
     }
 
     #[test]

@@ -612,12 +612,7 @@ async fn call_inner(
                 );
             }
             Ok(ToolOutput(market_payload(
-                &coin,
-                tf,
-                n,
-                &candles,
-                ctx.now_ms,
-                &ctx.gate,
+                &coin, tf, n, &candles, ctx.now_ms, &ctx.gate,
             )))
         }
         ToolName::Funding => {

@@ -48,7 +48,7 @@ fn missing_memo_is_neutral() {
 /// Evidence about one coin must not gate a different coin's trade.
 #[test]
 fn evidence_is_scoped_to_its_own_coin() {
-    let memos = [memo("price-structure", &[("trend", 1.0)])];
+    let memos = [memo("price-structure", &[("setup", 1.0)])];
 
     let btc = evidence_report("BTCUSDT", &memos);
     let sol = evidence_report("SOLUSDT", &memos);
@@ -65,7 +65,7 @@ fn evidence_is_scoped_to_its_own_coin() {
 fn opposing_channels_are_both_reported() {
     // The two voting channels disagree: price structure is up, flow is down.
     let memos = [
-        memo("price-structure", &[("trend", 1.0)]),
+        memo("price-structure", &[("setup", 1.0)]),
         memo("flow", &[("news_sentiment", -1.0)]),
     ];
 
@@ -85,21 +85,98 @@ fn the_price_structure_channel_votes_once_per_side() {
         memo("price-structure", &[("trend", 1.0), ("setup", -1.0)]),
         memo("positioning", &[("oi_delta_sign", 0.0)]),
         memo("flow", &[("news_sentiment", 1.0)]),
+        memo("structure-15m", &[("reclaim", 1.0)]),
     ];
 
     let report = evidence_report("BTCUSDT", &memos);
 
     // open interest is flat, so the positioning channel speaks but casts no
-    // vote. price-structure supports a long (rising trend) and a short
-    // (overbought setup); flow supports a long.
-    // The channels are collected in CHANNEL_KEYS order (positioning, flow)
+    // vote. price-structure supports a long (trend confirmed by the reclaim)
+    // and a short (overbought setup); flow supports a long; structure-15m
+    // carries the reclaim as its own vote.
+    // The channels are collected in CHANNEL_KEYS order (flow, structure-15m)
     // and price-structure is appended last, because it is handled apart.
-    assert_eq!(report.long_votes, vec!["flow", "price-structure"]);
+    assert_eq!(
+        report.long_votes,
+        vec!["flow", "structure-15m", "price-structure"]
+    );
     assert_eq!(report.short_votes, vec!["price-structure"]);
-    assert_eq!(report.agreements(Side::Long), 2);
+    assert_eq!(report.agreements(Side::Long), 3);
     assert_eq!(report.agreements(Side::Short), 1);
     assert_eq!(report.oppositions(Side::Long), 1);
-    assert_eq!(report.oppositions(Side::Short), 2);
+    assert_eq!(report.oppositions(Side::Short), 3);
+}
+
+#[test]
+fn a_trend_alone_does_not_vote_long() {
+    let memos = [memo("price-structure", &[("trend", 1.0)])];
+    let report = evidence_report("BTCUSDT", &memos);
+
+    assert!(report.long_votes.is_empty(), "{:?}", report.long_votes);
+    assert!(report.covered, "the channel still spoke");
+}
+
+#[test]
+fn a_trend_with_a_confirmed_reclaim_votes_long() {
+    let memos = [
+        memo("price-structure", &[("trend", 1.0), ("setup", 0.0)]),
+        memo("structure-15m", &[("reclaim", 1.0)]),
+    ];
+    let report = evidence_report("BTCUSDT", &memos);
+
+    assert!(
+        report.long_votes.contains(&"price-structure"),
+        "{:?}",
+        report.long_votes
+    );
+}
+
+#[test]
+fn a_trend_with_a_failed_reclaim_does_not_vote_long() {
+    let memos = [
+        memo("price-structure", &[("trend", 1.0), ("setup", 0.0)]),
+        memo("structure-15m", &[("reclaim", 0.0)]),
+    ];
+    let report = evidence_report("BTCUSDT", &memos);
+
+    assert!(
+        !report.long_votes.contains(&"price-structure"),
+        "{:?}",
+        report.long_votes
+    );
+}
+
+#[test]
+fn an_overbought_setup_votes_short_even_when_a_reclaim_votes_long() {
+    let memos = [
+        memo("price-structure", &[("trend", 1.0), ("setup", -1.0)]),
+        memo("structure-15m", &[("reclaim", 1.0)]),
+    ];
+    let report = evidence_report("BTCUSDT", &memos);
+
+    assert!(
+        report.long_votes.contains(&"price-structure"),
+        "a confirmed reclaim may vote long: {:?}",
+        report.long_votes
+    );
+    assert!(
+        report.short_votes.contains(&"price-structure"),
+        "an overbought setup must still vote short: {:?}",
+        report.short_votes
+    );
+}
+
+#[test]
+fn a_washed_out_setup_votes_long_in_a_downtrend() {
+    let memos = [memo("price-structure", &[("trend", -1.0), ("setup", 1.0)])];
+    let report = evidence_report("BTCUSDT", &memos);
+
+    assert!(
+        report.long_votes.contains(&"price-structure"),
+        "mean reversion is the case the setup reading exists for: {:?}",
+        report.long_votes
+    );
+    assert!(report.short_votes.is_empty(), "{:?}", report.short_votes);
 }
 
 #[test]
@@ -173,11 +250,11 @@ fn funding_sign_uses_the_sign_not_the_value() {
 #[test]
 fn an_opposing_channel_does_not_destroy_an_agreeing_one() {
     let agreeing = [
-        memo("price-structure", &[("trend", 1.0)]),
+        memo("price-structure", &[("setup", 1.0)]),
         memo("flow", &[("news_sentiment", 1.0)]),
     ];
     let opposed = [
-        memo("price-structure", &[("trend", 1.0)]),
+        memo("price-structure", &[("setup", 1.0)]),
         memo("flow", &[("news_sentiment", -1.0)]),
     ];
     let up = evidence_report("BTCUSDT", &agreeing);
@@ -195,7 +272,7 @@ fn an_opposing_channel_does_not_destroy_an_agreeing_one() {
 /// A memo with no funding key contributes nothing — it is not a default +1.
 #[test]
 fn a_memo_without_funding_contributes_nothing() {
-    let memos = [memo("price-structure", &[("trend", 1.0)])];
+    let memos = [memo("price-structure", &[("setup", 1.0)])];
     let report = evidence_report("BTCUSDT", &memos);
     assert_eq!(
         report.agreements(Side::Long),
@@ -208,7 +285,7 @@ fn a_memo_without_funding_contributes_nothing() {
 #[test]
 fn two_agreeing_channels_are_allowed() {
     let memos = [
-        memo("price-structure", &[("trend", 1.0)]),
+        memo("price-structure", &[("setup", 1.0)]),
         memo("flow", &[("news_sentiment", 1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
@@ -221,7 +298,7 @@ fn two_agreeing_channels_are_allowed() {
 #[test]
 fn a_quorum_whose_channels_oppose_the_side_is_refused() {
     let memos = [
-        memo("price-structure", &[("trend", 1.0)]),
+        memo("price-structure", &[("setup", 1.0)]),
         memo("flow", &[("news_sentiment", 1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
@@ -232,7 +309,7 @@ fn a_quorum_whose_channels_oppose_the_side_is_refused() {
 /// One agreeing channel is not a quorum: no new risk.
 #[test]
 fn a_single_agreeing_channel_is_too_weak() {
-    let memos = [memo("price-structure", &[("trend", 1.0)])];
+    let memos = [memo("price-structure", &[("setup", 1.0)])];
     let report = evidence_report("BTCUSDT", &memos);
 
     assert_eq!(report.agreements(Side::Long), 1);
@@ -247,15 +324,22 @@ fn a_single_agreeing_channel_is_too_weak() {
 }
 
 /// Long and short are not symmetric around `trend`: a rising trend votes
-/// long, but a falling trend is drift and does not vote short. Only an
-/// overbought/distributing setup votes short.
+/// long only when the 15m reclaim confirms it, while a falling trend is drift
+/// and never votes short. Only an overbought/distributing setup votes short.
 #[test]
-fn a_falling_trend_does_not_mirror_a_rising_trend() {
-    let rising = [memo("price-structure", &[("trend", 1.0)])];
+fn a_falling_trend_does_not_mirror_a_reclaimed_rising_trend() {
+    let rising = [
+        memo("price-structure", &[("trend", 1.0)]),
+        memo("structure-15m", &[("reclaim", 1.0)]),
+    ];
     let falling = [memo("price-structure", &[("trend", -1.0)])];
     let up = evidence_report("BTCUSDT", &rising);
     let down = evidence_report("BTCUSDT", &falling);
-    assert_eq!(up.agreements(Side::Long), 1, "rising trend votes long");
+    assert!(
+        up.long_votes.contains(&"price-structure"),
+        "a confirmed reclaim lets the rising trend vote long: {:?}",
+        up.long_votes
+    );
     assert_eq!(
         down.agreements(Side::Short),
         0,
@@ -328,7 +412,7 @@ fn a_channel_that_reports_zero_contributes_nothing() {
 #[test]
 fn a_channel_that_reports_nothing_is_not_a_vote() {
     let memos = [
-        memo("price-structure", &[("trend", 1.0)]),
+        memo("price-structure", &[("setup", 1.0)]),
         // flow says nothing at all
         memo("flow", &[("news_sentiment", 0.0)]),
     ];
@@ -347,7 +431,7 @@ fn a_channel_that_reports_nothing_is_not_a_vote() {
 /// refused, exactly as a single signal is refused today.
 #[test]
 fn a_coin_where_only_one_channel_spoke_is_refused() {
-    let memos = [memo("price-structure", &[("trend", 1.0)])];
+    let memos = [memo("price-structure", &[("setup", 1.0)])];
 
     let report = evidence_report("BTCUSDT", &memos);
 
@@ -397,14 +481,15 @@ fn a_coin_that_supports_both_sides_is_not_balanced_with_two_channels() {
     let memos = [
         memo("price-structure", &[("trend", 1.0), ("setup", -1.0)]),
         memo("flow", &[("news_sentiment", 1.0)]),
+        memo("structure-15m", &[("reclaim", 1.0)]),
     ];
     let report = evidence_report("BTCUSDT", &memos);
 
-    // The price-structure channel supports BOTH sides (a rising trend
-    // supports a long, an overbought setup supports a short); flow supports a
-    // long.
+    // The price-structure channel supports BOTH sides (the trend confirmed by
+    // the reclaim is a long; an overbought setup is a short); flow and the
+    // reclaim also support a long.
     assert!(!report.balanced(), "two channels cannot fill both sides");
-    assert_eq!(report.agreements(Side::Long), 2);
+    assert_eq!(report.agreements(Side::Long), 3);
     assert_eq!(report.agreements(Side::Short), 1);
     assert_eq!(verdict(&report, Side::Long), Verdict::Allow);
     assert_eq!(verdict(&report, Side::Short), Verdict::TooWeak);

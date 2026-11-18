@@ -43,6 +43,10 @@ fn interval_ms_maps_the_gate_timeframes() {
     assert_eq!(interval_ms("1h"), Some(3_600_000));
     assert_eq!(interval_ms("4h"), Some(14_400_000));
     assert_eq!(interval_ms("1d"), Some(86_400_000));
-    assert_eq!(interval_ms("1M"), None, "a calendar month is not a fixed duration");
+    assert_eq!(
+        interval_ms("1M"),
+        None,
+        "a calendar month is not a fixed duration"
+    );
     assert_eq!(interval_ms("7m"), None);
 }

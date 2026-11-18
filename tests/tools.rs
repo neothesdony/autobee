@@ -352,7 +352,11 @@ async fn market_stats_for_1h_report_range_and_lower_lows() {
         .await
         .unwrap();
 
-    assert!(out.0["stats"]["range_pos"].is_number(), "{}", out.0["stats"]);
+    assert!(
+        out.0["stats"]["range_pos"].is_number(),
+        "{}",
+        out.0["stats"]
+    );
     assert_eq!(out.0["stats"]["lower_lows"], json!(0));
     assert_eq!(out.0["stats"]["breakdown_confirmed"], json!(false));
     assert!(out.0["stats"].get("reclaim_confirmed").is_none());
@@ -401,10 +405,8 @@ async fn market_stats_are_null_without_a_gate_timeframe() {
 
 #[test]
 fn market_on_the_incident_bars_reports_the_completed_ratio() {
-    let raw: serde_json::Value = serde_json::from_str(include_str!(
-        "fixtures/sol-2026-11-18-0146-15m.json"
-    ))
-    .unwrap();
+    let raw: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/sol-2026-11-18-0146-15m.json")).unwrap();
     let bars = autobees::exchange::binance::parse::parse_klines(&raw).unwrap();
     let gate = GateParams {
         volume_bars: 20,

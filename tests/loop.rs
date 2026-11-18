@@ -1767,7 +1767,7 @@ impl autobees::agent::workers::WorkerService for NeutralWorkers {
     }
 }
 
-/// price-structure supports a long (a rising trend), positioning supports a
+/// price-structure supports a long (a washed-out setup), positioning supports a
 /// long (open interest rising), and the flow channel is bearish —
 /// `news_sentiment` is signed directly, so -1 is bearish and supports a
 /// SHORT, which is what opposes this long. Two channels agree, one opposes.
@@ -1781,7 +1781,10 @@ impl autobees::agent::workers::WorkerService for TwoAgreeOneOpposes {
         _ctx: &ToolCtx<'_>,
     ) -> autobees::agent::workers::WorkerMemo {
         let numbers = match spec.name.as_str() {
-            "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
+            "price-structure" => std::collections::HashMap::from([
+                ("trend".to_string(), 1.0),
+                ("setup".to_string(), 1.0),
+            ]),
             // Positioning says no, but it is telemetry and does not vote.
             "positioning" => std::collections::HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
             _ => std::collections::HashMap::from([
@@ -2207,7 +2210,10 @@ impl autobees::agent::workers::WorkerService for ConflictedWorkers {
         _ctx: &ToolCtx<'_>,
     ) -> autobees::agent::workers::WorkerMemo {
         let numbers = match spec.name.as_str() {
-            "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
+            "price-structure" => std::collections::HashMap::from([
+                ("trend".to_string(), 1.0),
+                ("setup".to_string(), 1.0),
+            ]),
             // Open interest rising supports a long, but it is telemetry.
             "positioning" => std::collections::HashMap::from([("oi_delta_sign".to_string(), 1.0)]),
             _ => std::collections::HashMap::from([
@@ -2234,7 +2240,10 @@ impl autobees::agent::workers::WorkerService for NetBullishButConflictedWorkers 
         _ctx: &ToolCtx<'_>,
     ) -> autobees::agent::workers::WorkerMemo {
         let numbers = match spec.name.as_str() {
-            "price-structure" => std::collections::HashMap::from([("trend".to_string(), 1.0)]),
+            "price-structure" => std::collections::HashMap::from([
+                ("trend".to_string(), 1.0),
+                ("setup".to_string(), 1.0),
+            ]),
             // Open interest falling: the positioning channel says no.
             "positioning" => std::collections::HashMap::from([("oi_delta_sign".to_string(), -1.0)]),
             _ => std::collections::HashMap::from([
@@ -3944,7 +3953,9 @@ impl autobees::agent::workers::WorkerService for MissingRangeWorkers {
         _ctx: &ToolCtx<'_>,
     ) -> autobees::agent::workers::WorkerMemo {
         let numbers = match spec.name.as_str() {
-            "price-structure" => HashMap::from([("trend".to_string(), 1.0)]),
+            "price-structure" => {
+                HashMap::from([("trend".to_string(), 1.0), ("setup".to_string(), 1.0)])
+            }
             "positioning" => HashMap::from([("oi_delta_sign".to_string(), 1.0)]),
             _ => HashMap::from([
                 ("news_sentiment".to_string(), 1.0),
@@ -5187,7 +5198,9 @@ impl MarketApi for AvaxMarket {
         if symbol != "AVAXUSDT" {
             return Ok(Vec::new());
         }
-        let now = chrono::Utc::now().timestamp_millis();
+        // Leave one bar of slack: the cycle clock is captured before the
+        // fetch, so the last bar must already have closed.
+        let now = chrono::Utc::now().timestamp_millis() - 900_000;
         let bars = if interval == "1h" {
             (0..30)
                 .map(|i| {

@@ -286,7 +286,7 @@ fn evidence_block_shows_the_eth_two_channel_long() {
         memo(
             "price-structure",
             "ETHUSDT",
-            &[("trend", 1.0), ("setup", 0.0)],
+            &[("trend", 1.0), ("setup", 1.0)],
         ),
         memo(
             "positioning",

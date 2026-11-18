@@ -88,7 +88,8 @@ const CHANNEL_KEYS: [(&str, &[&str]); 2] = [
 
 /// The price-structure channel reports two readings, and they are
 /// complementary per side rather than competing: a long is supported by a
-/// rising trend OR by a washed-out setup; a short by an overbought/
+/// washed-out setup (`setup>0`), or by an up-trend the code's 15m reclaim
+/// confirmed (`trend>0` and `reclaim>0`); a short by an overbought/
 /// distributing setup only — a falling trend is drift, not a fade. So the
 /// channel votes for a side when a reading supports that side, and it can
 /// support both sides at once.
@@ -257,6 +258,7 @@ pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
     // The price-structure channel: both readings, one vote per side.
     let mut trend = 0i32;
     let mut setup = 0i32;
+    let mut reclaim = 0i32;
     let mut spoke_structure = false;
     for memo in memos {
         if memo.coin != coin {
@@ -273,12 +275,16 @@ pub fn evidence_report(coin: &str, memos: &[WorkerMemo]) -> EvidenceReport {
                 }
             }
         }
+        if let Some(value) = memo.numbers.get("reclaim") {
+            reclaim = sign(*value);
+        }
     }
     if spoke_structure {
         covered = true;
-        // A long is supported by a rising trend or a washed-out setup; a
-        // short by an overbought setup.
-        if trend > 0 || setup > 0 {
+        // A long is supported by a washed-out setup, or by an up-trend the
+        // code's 15m reclaim confirmed. A rising trend alone is context, not
+        // an entry. A short is supported only by an overbought setup.
+        if setup > 0 || (trend > 0 && reclaim > 0) {
             long_votes.push("price-structure");
         }
         if setup < 0 {
