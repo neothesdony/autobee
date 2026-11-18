@@ -29,13 +29,13 @@ async fn the_endpoint_answers_both_question_types() {
     let choice = judge
         .choice(
             "BTC up 3% today on strong ETF inflows.",
-            autobees::agent::labels::PERCEPTION_INSTRUCTIONS,
-            &autobees::agent::labels::PERCEPTION_OPTIONS,
+            autobees::agent::labels::RECOMMENDATION_INSTRUCTIONS,
+            &autobees::agent::labels::RECOMMENDATION_OPTIONS,
         )
         .await
         .expect("choice answers");
     assert!(
-        choice.probabilities.contains_key("opportunity"),
+        choice.probabilities.contains_key("LONG"),
         "{:?}",
         choice.probabilities
     );

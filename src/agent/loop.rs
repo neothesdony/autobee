@@ -18,7 +18,7 @@ use crate::agent::guard::Guard;
 use crate::agent::levels;
 use crate::agent::memory::{Memory, PlaybookReview};
 use crate::agent::metrics;
-use crate::agent::perception::{Judge, perceive, perceive_with};
+use crate::agent::perception::{Judge, perceive_coin, perceive_coin_with};
 use crate::agent::perception_state;
 use crate::agent::playbook_review::{
     AnalyzedReview, PlaybookAnalyzer, PlaybookDiff, ReviewRequest, build_tape, combine_verdict,
@@ -35,7 +35,7 @@ use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use crate::alerts;
 use crate::archive::Archive;
 use crate::events::EventBus;
-use crate::exchange::types::{Executor, Fill, MarketApi, VenueAccount};
+use crate::exchange::types::{Executor, Fill, MarketApi, Side, VenueAccount};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
 use crate::market::trend_cal::TrendCalCache;
@@ -892,76 +892,71 @@ impl QueenLoop {
         // The gate reads a structured snapshot, never a formatted map: the
         // encoding has to be the same on every process and for every insert
         // order, or the reading is a function of the map's iteration order.
-        let (state, perception) = match &self.judge {
-            Some(judge) => {
-                let state = self.perceive_state(&marks).await;
-                let reading =
-                    perceive(judge.as_ref(), &state.to_json(), self.cfg.perception_gate).await;
-                (Some(state), reading)
-            }
-            None => (None, None),
+        //
+        // Laya is local, so the whole sensed board gets a recommendation: one
+        // `LONG`/`SHORT`/`HOLD` per coin. The paid worker fan-out stays capped
+        // by `AGENT_SCAN_COINS`; this cap is the sensing set, not the spend.
+        let state = match &self.judge {
+            Some(_) => Some(self.perceive_state(&marks).await),
+            None => None,
+        };
+        let recommendations = match (&self.judge, &state) {
+            (Some(judge), Some(state)) => self.recommend_board(judge.as_ref(), state).await,
+            _ => Vec::new(),
         };
 
-        // A veto is a reading the engine can state, so it has to survive being
-        // asked again in the other encoding. A failed confirm is not agreement.
-        let veto = match (&self.judge, &state, &perception) {
-            (Some(judge), Some(state), Some(first)) if first.vetoes(self.cfg.perception_gate) => {
-                // Both encodings are perturbed: the state's ordered lists are
-                // reversed, and the two options are offered in the other
-                // order. The label order is the part that always differs, and
-                // it is the one Laya's docs say pulls the answer.
-                perceive_with(
-                    judge.as_ref(),
-                    &state.permuted().to_json(),
-                    self.cfg.perception_gate,
-                    [
-                        crate::agent::labels::PERCEPTION_OPTIONS[1],
-                        crate::agent::labels::PERCEPTION_OPTIONS[0],
-                    ],
-                )
-                .await
-                .is_some_and(|second| second.vetoes(self.cfg.perception_gate))
-            }
-            _ => false,
-        };
-
-        if let (Some(perception), Some(state)) = (&perception, &state) {
+        for reading in &recommendations {
             let _ = self.memory.append_journal(
                 "perception",
-                None,
+                Some(&reading.coin),
                 &format!(
-                    "label={} answer_confidence={:.2} opportunity={:.2} confidence={:.2} flags={:?}",
-                    perception.label,
-                    perception.answer_confidence,
-                    perception.opportunity,
-                    perception.confidence,
-                    perception.flags
+                    "recommendation={} conviction={:.2} confidence={:.2} flags={:?}",
+                    reading.label, reading.conviction, reading.confidence, reading.flags
                 ),
                 "",
                 None,
             );
-            if let Some(archive) = &self.archive {
-                archive.append_market(
-                    "perception",
-                    &perception_record(state, perception, veto, now_ms),
-                );
-            }
         }
 
-        // Opportunity-gated fast path: a CONFIRMED "no edge" reading skips the
-        // deep loop. Open positions always reach it so risk review is never
-        // gated out, and a scheduled review always reaches it too.
-        //
-        // The gate only fires when there IS a confirmable reading. Without a
-        // judge, when the judge failed, or when the second encoding disagreed,
-        // the tick reaches the deep loop.
         let open_positions = !self.ledger.read().await.positions.is_empty();
-        if veto && !open_positions && !scheduled_review {
-            let reason = "perception gate: no edge";
+        // A `HOLD` is a reading the engine can state, so the fast path has to
+        // survive being asked again in the other encoding. It fires only when
+        // EVERY sensed coin is a confirmed `HOLD`: one coin with a side means
+        // there is something to choose between, and the Queen chooses.
+        let all_hold = !recommendations.is_empty()
+            && recommendations
+                .iter()
+                .all(|reading| reading.is_hold(self.cfg.perception_gate));
+        let veto = if all_hold && !open_positions && !scheduled_review {
+            match (&self.judge, &state) {
+                (Some(judge), Some(state)) => {
+                    self.confirm_hold_board(judge.as_ref(), state, &recommendations)
+                        .await
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+
+        if let (Some(state), Some(archive)) = (&state, &self.archive) {
+            archive.append_market(
+                "perception",
+                &perception_record(state, &recommendations, veto, now_ms),
+            );
+        }
+
+        // A confirmed all-`HOLD` board skips the deep loop. Open positions
+        // always reach it so risk review is never gated out, and a scheduled
+        // review always reaches it too.
+        //
+        // The fast path only fires when there IS a confirmable reading. Without
+        // a judge, when the judge failed for every coin, or when the second
+        // encoding disagreed, the tick reaches the deep loop.
+        if veto {
+            let reason = "perception: every sensed coin is HOLD";
             tracing::debug!(
-                label = perception.as_ref().map(|p| p.label.as_str()),
-                opportunity = perception.as_ref().map(|p| p.opportunity),
-                answer_confidence = perception.as_ref().map(|p| p.answer_confidence),
+                coins = recommendations.len(),
                 gate = self.cfg.perception_gate,
                 "{reason}"
             );
@@ -977,9 +972,16 @@ impl QueenLoop {
 
         let spawned = AtomicUsize::new(0);
         tracing::debug!(
-            label = perception.as_ref().map(|p| p.label.as_str()),
-            opportunity = perception.as_ref().map(|p| p.opportunity),
-            answer_confidence = perception.as_ref().map(|p| p.answer_confidence),
+            recommendations = recommendations.len(),
+            long = recommendations
+                .iter()
+                .filter(|r| r.side == Some(Side::Long))
+                .count(),
+            short = recommendations
+                .iter()
+                .filter(|r| r.side == Some(Side::Short))
+                .count(),
+            hold = recommendations.iter().filter(|r| r.side.is_none()).count(),
             open_positions,
             scheduled_review,
             "perception gate passed"
@@ -1835,6 +1837,61 @@ impl QueenLoop {
         )
     }
 
+    /// One recommendation per sensed coin.
+    ///
+    /// Laya is local, so the calls are cheap and the whole board is read. The
+    /// loop is sequential on purpose: `AGENT_PERCEPTION_COINS` is six, the
+    /// calls share one local endpoint, and a deterministic order keeps the
+    /// journal and the archive reproducible.
+    async fn recommend_board(
+        &self,
+        judge: &dyn Judge,
+        state: &perception_state::PerceptionState,
+    ) -> Vec<crate::agent::recommend::Recommendation> {
+        let mut out = Vec::with_capacity(state.tape.len());
+        for row in &state.tape {
+            if let Some(reading) =
+                perceive_coin(judge, &state.for_coin(&row.coin), self.cfg.perception_gate).await
+            {
+                out.push(reading);
+            }
+        }
+        out
+    }
+
+    /// True when a board of `HOLD`s survives the other encoding.
+    ///
+    /// Both encodings are perturbed: the state's ordered lists are reversed,
+    /// and the three options are offered in the other order. The label order
+    /// is the part that always differs, and it is the one Laya's docs say pulls
+    /// the answer. A failed confirm is not agreement.
+    async fn confirm_hold_board(
+        &self,
+        judge: &dyn Judge,
+        state: &perception_state::PerceptionState,
+        recommendations: &[crate::agent::recommend::Recommendation],
+    ) -> bool {
+        let reversed = [
+            crate::agent::labels::RECOMMENDATION_OPTIONS[2],
+            crate::agent::labels::RECOMMENDATION_OPTIONS[1],
+            crate::agent::labels::RECOMMENDATION_OPTIONS[0],
+        ];
+        for reading in recommendations {
+            let single = state.for_coin(&reading.coin);
+            let second = perceive_coin_with(
+                judge,
+                &reading.coin,
+                &single.permuted().to_json(),
+                &reversed,
+            )
+            .await;
+            if !second.is_some_and(|second| second.is_hold(self.cfg.perception_gate)) {
+                return false;
+            }
+        }
+        true
+    }
+
     pub async fn refresh_snapshot(&self) {
         crate::agent::snapshot::collect(self).await;
     }
@@ -2258,26 +2315,40 @@ impl LoopClock {
     }
 }
 
-/// The archive record for one perception reading.
+/// The archive record for one perception tick.
 ///
 /// The state goes in as the exact string the judge read, so a threshold can be
-/// fitted later from what was actually asked; `vetoed` is the confirmed
-/// verdict, which can differ from the first reading's `flags`.
+/// fitted later from what was actually asked; `recommendations` is one entry
+/// per sensed coin, and `vetoed` is the confirmed all-`HOLD` verdict, which can
+/// differ from the first pass.
 fn perception_record(
     state: &perception_state::PerceptionState,
-    perception: &crate::agent::perception::Perception,
+    recommendations: &[crate::agent::recommend::Recommendation],
     veto: bool,
     cycle_ms: i64,
 ) -> serde_json::Value {
+    let readings: Vec<serde_json::Value> = recommendations
+        .iter()
+        .map(|reading| {
+            serde_json::json!({
+                "coin": reading.coin,
+                "label": reading.label,
+                "side": reading.side.map(|side| match side {
+                    Side::Long => "long",
+                    Side::Short => "short",
+                }),
+                "conviction": reading.conviction,
+                "answer_confidence": reading.answer_confidence,
+                "confidence": reading.confidence,
+                "flags": reading.flags,
+            })
+        })
+        .collect();
     serde_json::json!({
         "ts": chrono::Utc::now().to_rfc3339(),
         "cycle_ms": cycle_ms,
         "state": state.to_json(),
-        "label": perception.label.as_str(),
-        "answer_confidence": perception.answer_confidence,
-        "opportunity": perception.opportunity,
-        "confidence": perception.confidence,
-        "flags": perception.flags,
+        "recommendations": readings,
         "vetoed": veto,
     })
 }

@@ -2473,6 +2473,90 @@ impl autobees::agent::workers::WorkerService for OversoldWithDowntrendWorkers {
     }
 }
 
+/// A judge that answers a side per coin, keyed by the coin named in the state.
+struct PerCoinJudge {
+    answers: Vec<(&'static str, &'static str, f64)>,
+}
+
+#[async_trait]
+impl autobees::agent::perception::Judge for PerCoinJudge {
+    async fn noul(
+        &self,
+        _state: &str,
+        _instructions: &str,
+    ) -> Result<autobees::agent::perception::NoulOutcome, String> {
+        Err("this judge answers only per-coin recommendations".into())
+    }
+
+    async fn choice(
+        &self,
+        state: &str,
+        _instructions: &str,
+        _options: &[autobees::agent::labels::ChoiceOption<'_>],
+    ) -> Result<ChoiceOutcome, String> {
+        for (coin, label, probability) in &self.answers {
+            if state.contains(coin) {
+                let rest = (1.0 - probability) / 2.0;
+                let mut probabilities = HashMap::from([
+                    ("LONG".to_string(), rest),
+                    ("SHORT".to_string(), rest),
+                    ("HOLD".to_string(), rest),
+                ]);
+                probabilities.insert((*label).to_string(), *probability);
+                return Ok(ChoiceOutcome {
+                    label: (*label).into(),
+                    confidence: *probability,
+                    probabilities,
+                });
+            }
+        }
+        Err("no answer for this coin".into())
+    }
+}
+
+/// A `HOLD` card is advice about a coin, not a per-trade veto. The board has
+/// a `LONG` card too, so the cycle reaches the deep loop; the Queen opens the
+/// coin her card said to hold, and the order lands because the order-integrity
+/// checks pass and nothing in the execution path reads a card.
+#[tokio::test]
+async fn a_hold_card_does_not_veto_the_queens_open() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let mut queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(50)],
+            rationale: "I disagree with the card".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(MissingRangeWorkers))
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: false,
+        reclaim: true,
+        breakdown: false,
+        fail_15m: false,
+    }))
+    .with_judge(Arc::new(PerCoinJudge {
+        answers: vec![("BTCUSDT", "HOLD", 0.90), ("ETHUSDT", "LONG", 0.80)],
+    }));
+    queen.cfg.watchlist = vec!["BTCUSDT".into(), "ETHUSDT".into()];
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "the card advises; the Queen's action executes"
+    );
+}
+
 /// The gate does not consult the judge, so a judge error cannot change the
 /// outcome. The price structure supports the long on its setup reading, so
 /// the trade stands whatever the judge says.
@@ -2640,17 +2724,18 @@ async fn the_judge_does_not_rewrite_the_queens_edge_class() {
         }],
         rationale: "oversold, short squeeze".into(),
     });
-    // A judge that would name a DIFFERENT edge, if it were asked. The
-    // probability map says the opportunity is high, so the perception gate
-    // does not skip the cycle; only the LABEL ("trend") could change the
-    // edge class, and that is exactly what must not happen.
+    // A judge that would name a DIFFERENT edge, if it were asked. Its label is
+    // not one of the recommendation options, so it is no judgement at all and
+    // the cycle reaches the deep loop; only the LABEL could change the edge
+    // class, and that is exactly what must not happen.
     let judge = FakeJudge {
         choice: Some(ChoiceOutcome {
             label: "trend".into(),
             confidence: 0.9,
             probabilities: HashMap::from([
-                ("opportunity".to_string(), 0.9),
-                ("no_edge".to_string(), 0.1),
+                ("LONG".to_string(), 0.9),
+                ("SHORT".to_string(), 0.05),
+                ("HOLD".to_string(), 0.05),
             ]),
         }),
         ..Default::default()

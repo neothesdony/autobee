@@ -4,39 +4,43 @@
 //! what the model reads, and a label this module does not know is no
 //! judgement.
 
-/// The two labels the perception gate offers, and the answer must be one of them.
+/// The three labels the per-coin recommendation answers, and the answer must
+/// be one of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PerceptionLabel {
-    Opportunity,
-    NoEdge,
+pub enum RecommendationLabel {
+    Long,
+    Short,
+    Hold,
 }
 
-impl PerceptionLabel {
+impl RecommendationLabel {
     /// The label exactly as it is sent to the judge.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Opportunity => "opportunity",
-            Self::NoEdge => "no_edge",
+            Self::Long => "LONG",
+            Self::Short => "SHORT",
+            Self::Hold => "HOLD",
         }
     }
 
     /// The label an answer names, or `None` when the answer is not one of ours.
     ///
-    /// Exact match only: a server or a fine-tune that answers `KEEP`,
-    /// `No_Edge`, or `no edge` has not answered this question, and reading it
-    /// as an answer would be a judgement the engine never asked for.
+    /// Exact match only: a server or a fine-tune that answers `KEEP`, `Long`,
+    /// or `no_edge` has not answered this question, and reading it as an
+    /// answer would be a judgement the engine never asked for.
     #[must_use]
     pub fn from_choice_label(label: &str) -> Option<Self> {
         match label {
-            "opportunity" => Some(Self::Opportunity),
-            "no_edge" => Some(Self::NoEdge),
+            "LONG" => Some(Self::Long),
+            "SHORT" => Some(Self::Short),
+            "HOLD" => Some(Self::Hold),
             _ => None,
         }
     }
 }
 
-impl std::fmt::Display for PerceptionLabel {
+impl std::fmt::Display for RecommendationLabel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
@@ -53,20 +57,25 @@ pub struct ChoiceOption<'a> {
     pub description: &'a str,
 }
 
-/// The perception gate's question.
-pub const PERCEPTION_INSTRUCTIONS: &str =
-    "Is there a tradable opportunity right now, or is there no edge?";
+/// The per-coin recommendation question.
+pub const RECOMMENDATION_INSTRUCTIONS: &str =
+    "Which side, if any, does this state favour right now?";
 
-/// The two options the gate offers, in the order the first reading asks them.
-/// Swapping them is the second encoding the confirm call uses.
-pub const PERCEPTION_OPTIONS: [ChoiceOption<'static>; 2] = [
+/// The three options the per-coin question offers, in the order the first
+/// reading asks them. Swapping the order is the second encoding the cycle's
+/// fast path confirms a `HOLD` with.
+pub const RECOMMENDATION_OPTIONS: [ChoiceOption<'static>; 3] = [
     ChoiceOption {
-        label: "opportunity",
-        description: "a tradable edge the sensed channels agree on, worth opening new risk now",
+        label: "LONG",
+        description: "the state favours a long now: a long entry is the better side",
     },
     ChoiceOption {
-        label: "no_edge",
-        description: "no such edge: the channels disagree, or are too weak to trade",
+        label: "SHORT",
+        description: "the state favours a short now: a short entry is the better side",
+    },
+    ChoiceOption {
+        label: "HOLD",
+        description: "no side has an edge worth new risk now",
     },
 ];
 
@@ -95,13 +104,13 @@ pub const fn macro_direction_criteria() -> (&'static str, &'static str) {
     )
 }
 
-/// The perception gate's question as the wire object a training row carries.
+/// The recommendation question as the wire object a training row carries.
 ///
 /// The same table the runtime sends, so a fine-tune cannot learn a question
 /// the engine does not ask.
 #[must_use]
-pub fn perception_question() -> serde_json::Value {
-    let criteria: serde_json::Map<String, serde_json::Value> = PERCEPTION_OPTIONS
+pub fn recommendation_question() -> serde_json::Value {
+    let criteria: serde_json::Map<String, serde_json::Value> = RECOMMENDATION_OPTIONS
         .iter()
         .map(|option| {
             (
@@ -112,7 +121,7 @@ pub fn perception_question() -> serde_json::Value {
         .collect();
     serde_json::json!({
         "type": "choice",
-        "instructions": PERCEPTION_INSTRUCTIONS,
+        "instructions": RECOMMENDATION_INSTRUCTIONS,
         "criteria": criteria,
     })
 }
@@ -122,57 +131,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_perception_question_carries_the_table() {
-        let question = perception_question();
+    fn the_recommendation_question_carries_the_table() {
+        let question = recommendation_question();
         assert_eq!(question["type"], "choice");
-        assert_eq!(question["instructions"], PERCEPTION_INSTRUCTIONS);
-        assert_eq!(
-            question["criteria"]["opportunity"],
-            PERCEPTION_OPTIONS[0].description
-        );
-        assert_eq!(
-            question["criteria"]["no_edge"],
-            PERCEPTION_OPTIONS[1].description
-        );
+        assert_eq!(question["instructions"], RECOMMENDATION_INSTRUCTIONS);
+        for option in RECOMMENDATION_OPTIONS {
+            assert_eq!(question["criteria"][option.label], option.description);
+        }
     }
 
     #[test]
-    fn every_perception_option_parses_back_to_its_label() {
+    fn every_recommendation_option_parses_back_to_its_label() {
         assert_eq!(
-            PerceptionLabel::from_choice_label(PERCEPTION_OPTIONS[0].label),
-            Some(PerceptionLabel::Opportunity)
+            RecommendationLabel::from_choice_label(RECOMMENDATION_OPTIONS[0].label),
+            Some(RecommendationLabel::Long)
         );
         assert_eq!(
-            PerceptionLabel::from_choice_label(PERCEPTION_OPTIONS[1].label),
-            Some(PerceptionLabel::NoEdge)
+            RecommendationLabel::from_choice_label(RECOMMENDATION_OPTIONS[1].label),
+            Some(RecommendationLabel::Short)
+        );
+        assert_eq!(
+            RecommendationLabel::from_choice_label(RECOMMENDATION_OPTIONS[2].label),
+            Some(RecommendationLabel::Hold)
         );
     }
 
     #[test]
     fn a_label_is_read_only_in_its_canonical_spelling() {
-        assert_eq!(PerceptionLabel::NoEdge.as_str(), "no_edge");
+        assert_eq!(RecommendationLabel::Long.as_str(), "LONG");
         assert_eq!(
-            PerceptionLabel::from_choice_label("no_edge"),
-            Some(PerceptionLabel::NoEdge)
+            RecommendationLabel::from_choice_label("LONG"),
+            Some(RecommendationLabel::Long)
         );
-        assert_eq!(PerceptionLabel::from_choice_label("No_Edge"), None);
-        assert_eq!(PerceptionLabel::from_choice_label("no edge"), None);
-        assert_eq!(PerceptionLabel::from_choice_label("KEEP"), None);
+        assert_eq!(RecommendationLabel::from_choice_label("Long"), None);
+        assert_eq!(RecommendationLabel::from_choice_label("long"), None);
+        assert_eq!(RecommendationLabel::from_choice_label("KEEP"), None);
+        assert_eq!(RecommendationLabel::from_choice_label("no_edge"), None);
     }
 
     #[test]
-    fn every_perception_option_is_described() {
-        for option in PERCEPTION_OPTIONS {
+    fn every_recommendation_option_is_described() {
+        for (index, option) in RECOMMENDATION_OPTIONS.iter().enumerate() {
             assert!(
                 !option.description.trim().is_empty(),
                 "{} is bare",
                 option.label
             );
+            for other in &RECOMMENDATION_OPTIONS[index + 1..] {
+                assert_ne!(option.description, other.description);
+            }
         }
-        assert_ne!(
-            PERCEPTION_OPTIONS[0].description,
-            PERCEPTION_OPTIONS[1].description
-        );
     }
 
     #[test]

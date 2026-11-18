@@ -3,7 +3,13 @@ use std::collections::{HashMap, HashSet};
 use async_trait::async_trait;
 use typesafe_sdk::{Client, Question};
 
-use crate::agent::labels::{ChoiceOption, NEWS_MAX_OPTIONS, PERCEPTION_OPTIONS, PerceptionLabel};
+use crate::agent::labels::{
+    ChoiceOption, NEWS_MAX_OPTIONS, RECOMMENDATION_INSTRUCTIONS, RECOMMENDATION_OPTIONS,
+    RecommendationLabel,
+};
+use crate::agent::perception_state::PerceptionState;
+use crate::agent::recommend::Recommendation;
+use crate::exchange::types::Side;
 use crate::market::rss_news::Headline;
 
 /// One calibrated yes/no judgment.
@@ -76,36 +82,6 @@ pub trait Judge: Send + Sync {
             );
         }
         Ok(answers)
-    }
-}
-
-/// One calibrated single-label judgment.
-#[derive(Debug, Clone)]
-pub struct Perception {
-    /// The label the judge chose: `PerceptionLabel::Opportunity` or
-    /// `PerceptionLabel::NoEdge`. Never a string the question did not offer.
-    pub label: PerceptionLabel,
-    /// P("opportunity"), 0..1.
-    pub opportunity: f64,
-    /// `P(label)` — the probability of the answer actually given.
-    pub answer_confidence: f64,
-    /// How concentrated the whole distribution is: `1 - H(p) / log(k)`, not
-    /// `max(p)`. Recorded, never gated on; `answer_confidence` is the number
-    /// to gate on.
-    pub confidence: f64,
-    /// `["opportunity"]` unless the reading vetoes.
-    pub flags: Vec<String>,
-}
-
-impl Perception {
-    /// True when this reading is a confident "no edge".
-    ///
-    /// Both halves are required. The label must be `no_edge`, and its own
-    /// probability must clear the gate; a 0.5/0.5 reading never vetoes at any
-    /// gate above 0.5, because a coin flip is not a screening result.
-    #[must_use]
-    pub fn vetoes(&self, gate: f64) -> bool {
-        self.label == PerceptionLabel::NoEdge && self.answer_confidence >= gate
     }
 }
 
@@ -271,101 +247,107 @@ pub async fn judge_news(
     })
 }
 
-/// Fail-closed perception: a judge error is an empty scan, never a trade.
+/// Ask Laya for one coin's side.
 ///
-/// `None` means NO JUDGEMENT: the judge failed. That is a different thing
-/// from a reading of "no edge", and the caller must be able to tell them
-/// apart — a failed perception is not evidence of an absence of an edge.
-pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Option<Perception> {
-    perceive_with(judge, snapshot, gate, PERCEPTION_OPTIONS).await
-}
-
-/// [`perceive`] with the option order under the caller's control.
+/// `None` means NO JUDGEMENT: the judge failed, the coin was not sensed, or
+/// the answer is not one of `LONG`/`SHORT`/`HOLD`. That is a different thing
+/// from a `HOLD`, and the caller must be able to tell them apart.
 ///
-/// Laya's docs are explicit that option labels pull the answer, so the order
-/// the two options are offered in is a second encoding of the same question.
-/// The gate confirms a veto by asking once in each order.
-pub async fn perceive_with(
+/// Laya is local, so one call per sensed coin is cheap enough that the whole
+/// board gets a recommendation; `gate` is the threshold the caller will read
+/// the result against, logged here so a reading can be audited with the gate
+/// it was judged by.
+pub async fn perceive_coin(
     judge: &dyn Judge,
-    snapshot: &str,
+    state: &PerceptionState,
     gate: f64,
-    options: [ChoiceOption<'static>; 2],
-) -> Option<Perception> {
-    let instructions = crate::agent::labels::PERCEPTION_INSTRUCTIONS;
+) -> Option<Recommendation> {
+    let coin = state.tape.first()?.coin.clone();
     tracing::debug!(
         target: crate::agent::brain::BRAIN_LOG_TARGET,
         gate,
-        options = ?options,
-        state = %crate::redact::redact(snapshot),
-        instructions,
+        coin = %coin,
         "perception request"
     );
-    match judge.choice(snapshot, instructions, &options).await {
+    perceive_coin_with(judge, &coin, &state.to_json(), &RECOMMENDATION_OPTIONS).await
+}
+
+/// [`perceive_coin`] with the snapshot and the option order under the
+/// caller's control.
+///
+/// Laya's docs are explicit that option labels pull the answer, so the order
+/// the options are offered in is a second encoding of the same question. The
+/// cycle's fast path confirms a board of `HOLD`s by asking once in each order,
+/// over a permuted state.
+pub async fn perceive_coin_with(
+    judge: &dyn Judge,
+    coin: &str,
+    snapshot: &str,
+    options: &[ChoiceOption<'_>],
+) -> Option<Recommendation> {
+    tracing::debug!(
+        target: crate::agent::brain::BRAIN_LOG_TARGET,
+        coin,
+        options = ?options,
+        state = %crate::redact::redact(snapshot),
+        instructions = RECOMMENDATION_INSTRUCTIONS,
+        "perception request"
+    );
+    match judge
+        .choice(snapshot, RECOMMENDATION_INSTRUCTIONS, options)
+        .await
+    {
         Ok(choice) => {
-            // A label the question never offered is not a reading. Reading it
-            // as anything (an opportunity above all) would be a judgement the
-            // engine never asked for.
-            let Some(label) = PerceptionLabel::from_choice_label(&choice.label) else {
-                tracing::debug!(
-                    target: crate::agent::brain::BRAIN_LOG_TARGET,
-                    label = %choice.label,
-                    "perception label not in the question's option set; no judgment"
-                );
-                return None;
-            };
-            let opportunity = choice
-                .probabilities
-                .get(PerceptionLabel::Opportunity.as_str())
-                .copied()
-                .unwrap_or_else(|| {
-                    if label == PerceptionLabel::Opportunity {
-                        choice.confidence
-                    } else {
-                        0.0
-                    }
-                });
-            // The probability of the answer actually given. A missing entry is
-            // 0.0, so a response that omits the winner cannot veto on a
-            // certainty it never stated.
-            let answer_confidence = choice
-                .probabilities
-                .get(label.as_str())
-                .copied()
-                .unwrap_or(0.0);
-            let mut perception = Perception {
-                label,
-                opportunity,
-                answer_confidence,
-                confidence: choice.confidence,
-                flags: Vec::new(),
-            };
-            if !perception.vetoes(gate) {
-                perception.flags = vec!["opportunity".into()];
-            }
-            let vetoes = perception.vetoes(gate);
+            let reading = recommendation_from_choice(coin, &choice);
             tracing::debug!(
                 target: crate::agent::brain::BRAIN_LOG_TARGET,
-                label = %perception.label,
-                answer_confidence,
+                coin,
+                label = %choice.label,
                 confidence = choice.confidence,
-                opportunity,
-                gate,
-                vetoes,
                 probabilities = ?choice.probabilities,
-                flags = ?perception.flags,
+                reading = reading.as_ref().map(|r| r.label.as_str()),
                 "perception result"
             );
-            Some(perception)
+            reading
         }
         Err(err) => {
             tracing::debug!(
                 target: crate::agent::brain::BRAIN_LOG_TARGET,
+                coin,
                 error = %err,
-                "perception failed; the cycle is not gated"
+                "perception failed; the coin gets no recommendation"
             );
             None
         }
     }
+}
+
+/// Reduce one `choice` answer to a recommendation, or to NO JUDGEMENT.
+fn recommendation_from_choice(coin: &str, choice: &ChoiceOutcome) -> Option<Recommendation> {
+    // A label the question never offered is not a reading. Reading it as
+    // anything — a `HOLD` above all — would be a judgement the engine never
+    // asked for.
+    let label = RecommendationLabel::from_choice_label(&choice.label)?;
+    // The probability of the answer actually given. A missing entry is 0.0, so
+    // a response that omits the winner cannot be read as a confident one.
+    let answer_confidence = choice
+        .probabilities
+        .get(label.as_str())
+        .copied()
+        .unwrap_or(0.0);
+    Some(Recommendation {
+        coin: coin.to_string(),
+        side: match label {
+            RecommendationLabel::Long => Some(Side::Long),
+            RecommendationLabel::Short => Some(Side::Short),
+            RecommendationLabel::Hold => None,
+        },
+        conviction: answer_confidence,
+        label: label.as_str().to_string(),
+        answer_confidence,
+        confidence: choice.confidence,
+        flags: vec![label.as_str().to_ascii_lowercase()],
+    })
 }
 
 /// TypeSafe client over the community `typesafe-sdk` crate. It speaks the same
@@ -632,16 +614,12 @@ mod tests {
 
     #[test]
     fn a_choice_option_reaches_the_wire_with_its_description() {
-        let question = typesafe_sdk::Question::choice("q", choice_criteria(&PERCEPTION_OPTIONS));
+        let question =
+            typesafe_sdk::Question::choice("q", choice_criteria(&RECOMMENDATION_OPTIONS));
         let wire = serde_json::to_value(&question).unwrap();
-        assert_eq!(
-            wire["criteria"]["opportunity"],
-            PERCEPTION_OPTIONS[0].description
-        );
-        assert_eq!(
-            wire["criteria"]["no_edge"],
-            PERCEPTION_OPTIONS[1].description
-        );
+        for option in RECOMMENDATION_OPTIONS {
+            assert_eq!(wire["criteria"][option.label], option.description);
+        }
         assert!(
             wire["criteria"]
                 .as_object()
@@ -652,218 +630,135 @@ mod tests {
         );
     }
 
+    fn reading(label: &str, probability: f64) -> FakeJudge {
+        FakeJudge {
+            choice: Some(choice(label, probability, &[(label, probability)])),
+            ..Default::default()
+        }
+    }
+
     #[tokio::test]
-    async fn fake_judge_returns_scripted_choice() {
+    async fn a_long_reading_carries_the_side() {
+        let reading = perceive_coin_with(
+            &reading("LONG", 0.82),
+            "BTCUSDT",
+            "equity=100",
+            &RECOMMENDATION_OPTIONS,
+        )
+        .await
+        .expect("a reading");
+        assert_eq!(reading.side, Some(Side::Long));
+        assert_eq!(reading.label, "LONG");
+        assert!((reading.answer_confidence - 0.82).abs() < 1e-9);
+        assert!(!reading.is_hold(0.7));
+    }
+
+    #[tokio::test]
+    async fn a_short_reading_carries_the_side() {
+        let reading = perceive_coin_with(
+            &reading("SHORT", 0.72),
+            "XRPUSDT",
+            "equity=100",
+            &RECOMMENDATION_OPTIONS,
+        )
+        .await
+        .expect("a reading");
+        assert_eq!(reading.side, Some(Side::Short));
+        assert!(!reading.is_hold(0.7));
+    }
+
+    #[tokio::test]
+    async fn a_confident_hold_is_a_hold() {
+        let reading = perceive_coin_with(
+            &reading("HOLD", 0.91),
+            "SOLUSDT",
+            "equity=100",
+            &RECOMMENDATION_OPTIONS,
+        )
+        .await
+        .expect("a reading");
+        assert_eq!(reading.side, None);
+        assert!(reading.is_hold(0.7));
+    }
+
+    /// A 0.5/0.5 reading is not a screening result. It is the judge saying it
+    /// cannot tell, and a fast path that acts on it spends no deep loop on a
+    /// coin flip.
+    #[tokio::test]
+    async fn a_coin_flip_hold_is_not_confident() {
         let judge = FakeJudge {
-            noul_p: 0.7,
-            choice: Some(choice("trend", 0.9, &[("trend", 0.9), ("news", 0.1)])),
+            choice: Some(choice("HOLD", 0.0, &[("HOLD", 0.5), ("LONG", 0.5)])),
             ..Default::default()
         };
-        let outcome = judge
-            .choice(
-                "s",
-                "q",
-                &[
-                    ChoiceOption {
-                        label: "trend",
-                        description: "a trending market",
-                    },
-                    ChoiceOption {
-                        label: "news",
-                        description: "a news-driven move",
-                    },
-                ],
-            )
+        let reading = perceive_coin_with(&judge, "BTCUSDT", "equity=100", &RECOMMENDATION_OPTIONS)
             .await
-            .unwrap();
-        assert_eq!(outcome.label, "trend");
-        assert_eq!(outcome.confidence, 0.9);
-        let noul = judge.noul("s", "q").await.unwrap();
-        assert!((noul.p - 0.7).abs() < 1e-9);
+            .expect("a reading");
+        assert!(!reading.is_hold(0.7));
     }
 
     #[tokio::test]
-    async fn fake_judge_choice_none_is_err() {
-        let judge = FakeJudge {
-            err: false,
-            ..Default::default()
-        };
-        assert!(
-            judge
-                .choice(
-                    "s",
-                    "q",
-                    &[ChoiceOption {
-                        label: "a",
-                        description: "the only option"
-                    }]
-                )
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn perceive_confident_no_edge_is_not_flagged() {
-        let judge = FakeJudge {
-            choice: Some(choice(
-                "no_edge",
-                0.9,
-                &[("opportunity", 0.1), ("no_edge", 0.9)],
-            )),
-            ..Default::default()
-        };
-        let perception = perceive(&judge, "equity=100", 0.5).await.unwrap();
-        assert_eq!(perception.flags, Vec::<String>::new());
-        assert!((perception.opportunity - 0.1).abs() < 1e-9);
-        assert!((perception.confidence - 0.9).abs() < 1e-9);
-    }
-
-    #[tokio::test]
-    async fn perceive_opportunity_is_flagged() {
-        let judge = FakeJudge {
-            choice: Some(choice(
-                "opportunity",
-                0.85,
-                &[("opportunity", 0.85), ("no_edge", 0.15)],
-            )),
-            ..Default::default()
-        };
-        let perception = perceive(&judge, "equity=100", 0.5).await.unwrap();
-        assert_eq!(perception.flags, vec!["opportunity"]);
-    }
-
-    #[tokio::test]
-    async fn perceive_error_is_fail_closed() {
+    async fn perceive_error_is_no_judgment() {
         let judge = FakeJudge {
             err: true,
             ..Default::default()
         };
-        // A failed perception is NO JUDGEMENT, not a reading of "no edge".
-        // The caller must be able to tell them apart: a default of 0.0
-        // would read as "no edge" and skip the deep loop.
-        assert!(perceive(&judge, "equity=100", 0.5).await.is_none());
-    }
-
-    #[tokio::test]
-    async fn perceive_missing_opportunity_probability_is_not_flagged() {
-        let judge = FakeJudge {
-            choice: Some(choice("no_edge", 0.9, &[("no_edge", 0.9)])),
-            ..Default::default()
-        };
-        let perception = perceive(&judge, "equity=100", 0.5).await.unwrap();
-        assert!((perception.opportunity - 0.0).abs() < 1e-9);
-        assert_eq!(perception.flags, Vec::<String>::new());
-    }
-
-    #[tokio::test]
-    async fn perceive_opportunity_winner_without_probability_uses_confidence() {
-        // Winner is "opportunity" but the probabilities map omits it: fall back
-        // to the winner's confidence rather than treating it as no-edge.
-        let judge = FakeJudge {
-            choice: Some(choice("opportunity", 0.85, &[("no_edge", 0.15)])),
-            ..Default::default()
-        };
-        let perception = perceive(&judge, "equity=100", 0.5).await.unwrap();
-        assert!((perception.opportunity - 0.85).abs() < 1e-9);
-        assert_eq!(perception.flags, vec!["opportunity"]);
-    }
-
-    /// A 0.5/0.5 reading is not a screening result. It is the judge saying it
-    /// cannot tell, and a gate that acts on it spends a deep loop on a coin
-    /// flip.
-    #[tokio::test]
-    async fn a_coin_flip_does_not_veto() {
-        let judge = FakeJudge {
-            choice: Some(choice(
-                "no_edge",
-                0.0,
-                &[("opportunity", 0.5), ("no_edge", 0.5)],
-            )),
-            ..Default::default()
-        };
-        let perception = perceive(&judge, "equity=100", 0.7).await.unwrap();
-        assert!(!perception.vetoes(0.7));
-    }
-
-    #[tokio::test]
-    async fn a_confident_no_edge_vetoes() {
-        let judge = FakeJudge {
-            choice: Some(choice(
-                "no_edge",
-                0.8,
-                &[("opportunity", 0.1), ("no_edge", 0.9)],
-            )),
-            ..Default::default()
-        };
-        let perception = perceive(&judge, "equity=100", 0.7).await.unwrap();
-        assert!(perception.vetoes(0.7));
-        assert!((perception.answer_confidence - 0.9).abs() < 1e-9);
-        assert_eq!(perception.label, PerceptionLabel::NoEdge);
-    }
-
-    #[tokio::test]
-    async fn an_opportunity_winner_never_vetoes() {
-        let judge = FakeJudge {
-            choice: Some(choice(
-                "opportunity",
-                0.99,
-                &[("opportunity", 1.0), ("no_edge", 0.0)],
-            )),
-            ..Default::default()
-        };
+        // A failed perception is NO JUDGEMENT, not a reading of `HOLD`. The
+        // caller must be able to tell them apart: a default of `HOLD` would
+        // read as a screen and skip the deep loop.
         assert!(
-            !perceive(&judge, "equity=100", 0.7)
+            perceive_coin_with(&judge, "BTCUSDT", "equity=100", &RECOMMENDATION_OPTIONS)
                 .await
-                .unwrap()
-                .vetoes(0.7)
+                .is_none()
         );
     }
 
     /// A response that omits the winning label's probability cannot be read as
     /// a confident one: absence is not evidence of certainty.
     #[tokio::test]
-    async fn a_reader_that_omits_the_winner_probability_does_not_veto() {
+    async fn a_reader_that_omits_the_winner_probability_is_not_confident() {
         let judge = FakeJudge {
-            choice: Some(choice("no_edge", 0.9, &[("opportunity", 0.1)])),
+            choice: Some(choice("HOLD", 0.9, &[("LONG", 0.1)])),
             ..Default::default()
         };
-        assert!(
-            !perceive(&judge, "equity=100", 0.7)
-                .await
-                .unwrap()
-                .vetoes(0.7)
-        );
+        let reading = perceive_coin_with(&judge, "BTCUSDT", "equity=100", &RECOMMENDATION_OPTIONS)
+            .await
+            .expect("a reading");
+        assert!((reading.answer_confidence - 0.0).abs() < 1e-9);
+        assert!(!reading.is_hold(0.7));
     }
 
     #[tokio::test]
     async fn an_unrecognised_label_is_no_judgment() {
         let judge = FakeJudge {
-            choice: Some(choice(
-                "KEEP",
-                0.99,
-                &[("KEEP", 0.99), ("opportunity", 0.01)],
-            )),
+            choice: Some(choice("KEEP", 0.99, &[("KEEP", 0.99)])),
             ..Default::default()
         };
         assert!(
-            perceive(&judge, "equity=100", 0.7).await.is_none(),
+            perceive_coin_with(&judge, "BTCUSDT", "equity=100", &RECOMMENDATION_OPTIONS)
+                .await
+                .is_none(),
             "a label the question never offered is not a reading"
         );
     }
 
+    /// A state with no tape row has no coin to name, so there is nothing to
+    /// recommend and the judge is not asked.
     #[tokio::test]
-    async fn the_reading_carries_the_label_type_not_a_wire_string() {
+    async fn a_state_with_no_sensed_coin_asks_nothing() {
         let judge = FakeJudge {
-            choice: Some(choice(
-                "no_edge",
-                0.9,
-                &[("opportunity", 0.1), ("no_edge", 0.9)],
-            )),
+            choice: Some(choice("HOLD", 0.99, &[("HOLD", 0.99)])),
             ..Default::default()
         };
-        let perception = perceive(&judge, "equity=100", 0.7).await.unwrap();
-        assert_eq!(perception.label, PerceptionLabel::NoEdge);
+        let state = crate::agent::perception_state::build_state(
+            rust_decimal::Decimal::ONE,
+            rust_decimal::Decimal::ONE,
+            &[],
+            &HashMap::new(),
+            Vec::new(),
+            &[],
+            0,
+        );
+        assert!(perceive_coin(&judge, &state, 0.7).await.is_none());
     }
 
     #[derive(Default)]
@@ -887,11 +782,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(options.iter().map(|o| o.label.to_string()).collect());
-            Ok(choice(
-                "no_edge",
-                0.8,
-                &[("opportunity", 0.1), ("no_edge", 0.9)],
-            ))
+            Ok(choice("HOLD", 0.9, &[("HOLD", 0.9)]))
         }
     }
 
@@ -900,19 +791,20 @@ mod tests {
     #[tokio::test]
     async fn the_option_order_reaches_the_judge() {
         let judge = LabelJudge::default();
-        let perception = perceive_with(
+        let reading = perceive_coin_with(
             &judge,
+            "BTCUSDT",
             "s",
-            0.7,
-            [PERCEPTION_OPTIONS[1], PERCEPTION_OPTIONS[0]],
+            &[
+                RECOMMENDATION_OPTIONS[2],
+                RECOMMENDATION_OPTIONS[1],
+                RECOMMENDATION_OPTIONS[0],
+            ],
         )
         .await
-        .unwrap();
-        assert!(perception.vetoes(0.7));
-        assert_eq!(
-            judge.seen.lock().unwrap()[0],
-            vec!["no_edge", "opportunity"]
-        );
+        .expect("a reading");
+        assert!(reading.is_hold(0.7));
+        assert_eq!(judge.seen.lock().unwrap()[0], vec!["HOLD", "SHORT", "LONG"]);
     }
 
     #[derive(Default)]

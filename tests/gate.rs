@@ -11,7 +11,9 @@ use autobees::agent::perception::{ChoiceOutcome, FakeJudge, Judge, NoulOutcome};
 use autobees::agent::tools::ToolCtx;
 use autobees::agent::types::QueenDecision;
 use autobees::agent::validate::VenueView;
-use autobees::exchange::types::{ExchangeError, Executor, Fill, OrderReq, Side};
+use autobees::exchange::types::{
+    Candle, ExchangeError, Executor, Fill, Funding, Instrument, MarketApi, OrderReq, Side, Ticker,
+};
 use autobees::ledger::Position;
 use rust_decimal::Decimal;
 
@@ -53,6 +55,60 @@ impl VenueView for NoVenue {
     }
 }
 
+/// A feed with enough 1h and 15m history for the tape to carry readings. The
+/// per-coin recommendation needs a tape row; a cycle with no sensed coin has
+/// nothing to skip on.
+struct GateMarket;
+
+#[async_trait]
+impl MarketApi for GateMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        let step = if interval == "1h" { 3_600_000 } else { 900_000 };
+        let now = chrono::Utc::now().timestamp_millis() - step;
+        Ok((0..60)
+            .map(|i| {
+                let price = Decimal::from(100 + i);
+                Candle {
+                    open_time: now - (60 - i) * step,
+                    open: price,
+                    high: price + Decimal::ONE,
+                    low: price - Decimal::ONE,
+                    close: price,
+                    volume: Decimal::ONE,
+                    quote_volume: Decimal::ONE,
+                    taker_buy_quote_volume: Decimal::ZERO,
+                }
+            })
+            .collect())
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(100),
+            mark: Some(Decimal::from(100)),
+        })
+    }
+}
+
 struct CountingMaker {
     calls: Arc<AtomicUsize>,
 }
@@ -65,27 +121,27 @@ impl DecisionMaker for CountingMaker {
     }
 }
 
-/// A reading over the two perception labels. `confidence` is the entropy
-/// concentration the wire also carries; the gate no longer reads it.
-fn choice(label: &str, probabilities: &[(&str, f64)]) -> ChoiceOutcome {
-    let probabilities: HashMap<String, f64> = probabilities
-        .iter()
-        .map(|(name, p)| ((*name).to_string(), *p))
-        .collect();
-    let top = probabilities.values().copied().fold(0.0, f64::max);
+/// One answer over the three recommendation labels. `probability` is the
+/// probability of the named label; the rest is split evenly between the other
+/// two.
+fn choice(label: &str, probability: f64) -> ChoiceOutcome {
+    let rest = (1.0 - probability) / 2.0;
+    let mut probabilities: HashMap<String, f64> = HashMap::from([
+        ("LONG".to_string(), rest),
+        ("SHORT".to_string(), rest),
+        ("HOLD".to_string(), rest),
+    ]);
+    probabilities.insert(label.to_string(), probability);
     ChoiceOutcome {
         label: label.into(),
-        confidence: top,
+        confidence: probability,
         probabilities,
     }
 }
 
-fn judge(label: &str, opportunity: f64) -> FakeJudge {
+fn judge(label: &str, probability: f64) -> FakeJudge {
     FakeJudge {
-        choice: Some(choice(
-            label,
-            &[("opportunity", opportunity), ("no_edge", 1.0 - opportunity)],
-        )),
+        choice: Some(choice(label, probability)),
         ..Default::default()
     }
 }
@@ -147,9 +203,13 @@ fn build(judge: Arc<dyn Judge>, calls: Arc<AtomicUsize>) -> QueenLoop {
         Arc::new(Memory::in_memory().unwrap()),
         Arc::new(NoopExec),
         Box::new(CountingMaker { calls }),
-        LoopConfig::default(),
+        LoopConfig {
+            watchlist: vec!["BTCUSDT".into()],
+            ..LoopConfig::default()
+        },
     )
     .with_judge(judge)
+    .with_market(Arc::new(GateMarket))
 }
 
 fn queen(judge: FakeJudge, calls: Arc<AtomicUsize>) -> QueenLoop {
@@ -157,9 +217,9 @@ fn queen(judge: FakeJudge, calls: Arc<AtomicUsize>) -> QueenLoop {
 }
 
 #[tokio::test]
-async fn gate_skips_deep_loop_on_confident_no_edge() {
+async fn the_fast_path_skips_the_deep_loop_on_an_all_hold_board() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("no_edge", 0.1), calls.clone());
+    let queen = queen(judge("HOLD", 0.95), calls.clone());
 
     let decision = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
 
@@ -167,12 +227,12 @@ async fn gate_skips_deep_loop_on_confident_no_edge() {
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
-/// A reading below the gate is not a veto. `P(no_edge) = 0.69` at a 0.70 gate
+/// A reading below the gate is not a screen. `P(HOLD) = 0.69` at a 0.70 gate
 /// is a coin the judge leans against but will not call.
 #[tokio::test]
-async fn a_moderate_no_edge_reading_reaches_the_deep_loop() {
+async fn a_moderate_hold_reading_reaches_the_deep_loop() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("no_edge", 0.31), calls.clone());
+    let queen = queen(judge("HOLD", 0.69), calls.clone());
 
     let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
 
@@ -183,12 +243,12 @@ async fn a_moderate_no_edge_reading_reaches_the_deep_loop() {
     );
 }
 
-/// A 0.5/0.5 reading is not a screening result. The old rule passed it
-/// (`opportunity < 0.5` is false) and spent a full deep loop on a coin flip.
+/// A 0.5/0.5 reading is not a screening result. A fast path that acts on it
+/// skips the deep loop on a coin flip.
 #[tokio::test]
 async fn a_coin_flip_reaches_the_deep_loop() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("no_edge", 0.5), calls.clone());
+    let queen = queen(judge("HOLD", 0.5), calls.clone());
 
     let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
 
@@ -196,16 +256,20 @@ async fn a_coin_flip_reaches_the_deep_loop() {
 }
 
 #[tokio::test]
-async fn the_gate_does_not_fire_when_the_opportunity_wins() {
+async fn a_long_side_reaches_the_deep_loop() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("opportunity", 0.6), calls.clone());
+    let queen = queen(judge("LONG", 0.6), calls.clone());
 
     let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
 
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        1,
+        "one coin with a side is something to choose between"
+    );
 }
 
-/// With NO judge there is NO judgement, so the gate must not fire.
+/// With NO judge there is NO judgement, so the fast path must not fire.
 #[tokio::test]
 async fn the_gate_does_not_fire_without_a_judge() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -230,7 +294,7 @@ async fn the_gate_does_not_fire_without_a_judge() {
 #[tokio::test]
 async fn gate_does_not_skip_when_positions_open() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("no_edge", 0.1), calls.clone());
+    let queen = queen(judge("HOLD", 0.95), calls.clone());
     queen.ledger.write().await.positions.insert(
         "BTCUSDT".into(),
         Position {
@@ -250,12 +314,12 @@ async fn gate_does_not_skip_when_positions_open() {
 }
 
 /// A scheduled review is the Queen's own review cadence. A single-shot
-/// judgement must not be able to veto it, or the Queen silently stops
+/// judgement must not be able to skip it, or the Queen silently stops
 /// reviewing its own book.
 #[tokio::test]
 async fn gate_does_not_skip_a_scheduled_review() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let queen = queen(judge("no_edge", 0.1), calls.clone());
+    let queen = queen(judge("HOLD", 0.95), calls.clone());
 
     let _ = queen
         .cycle_with(&NoVenue, Decimal::from(10_000), true)
@@ -264,20 +328,14 @@ async fn gate_does_not_skip_a_scheduled_review() {
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
-/// The confirm call is what makes a veto a reading rather than a coincidence.
-/// The same state, encoded the other way round, must also say `no_edge`.
+/// The confirm call is what makes a skip a reading rather than a coincidence.
+/// The same state, encoded the other way round, must also say `HOLD`.
 #[tokio::test]
-async fn a_veto_needs_both_encodings_to_agree() {
+async fn a_skip_needs_both_encodings_to_agree() {
     let calls = Arc::new(AtomicUsize::new(0));
     let scripted = Arc::new(SeqJudge::new(vec![
-        Ok(choice(
-            "no_edge",
-            &[("opportunity", 0.05), ("no_edge", 0.95)],
-        )),
-        Ok(choice(
-            "opportunity",
-            &[("opportunity", 0.75), ("no_edge", 0.25)],
-        )),
+        Ok(choice("HOLD", 0.95)),
+        Ok(choice("LONG", 0.75)),
     ]));
     let queen = build(scripted.clone(), calls.clone());
 
@@ -286,14 +344,14 @@ async fn a_veto_needs_both_encodings_to_agree() {
     assert_eq!(
         calls.load(Ordering::Relaxed),
         1,
-        "an unconfirmed veto must reach the deep loop"
+        "an unconfirmed hold must reach the deep loop"
     );
     assert_eq!(scripted.asked(), 2, "the probe must have been asked");
     assert_eq!(
         scripted.seen(),
         vec![
-            vec!["opportunity".to_string(), "no_edge".to_string()],
-            vec!["no_edge".to_string(), "opportunity".to_string()],
+            vec!["LONG".to_string(), "SHORT".to_string(), "HOLD".to_string()],
+            vec!["HOLD".to_string(), "SHORT".to_string(), "LONG".to_string()],
         ],
         "the confirm asks the same question in the other option order"
     );
@@ -301,13 +359,10 @@ async fn a_veto_needs_both_encodings_to_agree() {
 
 /// A failed second reading is not agreement.
 #[tokio::test]
-async fn a_failed_confirm_call_does_not_veto() {
+async fn a_failed_confirm_call_does_not_skip() {
     let calls = Arc::new(AtomicUsize::new(0));
     let scripted = Arc::new(SeqJudge::new(vec![
-        Ok(choice(
-            "no_edge",
-            &[("opportunity", 0.05), ("no_edge", 0.95)],
-        )),
+        Ok(choice("HOLD", 0.95)),
         Err("timeout".into()),
     ]));
     let queen = build(scripted.clone(), calls.clone());
@@ -317,15 +372,12 @@ async fn a_failed_confirm_call_does_not_veto() {
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
-/// The guard costs nothing on the common path: a reading that does not veto
-/// is not confirmed.
+/// The guard costs nothing on the common path: a board with a side is not
+/// confirmed.
 #[tokio::test]
-async fn a_reading_that_does_not_veto_asks_the_judge_once() {
+async fn a_board_with_a_side_asks_the_judge_once() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let scripted = Arc::new(SeqJudge::new(vec![Ok(choice(
-        "opportunity",
-        &[("opportunity", 0.8), ("no_edge", 0.2)],
-    ))]));
+    let scripted = Arc::new(SeqJudge::new(vec![Ok(choice("LONG", 0.8))]));
     let queen = build(scripted.clone(), calls.clone());
 
     let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
@@ -337,19 +389,13 @@ async fn a_reading_that_does_not_veto_asks_the_judge_once() {
     );
 }
 
-/// A confirmed veto is still skipped.
+/// A confirmed all-`HOLD` board is still skipped.
 #[tokio::test]
-async fn a_confirmed_veto_skips_the_deep_loop() {
+async fn a_confirmed_hold_board_skips_the_deep_loop() {
     let calls = Arc::new(AtomicUsize::new(0));
     let scripted = Arc::new(SeqJudge::new(vec![
-        Ok(choice(
-            "no_edge",
-            &[("opportunity", 0.05), ("no_edge", 0.95)],
-        )),
-        Ok(choice(
-            "no_edge",
-            &[("opportunity", 0.10), ("no_edge", 0.90)],
-        )),
+        Ok(choice("HOLD", 0.95)),
+        Ok(choice("HOLD", 0.90)),
     ]));
     let queen = build(scripted, calls.clone());
 
@@ -370,9 +416,13 @@ async fn a_perception_record_carries_the_exact_state() {
         Box::new(CountingMaker {
             calls: calls.clone(),
         }),
-        LoopConfig::default(),
+        LoopConfig {
+            watchlist: vec!["BTCUSDT".into()],
+            ..LoopConfig::default()
+        },
     )
-    .with_judge(Arc::new(judge("no_edge", 0.1)))
+    .with_judge(Arc::new(judge("HOLD", 0.95)))
+    .with_market(Arc::new(GateMarket))
     .with_archive(Arc::new(autobees::archive::Archive::new(
         dir.path(),
         "paper",
@@ -387,7 +437,8 @@ async fn a_perception_record_carries_the_exact_state() {
     ));
     let body = std::fs::read_to_string(path).unwrap();
     let record: serde_json::Value = serde_json::from_str(body.lines().next().unwrap()).unwrap();
-    assert_eq!(record["label"], "no_edge");
+    assert_eq!(record["recommendations"][0]["coin"], "BTCUSDT");
+    assert_eq!(record["recommendations"][0]["label"], "HOLD");
     assert_eq!(record["vetoed"], true);
     let state = record["state"].as_str().unwrap();
     assert!(state.contains("\"tape\""), "the state is archived: {state}");

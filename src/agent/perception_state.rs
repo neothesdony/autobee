@@ -76,6 +76,16 @@ impl PerceptionState {
         out.news.reverse();
         out
     }
+
+    /// The same account and news, with the marks and the tape reduced to one
+    /// coin: the input one per-coin recommendation call reads.
+    #[must_use]
+    pub fn for_coin(&self, coin: &str) -> Self {
+        let mut out = self.clone();
+        out.marks.retain(|symbol, _| symbol == coin);
+        out.tape.retain(|row| row.coin == coin);
+        out
+    }
 }
 
 /// Reduce the book, marks, tape and feed to the snapshot the judge reads.

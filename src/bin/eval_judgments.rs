@@ -20,7 +20,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use typesafe_sdk::{Client, JsonContent, NoulCriteria, Question};
 
-use autobees::agent::labels::{PERCEPTION_INSTRUCTIONS, PERCEPTION_OPTIONS};
+use autobees::agent::labels::{RECOMMENDATION_INSTRUCTIONS, RECOMMENDATION_OPTIONS};
 use autobees::agent::perception::choice_criteria;
 use autobees::agent::questions::{GUARD_NO_MEANING, GUARD_YES_MEANING};
 
@@ -38,11 +38,21 @@ struct Data {
 struct PerceptionCase {
     /// The state exactly as the engine sent it.
     state: String,
-    /// The label the engine's own arithmetic gave that tick: `opportunity`
-    /// when any coin carried two agreeing voting channels (`Allow`),
-    /// `no_edge` when every name read `TooWeak`.
+    /// The label the engine's own arithmetic gave that tick. The tracked set
+    /// predates the three-option vocabulary: `opportunity` meant "a side was
+    /// there" and `no_edge` meant "no side". [`expected_label`] maps them onto
+    /// `LONG`/`HOLD`.
     label: String,
     split: String,
+}
+
+/// The three-option label a tracked case's old two-way label means.
+fn expected_label(label: &str) -> &str {
+    match label {
+        "opportunity" | "LONG" => "LONG",
+        "no_edge" | "HOLD" => "HOLD",
+        other => other,
+    }
 }
 
 /// The perception cases, read from the tracked file so the test and the
@@ -136,12 +146,12 @@ fn question(ask: &Ask) -> Question {
     }
 }
 
-/// The perception gate's question, built from the production table so the
-/// probe cannot drift from what the engine sends.
+/// The per-coin recommendation question, built from the production table so
+/// the probe cannot drift from what the engine sends.
 fn perception_question() -> Question {
     Question::choice(
-        PERCEPTION_INSTRUCTIONS,
-        choice_criteria(&PERCEPTION_OPTIONS),
+        RECOMMENDATION_INSTRUCTIONS,
+        choice_criteria(&RECOMMENDATION_OPTIONS),
     )
 }
 
@@ -571,10 +581,14 @@ async fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let p = score(&response, "q", &Positive::Label("opportunity".into())).unwrap_or(0.0);
+        // The expected label is the engine's own arithmetic mapped onto the
+        // three-option question the card asks. A `SHORT` case would need new
+        // data; the tracked set only separates "a side" from "no side".
+        let expected = expected_label(&case.label);
+        let p = score(&response, "q", &Positive::Label(expected.to_string())).unwrap_or(0.0);
         perception_rows.push(Scored {
             p,
-            positive: case.label == "opportunity",
+            positive: expected != "HOLD",
             holdout: case.split != "tune",
         });
     }
@@ -697,13 +711,26 @@ mod tests {
     fn the_perception_probe_uses_the_production_options() {
         let wire = serde_json::to_value(perception_question()).unwrap();
         assert_eq!(
-            wire["criteria"]["opportunity"],
-            PERCEPTION_OPTIONS[0].description
+            wire["criteria"]["LONG"],
+            RECOMMENDATION_OPTIONS[0].description
         );
         assert_eq!(
-            wire["criteria"]["no_edge"],
-            PERCEPTION_OPTIONS[1].description
+            wire["criteria"]["SHORT"],
+            RECOMMENDATION_OPTIONS[1].description
         );
+        assert_eq!(
+            wire["criteria"]["HOLD"],
+            RECOMMENDATION_OPTIONS[2].description
+        );
+    }
+
+    #[test]
+    fn the_old_two_way_labels_map_onto_the_three_way_question() {
+        assert_eq!(expected_label("opportunity"), "LONG");
+        assert_eq!(expected_label("no_edge"), "HOLD");
+        assert_eq!(expected_label("LONG"), "LONG");
+        assert_eq!(expected_label("HOLD"), "HOLD");
+        assert_eq!(expected_label("SHORT"), "SHORT");
     }
 
     #[test]

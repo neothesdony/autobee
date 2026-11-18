@@ -13,6 +13,12 @@
 //! `--min-positives` writes the dataset, prints the balance, and exits 2 below
 //! the threshold; the exit code is the gate, not the prose.
 //!
+//! The expected label is the recommendation vocabulary: `LONG` when the code's
+//! screen allowed a side, `HOLD` when it did not. The judge was re-labelled from
+//! the old `opportunity`/`no_edge` pair, so `AGENT_PERCEPTION_GATE` must be
+//! re-tuned on states archived after the change (ADR 0008); an old threshold
+//! was fitted to a different question.
+//!
 //! Run: `cargo run --jobs 2 --bin export_perception -- --out data/perception-train.jsonl`
 
 #![allow(clippy::cast_precision_loss)]
@@ -254,7 +260,7 @@ fn collect(
                     }
                     LabelSource::Fills => has_fill_within(fills, t, args.horizon_secs),
                 };
-                let label = if positive { "opportunity" } else { "no_edge" };
+                let label = if positive { "LONG" } else { "HOLD" };
                 rows.push(Row {
                     t,
                     positive,
@@ -304,7 +310,7 @@ fn main() -> ExitCode {
         _ => {}
     }
 
-    let question = autobees::agent::labels::perception_question();
+    let question = autobees::agent::labels::recommendation_question();
     let (rows, skipped, per_mode) = collect(&args, &fills, &screens, &question);
     let positives = rows.iter().filter(|row| row.positive).count();
 
