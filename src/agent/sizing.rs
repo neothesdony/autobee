@@ -477,8 +477,27 @@ pub(crate) fn structure_1h_range_reading(memos: &[WorkerMemo], coin: &str) -> Op
     range_reading_from(memos, coin, Some("structure-1h"))
 }
 
+/// True when the memo set has no usable 1h reading for `coin`: no
+/// `structure-1h` memo, or one without `range_pos_1h` and without the
+/// unreadable flag. An unreadable memo is already a long veto; re-fetching it
+/// every cycle would only repeat the failure.
+#[must_use]
+pub fn structure_1h_needs_refresh(memos: &[WorkerMemo], coin: &str) -> bool {
+    !memos.iter().any(|memo| {
+        memo.coin == coin
+            && memo.name == "structure-1h"
+            && (memo.numbers.contains_key("range_pos_1h")
+                || memo
+                    .numbers
+                    .get("unknown")
+                    .is_some_and(|value| *value > 0.0))
+    })
+}
+
 /// The reported 1h range position for `coin`, when one exists.
-/// 0 is the range low, 1 the high.
+/// 0 is the range low, 1 the high. This reads any memo and is telemetry;
+/// the gate uses `structure_1h_range_reading` so a worker memo cannot supply
+/// the gate's reading.
 #[must_use]
 pub fn range_reading(coin: &str, memos: &[WorkerMemo]) -> Option<f64> {
     range_reading_from(memos, coin, None)
@@ -504,5 +523,5 @@ fn range_reading_from(memos: &[WorkerMemo], coin: &str, name: Option<&str>) -> O
 /// through; fail-closed is the opposite: no reading, no new risk.
 #[must_use]
 pub fn missing_range_veto(memos: &[WorkerMemo], coin: &str, required: bool) -> bool {
-    required && range_reading(coin, memos).is_none()
+    required && structure_1h_range_reading(memos, coin).is_none()
 }

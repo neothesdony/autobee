@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use autobees::agent::sizing::{
     MIN_AGREEMENTS, ShortLocationVeto, Verdict, board_screen, evidence_report,
-    longs_favourable_funding_sign, short_location_veto, structure_1h_lower_lows, verdict,
+    longs_favourable_funding_sign, short_location_veto, structure_1h_lower_lows,
+    structure_1h_needs_refresh, verdict,
 };
 use autobees::agent::workers::WorkerMemo;
 use autobees::exchange::types::Side;
@@ -641,6 +642,36 @@ fn the_structure_1h_memo_is_a_veto_helper_not_a_vote() {
     let memos = [memo("structure-1h", &[("lower_lows", 1.0)])];
     assert!(structure_1h_lower_lows(&memos, "BTCUSDT"));
     assert!(!structure_1h_lower_lows(&memos, "SOLUSDT"));
+}
+
+#[test]
+fn a_15m_only_memo_set_needs_a_1h_refresh() {
+    let memos = [memo("structure-15m", &[("reclaim", 1.0)])];
+    assert!(structure_1h_needs_refresh(&memos, "BTCUSDT"));
+}
+
+#[test]
+fn a_1h_memo_with_a_range_does_not_need_a_refresh() {
+    let memos = [memo(
+        "structure-1h",
+        &[("range_pos_1h", 0.6), ("lower_lows", 0.0)],
+    )];
+    assert!(!structure_1h_needs_refresh(&memos, "BTCUSDT"));
+}
+
+#[test]
+fn a_1h_memo_without_a_range_needs_a_refresh() {
+    let memos = [memo("structure-1h", &[("lower_lows", 0.0)])];
+    assert!(structure_1h_needs_refresh(&memos, "BTCUSDT"));
+}
+
+#[test]
+fn an_unreadable_1h_memo_does_not_need_a_second_fetch() {
+    let memos = [memo(
+        "structure-1h",
+        &[("unknown", 1.0), ("lower_lows", 1.0)],
+    )];
+    assert!(!structure_1h_needs_refresh(&memos, "BTCUSDT"));
 }
 
 #[test]

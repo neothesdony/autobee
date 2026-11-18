@@ -3942,6 +3942,44 @@ async fn the_approved_playbook_decides_whether_a_missing_reading_vetoes() {
     );
 }
 
+#[tokio::test]
+async fn the_code_structure_read_satisfies_the_range_gate() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(50)],
+            rationale: "long".into(),
+        })),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(MissingRangeWorkers))
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: false,
+        reclaim: false,
+        breakdown: false,
+        fail_15m: true,
+    }));
+    memory
+        .save_playbook_version(&playbook_requiring_range())
+        .unwrap();
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "the code's 1h structure reading must satisfy the range gate"
+    );
+}
+
 /// Two channels support a short; the price-structure worker reports no range.
 struct MissingRangeWorkers;
 

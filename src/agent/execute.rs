@@ -280,10 +280,7 @@ impl QueenLoop {
                     // the v9 long confirmation can count wherever it applies.
                     let mut memos = memos.to_vec();
                     if self.market.is_some()
-                        && !memos.iter().any(|m| {
-                            m.coin == coin
-                                && (m.name == "structure-15m" || m.name == "structure-1h")
-                        })
+                        && sizing::structure_1h_needs_refresh(&memos, &coin)
                         && (self.workers.is_some() || intent.side == Some(Side::Short))
                     {
                         memos.extend(
