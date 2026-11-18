@@ -139,7 +139,10 @@ fn question(ask: &Ask) -> Question {
 /// The perception gate's question, built from the production table so the
 /// probe cannot drift from what the engine sends.
 fn perception_question() -> Question {
-    Question::choice(PERCEPTION_INSTRUCTIONS, choice_criteria(&PERCEPTION_OPTIONS))
+    Question::choice(
+        PERCEPTION_INSTRUCTIONS,
+        choice_criteria(&PERCEPTION_OPTIONS),
+    )
 }
 
 fn score(answer: &typesafe_sdk::SystemOneResponse, name: &str, positive: &Positive) -> Option<f64> {

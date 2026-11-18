@@ -189,7 +189,9 @@ pub async fn judge_news(
         .take(NEWS_MAX_OPTIONS)
         .collect();
     let state = titles.join("\n");
-    let labels: Vec<String> = (1..=titles.len()).map(|index| format!("h{index}")).collect();
+    let labels: Vec<String> = (1..=titles.len())
+        .map(|index| format!("h{index}"))
+        .collect();
     let options: Vec<ChoiceOption<'_>> = labels
         .iter()
         .zip(&titles)
@@ -450,7 +452,13 @@ impl Judge for HttpJudge {
         );
         let response = match self
             .client
-            .system_one(state, [("q", Question::choice(instructions, choice_criteria(options)))])
+            .system_one(
+                state,
+                [(
+                    "q",
+                    Question::choice(instructions, choice_criteria(options)),
+                )],
+            )
             .await
         {
             Ok(response) => response,
@@ -624,14 +632,16 @@ mod tests {
 
     #[test]
     fn a_choice_option_reaches_the_wire_with_its_description() {
-        let question =
-            typesafe_sdk::Question::choice("q", choice_criteria(&PERCEPTION_OPTIONS));
+        let question = typesafe_sdk::Question::choice("q", choice_criteria(&PERCEPTION_OPTIONS));
         let wire = serde_json::to_value(&question).unwrap();
         assert_eq!(
             wire["criteria"]["opportunity"],
             PERCEPTION_OPTIONS[0].description
         );
-        assert_eq!(wire["criteria"]["no_edge"], PERCEPTION_OPTIONS[1].description);
+        assert_eq!(
+            wire["criteria"]["no_edge"],
+            PERCEPTION_OPTIONS[1].description
+        );
         assert!(
             wire["criteria"]
                 .as_object()
@@ -1037,11 +1047,7 @@ mod tests {
             _instructions: &str,
             _options: &[ChoiceOption<'_>],
         ) -> Result<ChoiceOutcome, String> {
-            Ok(choice(
-                "h1",
-                self.probability,
-                &[("h1", self.probability)],
-            ))
+            Ok(choice("h1", self.probability, &[("h1", self.probability)]))
         }
 
         async fn nouls(
@@ -1082,11 +1088,7 @@ mod tests {
     #[tokio::test]
     async fn judge_news_ranks_the_candidates_and_reads_the_coin() {
         let judge = FakeJudge {
-            choice: Some(choice(
-                "h1",
-                0.9,
-                &[("h1", 0.8), ("h2", 0.05)],
-            )),
+            choice: Some(choice("h1", 0.9, &[("h1", 0.8), ("h2", 0.05)])),
             noul_by_marker: Some(("bullish".into(), 0.9)),
             ..Default::default()
         };
@@ -1171,11 +1173,7 @@ mod tests {
     #[tokio::test]
     async fn the_sentiment_is_the_direction_not_the_relevance() {
         let judge = FakeJudge {
-            choice: Some(choice(
-                "h1",
-                0.9,
-                &[("h1", 0.9)],
-            )),
+            choice: Some(choice("h1", 0.9, &[("h1", 0.9)])),
             noul_by_marker: Some(("bullish".into(), 0.1)),
             ..Default::default()
         };
