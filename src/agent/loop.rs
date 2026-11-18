@@ -901,8 +901,8 @@ impl QueenLoop {
                     &state.permuted().to_json(),
                     self.cfg.perception_gate,
                     [
-                        crate::agent::perception::PERCEPTION_LABELS[1],
-                        crate::agent::perception::PERCEPTION_LABELS[0],
+                        crate::agent::labels::PERCEPTION_OPTIONS[1],
+                        crate::agent::labels::PERCEPTION_OPTIONS[0],
                     ],
                 )
                 .await

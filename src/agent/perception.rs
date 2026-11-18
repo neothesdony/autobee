@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use typesafe_sdk::{Client, Question};
 
+use crate::agent::labels::{ChoiceOption, PERCEPTION_OPTIONS};
 use crate::market::rss_news::Headline;
 
 /// One calibrated yes/no judgment.
@@ -60,7 +61,7 @@ pub trait Judge: Send + Sync {
         &self,
         state: &str,
         instructions: &str,
-        labels: &[&str],
+        options: &[ChoiceOption<'_>],
     ) -> Result<ChoiceOutcome, String>;
 
     /// Answer several nouls over one state. The default asks them one at a
@@ -173,8 +174,14 @@ pub async fn judge_news(
         return None;
     }
     let titles: Vec<String> = candidates.iter().map(|h| h.title.clone()).collect();
-    let label_refs: Vec<&str> = titles.iter().map(String::as_str).collect();
     let state = titles.join("\n");
+    let options: Vec<ChoiceOption<'_>> = titles
+        .iter()
+        .map(|title| ChoiceOption {
+            label: title,
+            description: title,
+        })
+        .collect();
 
     // The ranking: which of these headlines is about this coin? The options
     // ARE the candidate titles, so the answer is a title the code already
@@ -183,7 +190,7 @@ pub async fn judge_news(
         .choice(
             &state,
             &format!("Which of these headlines is about {coin}?"),
-            &label_refs,
+            &options,
         )
         .await
         .ok()?;
@@ -243,17 +250,13 @@ pub async fn judge_news(
     })
 }
 
-/// The two labels the gate asks about, in the order the question offers them.
-/// Swapping them is the second encoding the confirm call uses.
-pub const PERCEPTION_LABELS: [&str; 2] = ["opportunity", "no_edge"];
-
 /// Fail-closed perception: a judge error is an empty scan, never a trade.
 ///
 /// `None` means NO JUDGEMENT: the judge failed. That is a different thing
 /// from a reading of "no edge", and the caller must be able to tell them
 /// apart — a failed perception is not evidence of an absence of an edge.
 pub async fn perceive(judge: &dyn Judge, snapshot: &str, gate: f64) -> Option<Perception> {
-    perceive_with(judge, snapshot, gate, PERCEPTION_LABELS).await
+    perceive_with(judge, snapshot, gate, PERCEPTION_OPTIONS).await
 }
 
 /// [`perceive`] with the option order under the caller's control.
@@ -265,18 +268,18 @@ pub async fn perceive_with(
     judge: &dyn Judge,
     snapshot: &str,
     gate: f64,
-    labels: [&str; 2],
+    options: [ChoiceOption<'static>; 2],
 ) -> Option<Perception> {
-    let instructions = "Is there a tradable opportunity right now, or is there no edge?";
+    let instructions = crate::agent::labels::PERCEPTION_INSTRUCTIONS;
     tracing::debug!(
         target: crate::agent::brain::BRAIN_LOG_TARGET,
         gate,
-        labels = ?labels,
+        options = ?options,
         state = %crate::redact::redact(snapshot),
         instructions,
         "perception request"
     );
-    match judge.choice(snapshot, instructions, &labels).await {
+    match judge.choice(snapshot, instructions, &options).await {
         Ok(choice) => {
             let opportunity = choice
                 .probabilities
@@ -405,23 +408,19 @@ impl Judge for HttpJudge {
         &self,
         state: &str,
         instructions: &str,
-        labels: &[&str],
+        options: &[ChoiceOption<'_>],
     ) -> Result<ChoiceOutcome, String> {
         tracing::debug!(
             target: crate::agent::brain::BRAIN_LOG_TARGET,
             question = "choice",
             state = %crate::redact::redact(state),
             instructions,
-            labels = ?labels,
+            options = ?options,
             "judge request"
         );
-        let criteria: Vec<(String, Option<typesafe_sdk::JsonContent>)> = labels
-            .iter()
-            .map(|label| ((*label).to_string(), None))
-            .collect();
         let response = match self
             .client
-            .system_one(state, [("q", Question::choice(instructions, criteria))])
+            .system_one(state, [("q", Question::choice(instructions, choice_criteria(options)))])
             .await
         {
             Ok(response) => response,
@@ -500,6 +499,26 @@ impl Judge for HttpJudge {
     }
 }
 
+/// The `choice` criteria on the wire: every option carries its description.
+///
+/// A bare label (`{"opportunity": null}`) gives the model nothing to
+/// distinguish the options, so the helper never produces one.
+fn choice_criteria(
+    options: &[ChoiceOption<'_>],
+) -> Vec<(String, Option<typesafe_sdk::JsonContent>)> {
+    options
+        .iter()
+        .map(|option| {
+            (
+                option.label.to_string(),
+                Some(typesafe_sdk::JsonContent::from(
+                    option.description.to_string(),
+                )),
+            )
+        })
+        .collect()
+}
+
 /// The batch answers, keyed by name. A name the response does not carry is an
 /// error: a missing answer is not evidence of a "no", and reading it as one
 /// would silently clear a guard.
@@ -546,7 +565,7 @@ impl Judge for FakeJudge {
         &self,
         _state: &str,
         _instructions: &str,
-        _labels: &[&str],
+        _options: &[ChoiceOption<'_>],
     ) -> Result<ChoiceOutcome, String> {
         if self.err {
             return Err("fake error".into());
@@ -572,6 +591,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_choice_option_reaches_the_wire_with_its_description() {
+        let question =
+            typesafe_sdk::Question::choice("q", choice_criteria(&PERCEPTION_OPTIONS));
+        let wire = serde_json::to_value(&question).unwrap();
+        assert_eq!(
+            wire["criteria"]["opportunity"],
+            PERCEPTION_OPTIONS[0].description
+        );
+        assert_eq!(wire["criteria"]["no_edge"], PERCEPTION_OPTIONS[1].description);
+        assert!(
+            wire["criteria"]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(serde_json::Value::is_string),
+            "no option may be sent bare: {wire}"
+        );
+    }
+
     #[tokio::test]
     async fn fake_judge_returns_scripted_choice() {
         let judge = FakeJudge {
@@ -579,7 +618,23 @@ mod tests {
             choice: Some(choice("trend", 0.9, &[("trend", 0.9), ("news", 0.1)])),
             ..Default::default()
         };
-        let outcome = judge.choice("s", "q", &["trend", "news"]).await.unwrap();
+        let outcome = judge
+            .choice(
+                "s",
+                "q",
+                &[
+                    ChoiceOption {
+                        label: "trend",
+                        description: "a trending market",
+                    },
+                    ChoiceOption {
+                        label: "news",
+                        description: "a news-driven move",
+                    },
+                ],
+            )
+            .await
+            .unwrap();
         assert_eq!(outcome.label, "trend");
         assert_eq!(outcome.confidence, 0.9);
         let noul = judge.noul("s", "q").await.unwrap();
@@ -592,7 +647,19 @@ mod tests {
             err: false,
             ..Default::default()
         };
-        assert!(judge.choice("s", "q", &["a"]).await.is_err());
+        assert!(
+            judge
+                .choice(
+                    "s",
+                    "q",
+                    &[ChoiceOption {
+                        label: "a",
+                        description: "the only option"
+                    }]
+                )
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -743,12 +810,12 @@ mod tests {
             &self,
             _state: &str,
             _instructions: &str,
-            labels: &[&str],
+            options: &[ChoiceOption<'_>],
         ) -> Result<ChoiceOutcome, String> {
             self.seen
                 .lock()
                 .unwrap()
-                .push(labels.iter().map(|label| (*label).to_string()).collect());
+                .push(options.iter().map(|o| o.label.to_string()).collect());
             Ok(choice(
                 "no_edge",
                 0.8,
@@ -762,9 +829,14 @@ mod tests {
     #[tokio::test]
     async fn the_option_order_reaches_the_judge() {
         let judge = LabelJudge::default();
-        let perception = perceive_with(&judge, "s", 0.7, ["no_edge", "opportunity"])
-            .await
-            .unwrap();
+        let perception = perceive_with(
+            &judge,
+            "s",
+            0.7,
+            [PERCEPTION_OPTIONS[1], PERCEPTION_OPTIONS[0]],
+        )
+        .await
+        .unwrap();
         assert!(perception.vetoes(0.7));
         assert_eq!(
             judge.seen.lock().unwrap()[0],

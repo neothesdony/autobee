@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use autobees::agent::memory::Memory;
+use autobees::agent::labels::ChoiceOption;
 use autobees::agent::perception::{ChoiceOutcome, Judge, NoulOutcome};
 use autobees::agent::tools::{ToolCtx, ToolName, call};
 use autobees::ledger::Ledger;
@@ -49,7 +50,7 @@ impl Judge for ScriptedJudge {
         &self,
         _state: &str,
         _instructions: &str,
-        _labels: &[&str],
+        _options: &[ChoiceOption<'_>],
     ) -> Result<ChoiceOutcome, String> {
         self.outcome.clone()
     }
