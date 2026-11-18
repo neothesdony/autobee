@@ -275,10 +275,8 @@ impl WorkerService for BrainWorkerService {
         let run_spec = spec.clone();
 
         if let Ok(memo) = spawn_worker(&spec, &pool, async move {
-            let (spent_before, tokens_before) = spend
-                .as_ref()
-                .map_or((Decimal::ZERO, 0), |s| (s.spent(), s.tokens()));
             let mut brain = ChatToolBrain::new(SharedChat(chat), run_spec.tools.clone());
+            brain = brain.with_token_budget(u64::from(run_spec.budget_tokens));
             if let Some(spend) = spend.clone() {
                 brain = brain.with_spend(spend);
             }
@@ -302,23 +300,27 @@ impl WorkerService for BrainWorkerService {
                 )
                 .await;
 
-            let confidence = match &judge {
-                Some(judge) => judge
-                    .noul(
-                        &decision.rationale,
-                        "Is this finding well-supported by the data the worker fetched, with concrete numbers?",
-                    )
-                    .await
-                    .map_or(0.5, |outcome| outcome.p),
-                None => 0.5,
+            // A worker stopped by its own ceiling has no answer to offer. A
+            // half-answer at zero confidence would still be read as a vote,
+            // so it is reported missing instead.
+            let cut = decision.rationale == crate::agent::brain::TOKEN_BUDGET_HOLD;
+            let confidence = if cut {
+                0.0
+            } else {
+                match &judge {
+                    Some(judge) => judge
+                        .noul(
+                            &decision.rationale,
+                            "Is this finding well-supported by the data the worker fetched, with concrete numbers?",
+                        )
+                        .await
+                        .map_or(0.5, |outcome| outcome.p),
+                    None => 0.5,
+                }
             };
             let numbers = memo_numbers(&session);
-            let tokens = spend
-                .as_ref()
-                .map_or(0, |s| s.tokens().saturating_sub(tokens_before));
-            let cost = spend
-                .as_ref()
-                .map_or(Decimal::ZERO, |s| spend_delta(s.spent(), spent_before));
+            let tokens = brain.used_tokens();
+            let cost = brain.used_cost();
 
             tracing::debug!(
                 target: crate::agent::brain::BRAIN_LOG_TARGET,
@@ -337,7 +339,7 @@ impl WorkerService for BrainWorkerService {
                 findings: decision.rationale,
                 numbers,
                 confidence,
-                missing: false,
+                missing: cut,
                 tokens,
                 cost,
                 coin: run_spec.coin.clone(),
@@ -362,14 +364,6 @@ impl WorkerService for BrainWorkerService {
             }
         }
     }
-}
-
-/// Spend delta that survives the tracker's UTC-midnight roll.
-fn spend_delta(after: Decimal, before: Decimal) -> Decimal {
-    after
-        .checked_sub(before)
-        .unwrap_or(Decimal::ZERO)
-        .max(Decimal::ZERO)
 }
 
 /// Scalar numbers the worker's tools returned, for the memo's `numbers`.
@@ -618,17 +612,5 @@ mod tests {
         let numbers = memo_numbers(&session);
 
         assert!((numbers["mentions"] - 4.0).abs() < 1e-9, "{numbers:?}");
-    }
-
-    #[test]
-    fn spend_delta_never_goes_negative() {
-        assert_eq!(
-            spend_delta(Decimal::from(5), Decimal::from(10)),
-            Decimal::ZERO
-        );
-        assert_eq!(
-            spend_delta(Decimal::new(15, 2), Decimal::new(5, 2)),
-            Decimal::new(10, 2)
-        );
     }
 }

@@ -108,6 +108,17 @@ fn final_json() -> String {
     .to_string()
 }
 
+fn reply_with_usage(content: String, input_tokens: u64, output_tokens: u64) -> ChatResponse {
+    ChatResponse {
+        content: Some(content),
+        tool_calls: Vec::new(),
+        usage: Usage {
+            input_tokens,
+            output_tokens,
+        },
+    }
+}
+
 #[tokio::test]
 async fn tool_loop_runs_and_concludes() {
     let memory = Memory::in_memory().unwrap();
@@ -737,4 +748,151 @@ async fn final_step_removes_tools_and_asks_for_json() {
     let last = seen[1].0.last().unwrap();
     assert_eq!(last.role, "user");
     assert!(last.content.as_deref().unwrap().contains("step budget"));
+}
+
+#[tokio::test]
+async fn each_brain_counts_its_own_tokens() {
+    use autobees::agent::spend::SpendTracker;
+
+    // Two workers share one spend tracker; each brain reports only its own.
+    let spend = Arc::new(SpendTracker::new(
+        Decimal::from(100),
+        Decimal::ONE,
+        Decimal::ONE,
+    ));
+    let slow = ChatToolBrain::new(
+        FakeTransport {
+            responses: Mutex::new(VecDeque::from(vec![reply_with_usage(final_json(), 10, 0)])),
+            calls: Arc::new(AtomicUsize::new(0)),
+        },
+        Vec::new(),
+    )
+    .with_spend(spend.clone());
+    let quick = ChatToolBrain::new(
+        FakeTransport {
+            responses: Mutex::new(VecDeque::from(vec![reply_with_usage(final_json(), 1, 1)])),
+            calls: Arc::new(AtomicUsize::new(0)),
+        },
+        Vec::new(),
+    )
+    .with_spend(spend.clone());
+    // A brain with no tracker still counts: tests, paper, the proposer.
+    let unattached = ChatToolBrain::new(
+        FakeTransport {
+            responses: Mutex::new(VecDeque::from(vec![reply_with_usage(final_json(), 2, 2)])),
+            calls: Arc::new(AtomicUsize::new(0)),
+        },
+        Vec::new(),
+    );
+
+    let memory = Memory::in_memory().unwrap();
+    let market = StubMarket;
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
+    for brain in [&slow, &quick, &unattached] {
+        let mut session = Session::default();
+        let _ = brain.run(&mut session, Budget { steps: 1 }, &ctx).await;
+    }
+
+    assert_eq!(slow.used_tokens(), 10);
+    assert_eq!(quick.used_tokens(), 2);
+    assert_eq!(unattached.used_tokens(), 4);
+    assert_eq!(unattached.used_cost(), Decimal::ZERO);
+}
+
+#[tokio::test]
+async fn a_brain_stops_before_the_request_that_breaks_its_budget() {
+    use autobees::agent::brain::TOKEN_BUDGET_HOLD;
+
+    let memory = Memory::in_memory().unwrap();
+    let market = StubMarket;
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
+    // Step 0 returns a tool call and costs 10 tokens; the next request would
+    // exceed a 10-token ceiling, so the run must stop with TOKEN_BUDGET_HOLD.
+    let transport = FakeTransport {
+        responses: Mutex::new(VecDeque::from(vec![
+            ChatResponse {
+                content: Some("looking".into()),
+                tool_calls: vec![market_call()],
+                usage: Usage {
+                    input_tokens: 5,
+                    output_tokens: 5,
+                },
+            },
+            ChatResponse {
+                content: Some(final_json()),
+                tool_calls: Vec::new(),
+                usage: Usage::default(),
+            },
+        ])),
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let calls = transport.calls.clone();
+    let brain = ChatToolBrain::new(transport, vec![ToolName::Market]).with_token_budget(10);
+
+    let decision = brain
+        .run(&mut Session::default(), Budget { steps: 3 }, &ctx)
+        .await;
+
+    assert_eq!(decision.rationale, TOKEN_BUDGET_HOLD);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "no second request");
+}
+
+#[tokio::test]
+async fn a_worker_cut_by_its_budget_is_missing_not_wrong() {
+    use autobees::agent::workers::{BrainWorkerService, WorkerPool, WorkerService, WorkerSpec};
+
+    let service = BrainWorkerService {
+        pool: Arc::new(WorkerPool::new(1)),
+        chat: Arc::new(FakeTransport {
+            responses: Mutex::new(VecDeque::from(vec![
+                ChatResponse {
+                    content: Some("reading".into()),
+                    tool_calls: vec![market_call()],
+                    usage: Usage {
+                        input_tokens: 1200,
+                        output_tokens: 1200,
+                    },
+                },
+                ChatResponse {
+                    content: Some(final_json()),
+                    tool_calls: Vec::new(),
+                    usage: Usage::default(),
+                },
+            ])),
+            calls: Arc::new(AtomicUsize::new(0)),
+        }),
+        model: "m".into(),
+        // 2000 tokens is 3 steps by the existing `budget_tokens / 512` rule, so
+        // the loop really does reach the second budget check.
+        max_tokens: 2000,
+        deadline_ms: 5_000,
+        spend: None,
+        judge: None,
+    };
+    let spec = WorkerSpec {
+        name: "market".into(),
+        question: "read the 15m bars".into(),
+        tools: vec![ToolName::Market],
+        budget_tokens: 2000,
+        deadline_ms: 5_000,
+        coin: "BTCUSDT".into(),
+    };
+    let memory = Memory::in_memory().unwrap();
+    let market = StubMarket;
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
+
+    let memo = service.spawn(spec, &ctx).await;
+
+    assert!(memo.missing, "a cut worker has no answer: {memo:?}");
+    assert!(
+        memo.tokens >= 2000,
+        "its own tokens, not the cycle's: {memo:?}"
+    );
+    assert_eq!(memo.confidence, 0.0);
 }

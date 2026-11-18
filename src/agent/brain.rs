@@ -2,6 +2,8 @@ use async_trait::async_trait;
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::agent::tools::{ToolCtx, ToolName, call_named};
 use crate::agent::types::QueenDecision;
@@ -471,6 +473,9 @@ fn compact_tool_history(messages: &[ChatMessage], keep_batches: usize) -> Vec<Ch
 pub const TRANSPORT_PREFIX: &str = "transport failure:";
 /// The hold returned when the daily spend cap refuses the turn.
 pub const DAILY_CAP_HOLD: &str = "daily cap";
+/// The hold returned when a brain's own token ceiling refuses the next request.
+/// A caller that needs a judgement, not a reply, treats this as "no answer".
+pub const TOKEN_BUDGET_HOLD: &str = "token budget";
 
 /// The Queen's multi-step tool loop over an OpenAI-compatible endpoint.
 pub struct ChatToolBrain<T: ChatTransport> {
@@ -478,6 +483,13 @@ pub struct ChatToolBrain<T: ChatTransport> {
     tools: Vec<ToolName>,
     definitions: Vec<Value>,
     spend: Option<Arc<crate::agent::spend::SpendTracker>>,
+    /// Tokens this brain's own requests used, input plus output. Every
+    /// concurrent brain reports only its own; the shared tracker reports the
+    /// sum of all of them.
+    used_tokens: AtomicU64,
+    used_cost: Mutex<Decimal>,
+    /// A hard ceiling on `used_tokens`. `None` means no ceiling.
+    token_budget: Option<u64>,
 }
 
 impl<T: ChatTransport> ChatToolBrain<T> {
@@ -488,6 +500,9 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             tools,
             definitions,
             spend: None,
+            used_tokens: AtomicU64::new(0),
+            used_cost: Mutex::new(Decimal::ZERO),
+            token_budget: None,
         }
     }
 
@@ -495,6 +510,50 @@ impl<T: ChatTransport> ChatToolBrain<T> {
     pub fn with_spend(mut self, spend: Arc<crate::agent::spend::SpendTracker>) -> Self {
         self.spend = Some(spend);
         self
+    }
+
+    /// Refuse the request after this many tokens have been used. `0` disables
+    /// the ceiling rather than blocking the first request.
+    #[must_use]
+    pub fn with_token_budget(mut self, tokens: u64) -> Self {
+        self.token_budget = (tokens > 0).then_some(tokens);
+        self
+    }
+
+    /// Tokens this brain's own requests used, input plus output.
+    #[must_use]
+    pub fn used_tokens(&self) -> u64 {
+        self.used_tokens.load(Ordering::Relaxed)
+    }
+
+    /// What those tokens cost, when a spend tracker priced them.
+    #[must_use]
+    pub fn used_cost(&self) -> Decimal {
+        *self
+            .used_cost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Count one reply against this brain alone, and add what it cost. A brain
+    /// with no tracker still counts its tokens; the cost is then unknown.
+    fn note_usage(&self, usage: Usage, cost: Decimal) {
+        self.used_tokens.fetch_add(
+            usage.input_tokens.saturating_add(usage.output_tokens),
+            Ordering::Relaxed,
+        );
+        if cost > Decimal::ZERO {
+            *self
+                .used_cost
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) += cost;
+        }
+    }
+
+    /// Checked before every request, so no repair turn slips past the ceiling.
+    fn over_budget(&self) -> bool {
+        self.token_budget
+            .is_some_and(|cap| self.used_tokens() >= cap)
     }
 
     /// The serialized tool schemas' approximate token cost.
@@ -540,7 +599,10 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             }
         };
         if let Some(spend) = &self.spend {
-            spend.charge(response.usage.input_tokens, response.usage.output_tokens);
+            let charged = spend.charge(response.usage.input_tokens, response.usage.output_tokens);
+            self.note_usage(response.usage, charged);
+        } else {
+            self.note_usage(response.usage, Decimal::ZERO);
         }
         tracing::debug!(
             target: BRAIN_LOG_TARGET,
@@ -562,6 +624,17 @@ impl<T: ChatTransport> ChatToolBrain<T> {
         ctx: &ToolCtx<'_>,
     ) -> QueenDecision {
         for step in 0..budget.steps {
+            if self.over_budget() {
+                tracing::debug!(
+                    target: BRAIN_LOG_TARGET,
+                    model = %session.model,
+                    step,
+                    used_tokens = self.used_tokens(),
+                    budget = ?self.token_budget,
+                    "brain stopped by its token budget"
+                );
+                return QueenDecision::hold(TOKEN_BUDGET_HOLD);
+            }
             let final_step = step + 1 >= budget.steps;
             // The system prompt is session state, not a chat turn: prepend it
             // on every request. A wake turn is added when the caller supplied
@@ -630,7 +703,9 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             );
 
             if let Some(spend) = &self.spend {
-                spend.charge(response.usage.input_tokens, response.usage.output_tokens);
+                let charged =
+                    spend.charge(response.usage.input_tokens, response.usage.output_tokens);
+                self.note_usage(response.usage, charged);
                 if spend.remaining() <= Decimal::ZERO {
                     tracing::debug!(
                         target: BRAIN_LOG_TARGET,
@@ -640,6 +715,8 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                     );
                     return QueenDecision::hold(DAILY_CAP_HOLD);
                 }
+            } else {
+                self.note_usage(response.usage, Decimal::ZERO);
             }
 
             if !response.tool_calls.is_empty() {
@@ -766,6 +843,9 @@ impl<T: ChatTransport> ChatToolBrain<T> {
     /// assistant turn is already in `session.messages`, so the correction can
     /// point straight at it.
     async fn repair_decision(&self, session: &Session) -> QueenDecision {
+        if self.over_budget() {
+            return QueenDecision::hold(TOKEN_BUDGET_HOLD);
+        }
         let mut wire = Vec::with_capacity(session.messages.len() + 2);
         wire.push(ChatMessage {
             role: "system".into(),
@@ -797,10 +877,13 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             }
         };
         if let Some(spend) = &self.spend {
-            spend.charge(response.usage.input_tokens, response.usage.output_tokens);
+            let charged = spend.charge(response.usage.input_tokens, response.usage.output_tokens);
+            self.note_usage(response.usage, charged);
             if spend.remaining() <= Decimal::ZERO {
                 return QueenDecision::hold(DAILY_CAP_HOLD);
             }
+        } else {
+            self.note_usage(response.usage, Decimal::ZERO);
         }
         tracing::debug!(
             target: BRAIN_LOG_TARGET,
