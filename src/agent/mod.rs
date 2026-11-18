@@ -9,6 +9,7 @@ pub mod correlation;
 pub mod diagnose;
 pub mod evolution;
 pub mod execute;
+pub mod fade;
 pub mod flow;
 pub mod guard;
 pub mod labels;

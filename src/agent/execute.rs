@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use rust_decimal::Decimal;
 
 use crate::agent::book::{client_order_id, to_order};
+use crate::agent::fade::{FADE_RSI, FADE_SLOPE_BARS, FadeVeto, short_fade_veto};
 use crate::agent::levels;
 use crate::agent::r#loop::QueenLoop;
 use crate::agent::memory::Thesis;
@@ -337,6 +338,55 @@ impl QueenLoop {
                                 );
                                 continue;
                             }
+                        }
+                    }
+                    // A4: a short that fades strength is not an entry. The
+                    // measured geometry — 15m RSI14 at or above 70 while the
+                    // 15m EMA20 is still rising — returned −0.27% at 24h
+                    // before costs over ~25,000 events. Code owns the veto;
+                    // the Queen keeps the thesis. The reading is the code's
+                    // own, on completed 15m bars, so a memo whose timeframe is
+                    // not written down cannot supply the number.
+                    if intent.side == Some(Side::Short) && self.cfg.short_fade_veto {
+                        match self.market.as_deref() {
+                            None => {
+                                self.record_code_veto(
+                                    &coin,
+                                    "evidence veto: no 15m feed for the structure; \
+                                     refusing new shorts",
+                                    decision_id,
+                                );
+                                continue;
+                            }
+                            Some(market) => match short_fade_veto(market, &coin).await {
+                                FadeVeto::Clear => {}
+                                FadeVeto::Fading(reading) => {
+                                    self.record_code_veto(
+                                            &coin,
+                                            &format!(
+                                                "evidence veto: short fades a rising 15m trend \
+                                                 (RSI14 {:.1} >= {:.0}, EMA20 {:+.2}% over {} bars)",
+                                                reading.rsi14,
+                                                FADE_RSI,
+                                                reading.ema_slope_pct,
+                                                FADE_SLOPE_BARS
+                                            ),
+                                            decision_id,
+                                        );
+                                    continue;
+                                }
+                                FadeVeto::Unreadable(reason) => {
+                                    self.record_code_veto(
+                                        &coin,
+                                        &format!(
+                                            "evidence veto: 15m structure unreadable ({reason}); \
+                                                 refusing new shorts"
+                                        ),
+                                        decision_id,
+                                    );
+                                    continue;
+                                }
+                            },
                         }
                     }
                     // With no worker service at all there is no sensing to

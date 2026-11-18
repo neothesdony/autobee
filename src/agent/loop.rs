@@ -73,6 +73,9 @@ pub struct LoopConfig {
     /// correlation is at or above 0.7. Off in test defaults; `config.rs`
     /// enables it for production.
     pub correlation_cap: bool,
+    /// Refuse a short that fades a still-rising 15m trend. Off in test
+    /// defaults; `config.rs` enables it for production.
+    pub short_fade_veto: bool,
     /// The largest round-trip cost the engine will pay as a fraction of the
     /// distance to the stop.
     pub cost_ratio_max: Decimal,
@@ -164,6 +167,7 @@ impl Default for LoopConfig {
             agent_enabled: true,
             max_positions: 10,
             correlation_cap: false,
+            short_fade_veto: false,
             cost_ratio_max: Decimal::new(35, 2),
             taker_bps: 5.0,
             slip_bps: 2.0,
