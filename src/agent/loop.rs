@@ -81,8 +81,10 @@ pub struct LoopConfig {
     /// correlation is at or above 0.7. Off in test defaults; `config.rs`
     /// enables it for production.
     pub correlation_cap: bool,
-    /// Refuse a short that fades a still-rising 15m trend. Off in test
-    /// defaults; `config.rs` enables it for production.
+    /// Retired veto. The short-fade reading was measured (−0.27% at 24h) and
+    /// now belongs on the recommendation card as advice, not a refusal; the
+    /// flag is kept so the env var keeps parsing, and `fade.rs` keeps the
+    /// reading available for a card reason.
     pub short_fade_veto: bool,
     /// The largest round-trip cost the engine will pay as a fraction of the
     /// distance to the stop.
@@ -1349,10 +1351,8 @@ impl QueenLoop {
                 venue,
                 margin,
                 margin_at_start,
-                memos: &memos,
                 round,
                 decision_id,
-                gate,
                 now_ms,
             },
         )

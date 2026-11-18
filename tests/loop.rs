@@ -1883,8 +1883,10 @@ async fn quorum_clamp_keeps_a_valid_order_at_the_venue_minimum() {
     );
 }
 
+/// A neutral board is advice, not a refusal. The card says no channel voted;
+/// the Queen opened anyway, and the order-integrity checks let it through.
 #[tokio::test]
-async fn neutral_evidence_vetoes_open() {
+async fn neutral_evidence_advises_and_the_queens_open_lands() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -1905,9 +1907,16 @@ async fn neutral_evidence_vetoes_open() {
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
-    assert!(exec.orders.lock().unwrap().is_empty());
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "a neutral board informs the choice; it does not refuse the order"
+    );
     let log = memory.recent_journal(20, None).unwrap();
-    assert!(log.iter().any(|e| e.text.contains("evidence veto")));
+    assert!(
+        !log.iter().any(|e| e.text.contains("evidence veto")),
+        "the execution path no longer refuses on evidence"
+    );
 }
 
 #[tokio::test]
@@ -2146,15 +2155,11 @@ impl autobees::agent::workers::WorkerService for MissingWorkers {
     }
 }
 
-/// A coin whose workers all failed carries no evidence, so the quorum
-/// refuses it. The owner's ruling of 2026-10-20: new risk requires
-/// evidence.
-///
-/// Before the ruling this trade went out at the Queen's FULL size, because
-/// the gate's `if report.covered` block is skipped for an uncovered coin —
-/// a bigger position than a coin with one weak signal, which is refused.
+/// A coin whose workers all failed carries no evidence. That is a reading on
+/// the card ("no channel reported a signal"), not a refusal: the Queen may
+/// still open, and the order-integrity checks decide whether it is placeable.
 #[tokio::test]
-async fn missing_worker_refuses_open_for_lack_of_evidence() {
+async fn missing_worker_advises_and_the_queens_open_lands() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -2175,16 +2180,15 @@ async fn missing_worker_refuses_open_for_lack_of_evidence() {
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
-    // No evidence is not bearish evidence, but it is also not evidence FOR a
-    // trade, and it is not evidence the Queen may open full size on.
-    assert!(
-        exec.orders.lock().unwrap().is_empty(),
-        "a coin whose workers all failed must not be opened"
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "missing evidence is advice now, not a veto"
     );
     let log = memory.recent_journal(20, None).unwrap();
     assert!(
-        log.iter().any(|e| e.text.contains("evidence veto")),
-        "the refusal must be journalled"
+        !log.iter().any(|e| e.text.contains("evidence veto")),
+        "the execution path no longer refuses on evidence"
     );
 }
 
@@ -2333,9 +2337,10 @@ async fn a_genuinely_conflicted_quorum_that_nets_toward_the_side_trades() {
     assert_eq!(orders[0].notional, Decimal::from(100));
 }
 
-/// The same conflicted evidence against the side must be refused.
+/// Evidence that nets against the side is a warning on the card, not a veto.
+/// The Queen owns the choice; if she takes the short, it goes.
 #[tokio::test]
-async fn a_conflicted_quorum_that_nets_against_the_side_is_refused() {
+async fn a_conflicted_quorum_that_nets_against_the_side_advises_only() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -2346,10 +2351,7 @@ async fn a_conflicted_quorum_that_nets_against_the_side_is_refused() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
-            actions: vec![QueenIntent {
-                side: Some(Side::Short),
-                ..open(100)
-            }],
+            actions: vec![open_short(100)],
             rationale: "short".into(),
         })),
         exec.clone(),
@@ -2359,15 +2361,15 @@ async fn a_conflicted_quorum_that_nets_against_the_side_is_refused() {
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
-    let orders = exec.orders.lock().unwrap();
-    assert!(
-        orders.is_empty(),
-        "evidence that nets against the side must not open that side"
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "the card reports the opposition; the Queen's short still goes"
     );
     let log = memory.recent_journal(20, None).unwrap();
     assert!(
-        log.iter().any(|e| e.text.contains("evidence veto")),
-        "the refusal must be journalled"
+        !log.iter().any(|e| e.text.contains("evidence veto")),
+        "the execution path no longer refuses on evidence"
     );
 }
 
@@ -2659,46 +2661,6 @@ async fn an_oversold_coin_in_a_downtrend_supports_the_long() {
     // price-structure (setup +1), positioning (funding -1 -> +1) and flow
     // (+1) all support the long: three channels, so the Queen's full size.
     assert_eq!(orders[0].notional, Decimal::from(100));
-}
-
-/// A refusal must say how many channels agreed, so it can be audited later.
-#[tokio::test]
-async fn a_refusal_names_the_channel_agreement() {
-    let memory = Arc::new(Memory::in_memory().unwrap());
-    let exec = Arc::new(RecordingExec {
-        orders: Mutex::new(Vec::new()),
-        decisions_at_call: Mutex::new(Vec::new()),
-        memory: memory.clone(),
-        price: Decimal::from(100),
-    });
-    let queen = build(
-        memory.clone(),
-        Box::new(FakeMaker(QueenDecision {
-            actions: vec![open(50)],
-            rationale: "open".into(),
-        })),
-        exec.clone(),
-        true,
-    )
-    .with_workers(Arc::new(NeutralWorkers));
-
-    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-
-    let log = memory.recent_journal(20, None).unwrap();
-    let refusal = log
-        .iter()
-        .find(|e| e.text.contains("evidence veto"))
-        .expect("the refusal must be journalled");
-    assert!(
-        refusal.text.contains("two channels"),
-        "the refusal must name what it wanted: {}",
-        refusal.text
-    );
-    assert!(
-        refusal.text.contains("votes=["),
-        "the refusal must name which channels voted and how many: {}",
-        refusal.text
-    );
 }
 
 /// The judge does not rewrite the Queen's edge class.
@@ -3999,8 +3961,11 @@ fn playbook_requiring_range() -> Playbook {
     }
 }
 
+/// An approved playbook asking for a range reading is advice on the card
+/// (`range ?` when the feed cannot supply one), not a refusal. The Queen's
+/// open goes in both configurations.
 #[tokio::test]
-async fn the_approved_playbook_decides_whether_a_missing_reading_vetoes() {
+async fn the_approved_playbook_no_longer_refuses_a_missing_range_reading() {
     let (_memory, exec, queen) = missing_range_cycle();
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
     assert_eq!(
@@ -4014,13 +3979,14 @@ async fn the_approved_playbook_decides_whether_a_missing_reading_vetoes() {
         .save_playbook_version(&playbook_requiring_range())
         .unwrap();
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-    assert!(
-        exec.orders.lock().unwrap().is_empty(),
-        "an approved playbook requiring a reading refuses the blind entry"
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "a playbook asking for a range reading is advice, not a veto"
     );
     let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
     assert!(
-        vetoes
+        !vetoes
             .iter()
             .any(|e| e.text.contains("range reading missing")),
         "{vetoes:?}"
@@ -5292,8 +5258,10 @@ impl autobees::agent::workers::WorkerService for FlowOnlyWorkers {
     }
 }
 
+/// A short under the floor without a confirmed breakdown is a card warning
+/// ("1h range 0.9x without a confirmed breakdown"), not a refusal.
 #[tokio::test]
-async fn a_short_under_the_floor_without_confirmed_breakdown_is_vetoed() {
+async fn a_short_under_the_floor_advises_but_does_not_refuse_the_queens_short() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -5320,21 +5288,24 @@ async fn a_short_under_the_floor_without_confirmed_breakdown_is_vetoed() {
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
-    assert!(
-        exec.orders.lock().unwrap().is_empty(),
-        "an oversold short must wait for a confirmed breakdown"
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "the card advises on the short's location; the Queen's short still goes"
     );
     let vetoes = memory.recent_journal_kinds(&["code_veto"], 10).unwrap();
     assert!(
-        vetoes
+        !vetoes
             .iter()
             .any(|entry| entry.text.contains("short at the range extreme")),
-        "the refusal must name the range extreme: {vetoes:?}"
+        "{vetoes:?}"
     );
 }
 
+/// A 1h lower-low run is on the card; it does not refuse the long the Queen
+/// chose even when the 15m reclaims.
 #[tokio::test]
-async fn a_1h_lower_low_veto_blocks_a_15m_reclaim() {
+async fn a_1h_lower_low_advises_but_does_not_refuse_the_queens_open() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -5361,16 +5332,17 @@ async fn a_1h_lower_low_veto_blocks_a_15m_reclaim() {
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
-    assert!(
-        exec.orders.lock().unwrap().is_empty(),
-        "a 1h lower-low run must refuse the long even when the 15m reclaims"
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "the card reports the 1h lower-low run; the Queen's open still goes"
     );
     let vetoes = memory.recent_journal_kinds(&["code_veto"], 10).unwrap();
     assert!(
-        vetoes.iter().any(|entry| entry
+        !vetoes.iter().any(|entry| entry
             .text
             .contains("1h structure is still making lower lows")),
-        "the refusal must name the 1h lower-low run: {vetoes:?}"
+        "{vetoes:?}"
     );
 }
 
@@ -5765,8 +5737,10 @@ impl MarketApi for FailingHourlyMarket {
     }
 }
 
+/// An unreadable 1h feed is named on the card (`range ?`); it is not a veto on
+/// the Queen's long.
 #[tokio::test]
-async fn an_unreadable_1h_feed_refuses_a_long() {
+async fn an_unreadable_1h_advises_but_does_not_refuse_the_queens_open() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -5788,13 +5762,14 @@ async fn an_unreadable_1h_feed_refuses_a_long() {
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
-    assert!(
-        exec.orders.lock().unwrap().is_empty(),
-        "an unreadable 1h structure must fail closed"
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "an unreadable structure is unknown, not permission to refuse the Queen"
     );
     let vetoes = memory.recent_journal_kinds(&["code_veto"], 10).unwrap();
     assert!(
-        vetoes
+        !vetoes
             .iter()
             .any(|entry| entry.text.contains("1h structure could not be read")),
         "{vetoes:?}"

@@ -10,15 +10,11 @@ use std::sync::atomic::Ordering;
 use rust_decimal::Decimal;
 
 use crate::agent::book::{client_order_id, to_order};
-use crate::agent::fade::{FADE_RSI, FADE_SLOPE_BARS, FadeVeto, short_fade_veto};
-use crate::agent::levels;
 use crate::agent::r#loop::QueenLoop;
 use crate::agent::memory::Thesis;
 use crate::agent::risk::RiskContext;
-use crate::agent::sizing;
 use crate::agent::types::{Action, QueenDecision, QueenIntent, Side};
 use crate::agent::validate::{MarginView, RejectReason, VenueView, physical_validate};
-use crate::agent::workers::WorkerMemo;
 use crate::alerts;
 use crate::exchange::types::ExchangeError;
 
@@ -33,12 +29,8 @@ pub(crate) struct ExecEnv<'a> {
     pub venue: &'a dyn VenueView,
     pub margin: Decimal,
     pub margin_at_start: Decimal,
-    pub memos: &'a [WorkerMemo],
     pub round: u64,
     pub decision_id: Option<i64>,
-    /// The gate numbers the active playbook carried at decision time. Read
-    /// once by the cycle so every action is judged against one gate.
-    pub gate: levels::GateParams,
     /// The cycle's clock, shared with the gate and the structure memos.
     pub now_ms: i64,
 }
@@ -166,7 +158,6 @@ impl QueenLoop {
         let venue = env.venue;
         let margin = env.margin;
         let margin_at_start = env.margin_at_start;
-        let memos = env.memos;
         let round = env.round;
         let decision_id = env.decision_id;
         // Nothing fills while the guard is closing: the guard runs on its
@@ -194,10 +185,6 @@ impl QueenLoop {
             remaining = %remaining,
             "execution phase start"
         );
-        // Gate numbers ride the active playbook. The cycle read them once at
-        // decision time so every action here is judged against the same gate
-        // the Queen was shown.
-        let gate = env.gate;
         for (index, planned) in decision.actions.iter().enumerate() {
             tracing::debug!(
                 cycle = round,
@@ -273,213 +260,21 @@ impl QueenLoop {
             //
             // With no worker service at all there is no sensing to speak of,
             // so the quorum does not apply.
+            // A live engine whose book has not been reconciled does not know
+            // what it holds, so it cannot know what new risk it can carry. An
+            // unreconciled book is not an opinion about the trade, and it is
+            // the one evidence-shaped reading the execution path still refuses
+            // on.
+            //
+            // Every other reading — the 1h lower-low run, the short's place in
+            // the range, the fade, the two-channel quorum, the missing range —
+            // is on the Queen's card. The Queen has already chosen; the card
+            // informed that choice, and it does not get to refuse it here.
             if matches!(intent.action, Action::Open | Action::Add) {
                 if let Some(coin) = intent.coin.clone() {
-                    // The structure memos are per coin and computed by the
-                    // code. A coin the Queen named that the pre-decision
-                    // watchlist sweep did not cover gets its reading now, so
-                    // the v9 long confirmation can count wherever it applies.
-                    let mut memos = memos.to_vec();
-                    if self.market.is_some()
-                        && sizing::structure_1h_needs_refresh(&memos, &coin)
-                        && (self.workers.is_some() || intent.side == Some(Side::Short))
-                    {
-                        memos.extend(
-                            self.structure_memos(std::slice::from_ref(&coin), &gate, env.now_ms)
-                                .await,
-                        );
-                    }
-                    let memos = memos.as_slice();
-                    // A live engine whose book has not been reconciled
-                    // does not know what it holds, so it cannot know what
-                    // new risk it can carry.
                     if !self.venue_ok() {
                         self.record_code_veto(&coin, "venue book not reconciled", decision_id);
                         continue;
-                    }
-                    // A 1h lower-low run is a veto on a new long, not another
-                    // channel. The v9 confirmation is a 15m reading, and it
-                    // does not overrule falling 1h structure.
-                    if intent.side == Some(Side::Long)
-                        && sizing::structure_1h_lower_lows(memos, &coin)
-                    {
-                        let text = if sizing::structure_1h_unknown(memos, &coin) {
-                            "evidence veto: 1h structure could not be read; refusing new longs"
-                        } else {
-                            "evidence veto: 1h structure is still making lower lows"
-                        };
-                        self.record_code_veto(&coin, text, decision_id);
-                        continue;
-                    }
-                    // A short into an oversold range is only
-                    // allowed when the completed bar actually broke down. A
-                    // missing reading is never permission to sell.
-                    if intent.side == Some(Side::Short) {
-                        match sizing::short_location_veto(memos, &coin) {
-                            sizing::ShortLocationVeto::AllowedAboveFloor
-                            | sizing::ShortLocationVeto::ConfirmedBreakdown => {}
-                            sizing::ShortLocationVeto::MissingRange => {
-                                self.record_code_veto(
-                                    &coin,
-                                    "evidence veto: short requires a 1h range reading",
-                                    decision_id,
-                                );
-                                continue;
-                            }
-                            sizing::ShortLocationVeto::ShortAtRangeExtreme => {
-                                let range = sizing::structure_1h_range_reading(memos, &coin)
-                                    .unwrap_or_default();
-                                self.record_code_veto(
-                                    &coin,
-                                    &format!(
-                                        "evidence veto: short at the range extreme ({range:.2})"
-                                    ),
-                                    decision_id,
-                                );
-                                continue;
-                            }
-                        }
-                    }
-                    // A4: a short that fades strength is not an entry. The
-                    // measured geometry — 15m RSI14 at or above 70 while the
-                    // 15m EMA20 is still rising — returned −0.27% at 24h
-                    // before costs over ~25,000 events. Code owns the veto;
-                    // the Queen keeps the thesis. The reading is the code's
-                    // own, on completed 15m bars, so a memo whose timeframe is
-                    // not written down cannot supply the number.
-                    if intent.side == Some(Side::Short) && self.cfg.short_fade_veto {
-                        match self.market.as_deref() {
-                            None => {
-                                self.record_code_veto(
-                                    &coin,
-                                    "evidence veto: no 15m feed for the structure; \
-                                     refusing new shorts",
-                                    decision_id,
-                                );
-                                continue;
-                            }
-                            Some(market) => match short_fade_veto(market, &coin).await {
-                                FadeVeto::Clear => {}
-                                FadeVeto::Fading(reading) => {
-                                    self.record_code_veto(
-                                            &coin,
-                                            &format!(
-                                                "evidence veto: short fades a rising 15m trend \
-                                                 (RSI14 {:.1} >= {:.0}, EMA20 {:+.2}% over {} bars)",
-                                                reading.rsi14,
-                                                FADE_RSI,
-                                                reading.ema_slope_pct,
-                                                FADE_SLOPE_BARS
-                                            ),
-                                            decision_id,
-                                        );
-                                    continue;
-                                }
-                                FadeVeto::Unreadable(reason) => {
-                                    self.record_code_veto(
-                                        &coin,
-                                        &format!(
-                                            "evidence veto: 15m structure unreadable ({reason}); \
-                                                 refusing new shorts"
-                                        ),
-                                        decision_id,
-                                    );
-                                    continue;
-                                }
-                            },
-                        }
-                    }
-                    // With no worker service at all there is no sensing to
-                    // speak of, so the quorum does not apply and the
-                    // Queen's own number stands.
-                    if self.workers.is_some() {
-                        // The price-structure channel reports two readings:
-                        // the direction and the setup. They are complementary
-                        // per side, not competing readings: a long is
-                        // supported by a rising trend OR by a washed-out
-                        // setup, a short by a falling trend OR by an
-                        // overbought setup. So the channel votes for a side
-                        // when either reading supports it, and the quorum
-                        // counts the channels that agree with the side. No
-                        // judge call is needed here, and none is made: a
-                        // judgement that chose the scoring key was choosing
-                        // the rule, and it was measured unreliable.
-                        let report = sizing::evidence_report(&coin, memos);
-                        tracing::debug!(
-                            coin = %coin,
-                            sensed = report.sensed,
-                            covered = report.covered,
-                            long_votes = ?report.long_votes,
-                            short_votes = ?report.short_votes,
-                            side = ?intent.side,
-                            "evidence report"
-                        );
-                        if !report.sensed {
-                            // The code refused this trade, so it is a code
-                            // veto: the dashboard's veto card reads this
-                            // kind, and a Queen-level hold is not one.
-                            self.record_code_veto(
-                                &coin,
-                                "evidence veto: coin not sensed this cycle",
-                                decision_id,
-                            );
-                            continue;
-                        }
-                        if !report.covered {
-                            // The coin was sensed and every channel for it
-                            // failed, so there is no evidence to size the
-                            // trade on. New risk requires evidence: without
-                            // this the trade went out at the Queen's FULL
-                            // size, which is more than a coin with one weak
-                            // signal earns.
-                            self.record_code_veto(
-                                &coin,
-                                "evidence veto: no channel reported a signal",
-                                decision_id,
-                            );
-                            continue;
-                        }
-                        let side = intent.side.unwrap_or(Side::Long);
-                        match sizing::verdict(&report, side) {
-                            sizing::Verdict::Allow => {}
-                            sizing::Verdict::OpposesSide => {
-                                self.record_code_veto(
-                                    &coin,
-                                    &format!(
-                                        "evidence veto: the channels oppose the side ({})",
-                                        report.side_tally(side)
-                                    ),
-                                    decision_id,
-                                );
-                                continue;
-                            }
-                            sizing::Verdict::TooWeak => {
-                                self.record_code_veto(
-                                    &coin,
-                                    &format!(
-                                        "evidence veto: fewer than two channels agree ({})",
-                                        report.side_tally(side)
-                                    ),
-                                    decision_id,
-                                );
-                                continue;
-                            }
-                        }
-                        // A coin with no 1h position is missing the
-                        // reading the selection rules price entries
-                        // against. When the approved playbook requires
-                        // one, the gate refuses new risk rather than
-                        // waving the blind entry through.
-                        if gate.require_range_reading
-                            && sizing::missing_range_veto(memos, &coin, true)
-                        {
-                            self.record_code_veto(
-                                &coin,
-                                "evidence veto: range reading missing",
-                                decision_id,
-                            );
-                            continue;
-                        }
                     }
                 }
             }

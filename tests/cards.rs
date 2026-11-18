@@ -417,12 +417,11 @@ async fn an_open_persists_the_stated_confidence() {
     );
 }
 
-/// The "Code vetoes" card reads the code-level refusals. The evidence gate
-/// is one: the code refused the trade, so it belongs on that card. A
-/// Queen-level hold — no actions, her own rationale — is not a code veto
-/// and must not appear there.
+/// A neutral board is advice, and the Queen's open lands. Nothing in the
+/// execution path reads the card, so the trade is not journalled as a code
+/// refusal — there was no refusal.
 #[tokio::test]
-async fn an_evidence_veto_is_a_code_veto() {
+async fn an_advisory_card_is_not_a_code_veto() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -443,20 +442,23 @@ async fn an_evidence_veto_is_a_code_veto() {
     )
     .with_workers(Arc::new(NeutralVetoWorkers));
 
+    // An order is sized at a price. The live engine refreshes marks from the
+    // feed; the test supplies the one the feed would have.
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
+    assert_eq!(exec.orders.lock().unwrap().len(), 1, "the open lands");
     let vetoes = memory.recent_journal_kinds(&["code_veto"], 6).unwrap();
-    assert_eq!(
-        vetoes.len(),
-        1,
-        "the evidence gate refused the trade, so it must be journalled as a code veto"
-    );
     assert!(
-        vetoes[0].text.contains("evidence veto"),
-        "the refusal must keep its reason, got {}",
-        vetoes[0].text
+        vetoes.is_empty(),
+        "an advisory card is not a code veto, found {:?}",
+        vetoes.iter().map(|v| &v.text).collect::<Vec<_>>()
     );
-    assert_eq!(vetoes[0].coin.as_deref(), Some("BTCUSDT"));
 }
 
 /// A Queen-level hold is her own judgement, not a code refusal. It must not
@@ -546,7 +548,8 @@ async fn a_physical_refusal_is_a_code_veto() {
 }
 
 /// A code veto still reaches the "Decision ledger", so the Queen can see
-/// what the code refused alongside what she decided.
+/// what the code refused alongside what she decided. The position cap is the
+/// remaining kind of refusal this path produces.
 #[tokio::test]
 async fn a_code_veto_is_in_the_decision_ledger() {
     let memory = Arc::new(Memory::in_memory().unwrap());
@@ -563,11 +566,10 @@ async fn a_code_veto_is_in_the_decision_ledger() {
         })),
         LoopConfig {
             agent_enabled: true,
-            max_positions: 10,
+            max_positions: 0,
             ..LoopConfig::default()
         },
-    )
-    .with_workers(Arc::new(NeutralVetoWorkers));
+    );
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
@@ -575,8 +577,8 @@ async fn a_code_veto_is_in_the_decision_ledger() {
         .recent_journal_kinds(&["thesis", "hold", "validation_reject", "code_veto"], 20)
         .unwrap();
     assert!(
-        ledger.iter().any(|e| e.text.contains("evidence veto")),
-        "the refusal must be on the decision ledger"
+        ledger.iter().any(|e| e.text == "position_cap"),
+        "the refusal must be on the decision ledger: {ledger:?}"
     );
 }
 
@@ -600,11 +602,10 @@ async fn a_code_veto_is_published_to_the_live_feed() {
         })),
         LoopConfig {
             agent_enabled: true,
-            max_positions: 10,
+            max_positions: 0,
             ..LoopConfig::default()
         },
-    )
-    .with_workers(Arc::new(NeutralVetoWorkers));
+    );
 
     let mut rx = queen.bus.subscribe();
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
@@ -615,10 +616,8 @@ async fn a_code_veto_is_published_to_the_live_feed() {
         if event.kind == "code_veto" {
             found = true;
             assert_eq!(event.payload["coin"], "BTCUSDT");
-            assert!(
-                event.payload["reason"]
-                    .as_str()
-                    .is_some_and(|r| r.contains("evidence veto")),
+            assert_eq!(
+                event.payload["reason"], "position_cap",
                 "the event must carry the reason, got {}",
                 event.payload["reason"]
             );
