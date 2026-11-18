@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use typesafe_sdk::{Client, Question};
 
-use crate::agent::labels::{ChoiceOption, PERCEPTION_OPTIONS, PerceptionLabel};
+use crate::agent::labels::{ChoiceOption, NEWS_MAX_OPTIONS, PERCEPTION_OPTIONS, PerceptionLabel};
 use crate::market::rss_news::Headline;
 
 /// One calibrated yes/no judgment.
@@ -175,19 +175,33 @@ pub async fn judge_news(
     if candidates.is_empty() {
         return None;
     }
-    let titles: Vec<String> = candidates.iter().map(|h| h.title.clone()).collect();
-    let state = titles.join("\n");
-    let options: Vec<ChoiceOption<'_>> = titles
+    // One option per distinct headline, newest first. The label is the
+    // POSITION, not the title: the same story arrives from several feeds, and
+    // an option map keyed by title would merge the copies into one option
+    // while the title filter kept both. Past a dozen options the checkpoint's
+    // distribution degrades and a threshold fitted at one option count stops
+    // transferring.
+    let mut seen = HashSet::new();
+    let titles: Vec<String> = candidates
         .iter()
-        .map(|title| ChoiceOption {
-            label: title,
+        .map(|h| h.title.clone())
+        .filter(|title| seen.insert(title.clone()))
+        .take(NEWS_MAX_OPTIONS)
+        .collect();
+    let state = titles.join("\n");
+    let labels: Vec<String> = (1..=titles.len()).map(|index| format!("h{index}")).collect();
+    let options: Vec<ChoiceOption<'_>> = labels
+        .iter()
+        .zip(&titles)
+        .map(|(label, title)| ChoiceOption {
+            label,
             description: title,
         })
         .collect();
 
-    // The ranking: which of these headlines is about this coin? The options
-    // ARE the candidate titles, so the answer is a title the code already
-    // holds, copied verbatim.
+    // The ranking: which of these headlines is about this coin? The label
+    // is the position and the HEADLINE is the description, so every option
+    // names exactly one distinct title.
     let ranking = judge
         .choice(
             &state,
@@ -208,13 +222,14 @@ pub async fn judge_news(
 
     let relevant: Vec<String> = titles
         .iter()
-        .filter(|title| {
+        .zip(&labels)
+        .filter(|(_, label)| {
             ranking
                 .probabilities
-                .get(*title)
+                .get(*label)
                 .is_some_and(|p| *p >= NEWS_RELEVANCE_THRESHOLD)
         })
-        .cloned()
+        .map(|(title, _)| title.clone())
         .collect();
 
     // The feed says nothing about this coin: that is a real reading of
@@ -887,6 +902,114 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
+    struct OptionJudge {
+        seen: std::sync::Mutex<Vec<Vec<(String, String)>>>,
+        probability: f64,
+    }
+
+    impl OptionJudge {
+        fn last(&self) -> Vec<(String, String)> {
+            self.seen
+                .lock()
+                .unwrap()
+                .last()
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    #[async_trait]
+    impl Judge for OptionJudge {
+        async fn noul(&self, _state: &str, _instructions: &str) -> Result<NoulOutcome, String> {
+            Ok(NoulOutcome { p: 0.9 })
+        }
+
+        async fn choice(
+            &self,
+            _state: &str,
+            _instructions: &str,
+            options: &[ChoiceOption<'_>],
+        ) -> Result<ChoiceOutcome, String> {
+            self.seen.lock().unwrap().push(
+                options
+                    .iter()
+                    .map(|o| (o.label.to_string(), o.description.to_string()))
+                    .collect(),
+            );
+            Ok(choice("h1", self.probability, &[("h1", self.probability)]))
+        }
+    }
+
+    fn headline(title: &str) -> crate::market::rss_news::Headline {
+        crate::market::rss_news::Headline {
+            title: title.into(),
+            ts: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn two_identical_titles_share_one_option_and_one_probability() {
+        let judge = OptionJudge {
+            probability: 0.9,
+            ..Default::default()
+        };
+        let candidates = vec![
+            headline("Bitcoin surges past ATH"),
+            headline("Bitcoin surges past ATH"),
+        ];
+
+        let judgement = judge_news(&judge, "BTCUSDT", &candidates).await.unwrap();
+
+        let options = judge.last();
+        assert_eq!(options.len(), 1, "one title is one option: {options:?}");
+        assert_eq!(
+            options[0],
+            ("h1".to_string(), "Bitcoin surges past ATH".to_string())
+        );
+        assert_eq!(
+            judgement.relevant,
+            vec!["Bitcoin surges past ATH".to_string()],
+            "the title is not repeated just because the feed carried it twice"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_ranking_sends_at_most_the_option_cap() {
+        let judge = OptionJudge::default();
+        let candidates: Vec<_> = (0..20)
+            .map(|i| headline(&format!("Bitcoin headline {i}")))
+            .collect();
+
+        let _ = judge_news(&judge, "BTCUSDT", &candidates).await;
+
+        let options = judge.last();
+        assert_eq!(
+            options.len(),
+            crate::agent::labels::NEWS_MAX_OPTIONS,
+            "the judge is not handed the whole feed"
+        );
+        assert_eq!(options[0].0, "h1");
+        assert_eq!(
+            options[crate::agent::labels::NEWS_MAX_OPTIONS - 1].0,
+            format!("h{}", crate::agent::labels::NEWS_MAX_OPTIONS)
+        );
+        assert_eq!(
+            options[0].1, "Bitcoin headline 0",
+            "the newest candidates are kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_candidate_set_asks_nothing() {
+        let judge = OptionJudge::default();
+        assert!(judge_news(&judge, "BTCUSDT", &[]).await.is_none());
+        assert!(
+            judge.last().is_empty(),
+            "the judge is not asked about nothing"
+        );
+    }
+
     /// The judge ranks the candidates and reads the direction of the ones
     /// it selected. A judge that cannot answer yields no judgement, and the
     /// caller falls back to the deterministic reading.
@@ -894,12 +1017,9 @@ mod tests {
     async fn judge_news_ranks_the_candidates_and_reads_the_coin() {
         let judge = FakeJudge {
             choice: Some(choice(
-                "Bitcoin surges past ATH",
+                "h1",
                 0.9,
-                &[
-                    ("Bitcoin surges past ATH", 0.8),
-                    ("Unrelated headline", 0.05),
-                ],
+                &[("h1", 0.8), ("h2", 0.05)],
             )),
             noul_by_marker: Some(("bullish".into(), 0.9)),
             ..Default::default()
@@ -950,14 +1070,7 @@ mod tests {
     #[tokio::test]
     async fn a_feed_with_nothing_about_the_coin_reads_as_no_news() {
         let judge = FakeJudge {
-            choice: Some(choice(
-                "Unrelated headline",
-                0.2,
-                &[
-                    ("Bitcoin surges past ATH", 0.1),
-                    ("Unrelated headline", 0.15),
-                ],
-            )),
+            choice: Some(choice("h2", 0.2, &[("h1", 0.1), ("h2", 0.15)])),
             noul_by_marker: Some(("bullish".into(), 0.9)),
             ..Default::default()
         };
@@ -993,9 +1106,9 @@ mod tests {
     async fn the_sentiment_is_the_direction_not_the_relevance() {
         let judge = FakeJudge {
             choice: Some(choice(
-                "Bitcoin exchange hack drains funds",
+                "h1",
                 0.9,
-                &[("Bitcoin exchange hack drains funds", 0.9)],
+                &[("h1", 0.9)],
             )),
             noul_by_marker: Some(("bullish".into(), 0.1)),
             ..Default::default()
