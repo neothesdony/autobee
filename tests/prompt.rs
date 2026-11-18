@@ -50,3 +50,10 @@ fn the_prompt_tells_the_queen_the_evidence_rows_are_the_complete_board() {
     assert!(p.contains("The EVIDENCE rows are the complete board"), "{p}");
     assert!(p.contains("Do not open or add a coin without a row"), "{p}");
 }
+
+#[test]
+fn the_prompt_sends_the_queen_to_the_completed_bar_stats() {
+    let p = system_prompt(false);
+    assert!(p.contains("stats"), "{p}");
+    assert!(p.contains("do not compute"), "{p}");
+}

@@ -278,7 +278,10 @@ the CORE RULES and note the conflict in the rationale.
 
 CORE RULES
 1. Use tools to read data; never invent an edge. If no clear edge exists, return
-   empty actions and say why in rationale.
+   empty actions and say why in rationale. When you read candles, the `market`
+   tool's `stats` block is the code's completed-bar reading at this cycle's
+   clock. Use those numbers; do not compute a volume ratio or a reclaim from
+   the raw bars.
 2. Call `equity` before any open or add. size_usd is the order's NOTIONAL, not
    the margin posted (margin = size_usd / leverage). You own the risk decision:
    the code does not cap the loss from entry to stop as a percentage of equity.
