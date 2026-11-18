@@ -31,8 +31,6 @@ pub(crate) struct ExecEnv<'a> {
     pub margin_at_start: Decimal,
     pub round: u64,
     pub decision_id: Option<i64>,
-    /// The cycle's clock, shared with the gate and the structure memos.
-    pub now_ms: i64,
 }
 
 struct FixedMargin(Decimal);

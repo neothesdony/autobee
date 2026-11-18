@@ -932,7 +932,11 @@ impl QueenLoop {
         // survive being asked again in the other encoding. It fires only when
         // EVERY sensed coin is a confirmed `HOLD`: one coin with a side means
         // there is something to choose between, and the Queen chooses.
+        // Every sensed coin must have answered, and every answer must be a
+        // confirmed `HOLD`. A coin the judge failed on carries no reading, and
+        // no reading is not a hold: the Queen still gets to look at the board.
         let all_hold = !recommendations.is_empty()
+            && recommendations.len() == state.tape.len()
             && recommendations
                 .iter()
                 .all(|reading| reading.is_hold(self.cfg.perception_gate));
@@ -1356,7 +1360,6 @@ impl QueenLoop {
                 margin_at_start,
                 round,
                 decision_id,
-                now_ms,
             },
         )
         .await;

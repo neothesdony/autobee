@@ -163,8 +163,8 @@ fn number(memos: &[WorkerMemo], coin: &str, name: &str, key: &str) -> Option<f64
     memo(memos, coin, name).and_then(|m| m.numbers.get(key).copied())
 }
 
-/// The flow reading: the sentiment of the memo that counted the most
-/// coin-specific mentions.
+/// The flow channel's reading for this coin: its direction and how many
+/// coin-specific mentions it was based on.
 fn flow_reading(memos: &[WorkerMemo], coin: &str) -> FlowReading {
     let flow = memo(memos, coin, "flow");
     FlowReading {
@@ -285,6 +285,21 @@ fn build_card(
     }
     if code_setup == Some(-1.0) {
         reasons.push(format!("1h RSI {}", tenths(row.rsi_1h)));
+    }
+    // The two readings the old execution vetoes refused on now sit on the card
+    // with their numbers. A `HOLD` line stays one line, so these are visible in
+    // `card.reasons` and in the archive even when the card is a hold.
+    if lower_lows_1h.is_some_and(|run| run >= crate::agent::levels::MIN_LOWER_LOWS_1H as f64) {
+        reasons.push(format!("1h lower lows ({})", count(lower_lows_1h)));
+    }
+    if side == Some(Side::Short)
+        && range_pos_1h.is_some_and(|range| range < crate::agent::levels::SHORT_RANGE_FLOOR)
+        && breakdown_1h != Some(true)
+    {
+        reasons.push(format!(
+            "short at the bottom of the 1h range ({}) without a confirmed breakdown",
+            hundredths(range_pos_1h),
+        ));
     }
     for stat in stats.iter().filter(|stat| stat.n == 0) {
         reasons.push(format!("no closed {} trades", stat.edge_class));

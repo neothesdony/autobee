@@ -305,6 +305,52 @@ fn a_measured_cost_becomes_a_warning_above_the_threshold() {
 }
 
 #[test]
+fn the_card_carries_the_readings_the_old_vetoes_refused_on() {
+    // A short at the bottom of the 1h range with no confirmed breakdown.
+    let short_memos = vec![
+        memo(
+            "price-structure",
+            "XRPUSDT",
+            &[("trend", 0.0), ("setup", 0.0), ("range_pos_1h", 0.10)],
+        ),
+        memo(
+            "structure-1h",
+            "XRPUSDT",
+            &[
+                ("lower_lows", 3.0),
+                ("breakdown_confirmed", 0.0),
+                ("range_pos_1h", 0.10),
+            ],
+        ),
+    ];
+    let card = build_cards(
+        &[tape("XRPUSDT", 45.0, 0.10)],
+        &short_memos,
+        &[],
+        &[rec("XRPUSDT", Some(Side::Short), 0.72)],
+        0.35,
+    )
+    .remove(0);
+    assert!(
+        card.reasons
+            .iter()
+            .any(|r| r.contains("short at the bottom of the 1h range (0.10)")),
+        "{:?}",
+        card.reasons
+    );
+    assert!(
+        card.reasons.iter().any(|r| r.contains("1h lower lows (3)")),
+        "{:?}",
+        card.reasons
+    );
+    let line = render(std::slice::from_ref(&card));
+    assert!(
+        line.contains("short at the bottom of the 1h range"),
+        "{line}"
+    );
+}
+
+#[test]
 fn a_number_from_another_coins_memo_does_not_reach_the_card() {
     // The structure memo names ETHUSDT; the SOLUSDT card must not read it.
     let mut memos = sol_memos();

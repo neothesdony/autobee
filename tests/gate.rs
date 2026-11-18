@@ -389,6 +389,43 @@ async fn a_board_with_a_side_asks_the_judge_once() {
     );
 }
 
+/// A coin whose reading failed is not a `HOLD`. The board is incomplete, so the
+/// Queen still gets to look at it.
+#[tokio::test]
+async fn a_coin_with_no_reading_keeps_the_board_in_the_deep_loop() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let scripted = Arc::new(SeqJudge::new(vec![
+        Ok(choice("HOLD", 0.95)),
+        Err("timeout".into()),
+    ]));
+    let queen = QueenLoop::new(
+        Arc::new(Memory::in_memory().unwrap()),
+        Arc::new(NoopExec),
+        Box::new(CountingMaker {
+            calls: calls.clone(),
+        }),
+        LoopConfig {
+            watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
+            ..LoopConfig::default()
+        },
+    )
+    .with_judge(scripted.clone())
+    .with_market(Arc::new(GateMarket));
+
+    let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
+
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        1,
+        "an incomplete board must reach the Queen"
+    );
+    assert_eq!(
+        scripted.asked(),
+        2,
+        "one ask per sensed coin, and no confirm for an incomplete board"
+    );
+}
+
 /// A confirmed all-`HOLD` board is still skipped.
 #[tokio::test]
 async fn a_confirmed_hold_board_skips_the_deep_loop() {
