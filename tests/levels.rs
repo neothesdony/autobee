@@ -11,13 +11,11 @@ fn a_parameter_block_overrides_the_defaults() {
     let body = "---\n\
         selection.volume_bars: 12\n\
         selection.volume_ratio: 1.8\n\
-        selection.require_range_reading: true\n\
         ---\n\
         ## selection\nx\n";
     let parsed = parse_gate_params(body).unwrap().unwrap();
     assert_eq!(parsed.volume_bars, 12);
     assert!((parsed.volume_ratio - 1.8).abs() < f64::EPSILON);
-    assert!(parsed.require_range_reading);
 }
 
 #[test]
@@ -30,7 +28,6 @@ fn a_body_without_a_block_keeps_the_defaults() {
     let defaults = GateParams::default();
     assert_eq!(defaults.volume_bars, 10);
     assert!((defaults.volume_ratio - 1.5).abs() < f64::EPSILON);
-    assert!(!defaults.require_range_reading);
 }
 
 #[test]
@@ -161,7 +158,6 @@ fn the_tracked_v10_body_parses_to_the_remaining_numbers() {
     let params = parse_gate_params(&body).unwrap().unwrap();
     assert_eq!(params.volume_bars, 10);
     assert!((params.volume_ratio - 1.5).abs() < f64::EPSILON);
-    assert!(!params.require_range_reading);
 }
 
 fn breakdown_bars(

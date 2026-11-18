@@ -516,24 +516,26 @@ pub const CODE_CONTRACT: &str = "\
 CODE CONTRACT (authoritative; the candidate must not contradict it)
 - Risk at the stop is the Queen's decision. The code does not cap the loss as a
   percentage of equity. It requires a stop on the losing side and refuses a
-  stop whose round-trip cost exceeds the configured cost-ratio limit
-  (AGENT_COST_RATIO_MAX, default 0.35 of the stop distance).
+  stop the round trip cannot pay for (a cost ratio above 1.0,
+  `COST_RATIO_FLOOR`). A cost ratio above AGENT_COST_RATIO_MAX (default 0.35) is
+  a warning on the recommendation card, not a refusal.
 - Leverage is clamped to 20x; initial margin must fit free margin.
-- Quorum: two of flow (>= 2 coin-specific mentions whose sentiment matches the
-  side), structure-15m (confirmed reclaim: 2 higher lows, close above EMA20,
-  volume >= 1.5x the 20-bar baseline), and price-structure (washed-out setup
-  for a long, overbought setup for a short; a trend alone is not an entry).
-  Positioning, funding and open interest never vote.
-- A short below range_pos_1h 0.25 is refused unless the most recent completed
-  1h bar closed below the prior 20-bar low on >= 1.5x the volume baseline.
-  Missing range readings refuse shorts; require_range_reading=true refuses all
-  new risk without the code's 1h reading. A worker memo cannot supply it.
+- Recommendation cards are advice, not rules. The code counts the channel votes
+  (flow with >= 2 coin-specific mentions, structure-15m reclaim,
+  price-structure setup) and reports them on the card; a weak or opposing count
+  refuses nothing. Positioning, funding and open interest never vote.
+- The card reports the 1h range position, the 1h lower-low run, the breakdown
+  reading, the 15m reclaim and the short's place in the range. These are
+  readings the Queen sees before choosing; the execution path does not read a
+  card and refuses nothing on them.
 - New entries are limited to COIN-underlying USDT perpetuals, status TRADING,
   >= $100M 24h quote volume.
 - One position per coin.
 - When AGENT_CORRELATION_CAP is enabled (default), a new open is refused when
   any same-direction position's 30d daily return correlation is at or above
-  0.7. An unreadable or insufficient daily feed refuses the open.
+  0.7. An unreadable or insufficient daily feed refuses the open. The position
+  cap and this cap are owner risk limits over the book, not judgements about a
+  setup.
 ";
 
 const REVIEW_SYSTEM: &str = r#"You review a proposed edit to a trading playbook. You did not write it,
@@ -551,15 +553,13 @@ CONTRACT. Set code_claims_match false if any claim is contradicted.
 CORE RULES 2-6
 2. The Queen owns the risk decision: the code does not cap the loss from entry
    to stop as a percentage of equity. Size from the stop, not a fixed percentage.
-3. Quorum: two of flow (>= 2 coin-specific mentions whose sentiment matches
-   the side), structure-15m (confirmed reclaim), and price-structure
-   (washed-out setup for a long, overbought setup for a short; a trend alone is
-   not an entry). Positioning, funding and open interest never vote. The count
-   is conviction, not a size multiplier.
-4. A stop whose round-trip cost exceeds the configured cost-ratio limit is
-   refused.
-5. An opposing channel is opposition, not a veto. A coin with two channels on
-   each side is not tradeable.
+3. Recommendation cards are advice. The code counts the channel votes and
+   reports them; a weak or opposing count is not a refusal. Positioning, funding
+   and open interest never vote. The count is conviction, not a size multiplier.
+4. Only a stop the round trip cannot pay for (a cost ratio above 1.0) is
+   refused. A cost above the configured 0.35 is a card warning, not a rule.
+5. An opposing channel is opposition, not a veto. Do not propose text that says
+   the card's readings refuse a trade: the execution path does not read a card.
 6. Do not open a coin already held on the opposite side. Close it first.
 
 Answer ONLY one JSON object:

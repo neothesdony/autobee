@@ -460,7 +460,6 @@ fn market_on_the_incident_bars_reports_the_completed_ratio() {
     let gate = GateParams {
         volume_bars: 20,
         volume_ratio: 1.5,
-        require_range_reading: true,
     };
 
     let payload = market_payload("SOLUSDT", "15m", 50, &bars, 1_794_966_403_000, &gate);

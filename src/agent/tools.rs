@@ -166,7 +166,7 @@ impl ToolName {
             Self::PlaybookWrite => json!({
                 "type": "object",
                 "properties": {
-                    "body": { "type": "string", "description": "Full Markdown body; must start with the `---` block holding selection.volume_bars, selection.volume_ratio, selection.require_range_reading." },
+                    "body": { "type": "string", "description": "Full Markdown body; must start with the `---` block holding selection.volume_bars and selection.volume_ratio." },
                     "reason": { "type": "string" },
                     "evidence": { "type": "array", "items": { "type": "string" } }
                 },

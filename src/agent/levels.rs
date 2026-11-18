@@ -38,7 +38,6 @@ pub const PRIOR_LOW_BARS: usize = 20;
 pub struct GateParams {
     pub volume_bars: usize,
     pub volume_ratio: f64,
-    pub require_range_reading: bool,
 }
 
 impl Default for GateParams {
@@ -46,7 +45,6 @@ impl Default for GateParams {
         Self {
             volume_bars: VOLUME_BASELINE_BARS,
             volume_ratio: VOLUME_RATIO,
-            require_range_reading: false,
         }
     }
 }
@@ -199,8 +197,13 @@ pub fn parse_gate_params(body: &str) -> Result<Option<GateParams>, Vec<String>> 
         match key {
             // The range-extreme gate was removed; these keys are accepted
             // so playbook bodies approved before the removal still parse,
-            // and their values are ignored.
-            "selection.short_floor" | "selection.chase_high" | "selection.prior_low_bars" => {}
+            // and their values are ignored. `require_range_reading` is
+            // retired the same way: the card reports the range, and nothing
+            // refuses a trade for a missing reading.
+            "selection.short_floor"
+            | "selection.chase_high"
+            | "selection.prior_low_bars"
+            | "selection.require_range_reading" => {}
             "selection.volume_bars" => match parse_bars(value) {
                 Ok(v) => params.volume_bars = v,
                 Err(reason) => reasons.push(reason),
@@ -209,13 +212,6 @@ pub fn parse_gate_params(body: &str) -> Result<Option<GateParams>, Vec<String>> 
                 Ok(v) if (1.0..=10.0).contains(&v) => params.volume_ratio = v,
                 _ => reasons.push(format!(
                     "selection.volume_ratio must be a number in 1..=10, got `{value}`"
-                )),
-            },
-            "selection.require_range_reading" => match value {
-                "true" => params.require_range_reading = true,
-                "false" => params.require_range_reading = false,
-                _ => reasons.push(format!(
-                    "selection.require_range_reading must be true or false, got `{value}`"
                 )),
             },
             other => reasons.push(format!("unknown parameter `{other}`")),
