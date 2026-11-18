@@ -434,6 +434,42 @@ impl QueenLoop {
                 }
             }
 
+            // A second same-direction position in the same factor is not new
+            // edge. Only a full open is capped: an add is the same position,
+            // and one position per coin is already enforced above.
+            if intent.action == Action::Open && self.cfg.correlation_cap {
+                if let (Some(coin), Some(market), Some(side)) =
+                    (intent.coin.as_deref(), self.market.as_deref(), intent.side)
+                {
+                    let positions = self.ledger.read().await.positions.clone();
+                    match crate::agent::correlation::correlation_veto(
+                        market, coin, side, &positions,
+                    )
+                    .await
+                    {
+                        crate::agent::correlation::CorrelationVeto::Clear => {}
+                        crate::agent::correlation::CorrelationVeto::Correlated(peer) => {
+                            self.record_code_veto(
+                                coin,
+                                &format!("evidence veto: correlated with open {peer}"),
+                                decision_id,
+                            );
+                            continue;
+                        }
+                        crate::agent::correlation::CorrelationVeto::Unreadable(reason) => {
+                            self.record_code_veto(
+                                coin,
+                                &format!(
+                                    "evidence veto: correlation reading unreadable ({reason})"
+                                ),
+                                decision_id,
+                            );
+                            continue;
+                        }
+                    }
+                }
+            }
+
             let view = FixedMargin(remaining);
             let mark = intent
                 .coin

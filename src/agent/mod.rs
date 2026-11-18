@@ -5,6 +5,7 @@ pub mod attribution;
 pub mod book;
 pub mod brain;
 pub mod channels;
+pub mod correlation;
 pub mod diagnose;
 pub mod evolution;
 pub mod execute;

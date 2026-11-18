@@ -123,6 +123,9 @@ pub struct Config {
     pub agent_daily_usd_cap: Decimal,
     pub agent_max_steps: u32,
     pub agent_max_positions: usize,
+    /// Refuse a new open when a same-direction position's 30d daily return
+    /// correlation is at or above 0.7. A missing 1d feed refuses the open.
+    pub agent_correlation_cap: bool,
     /// The largest round-trip cost the engine will pay as a fraction of the
     /// distance to the stop.
     pub agent_cost_ratio_max: Decimal,
@@ -386,6 +389,7 @@ impl Config {
             agent_daily_usd_cap: parse_or("AGENT_DAILY_USD_CAP", Decimal::from(2))?,
             agent_max_steps: parse_or("AGENT_MAX_STEPS", 10)?,
             agent_max_positions: parse_or("AGENT_MAX_POSITIONS", 10)?,
+            agent_correlation_cap: parse_or("AGENT_CORRELATION_CAP", true)?,
             agent_cost_ratio_max: parse_or("AGENT_COST_RATIO_MAX", Decimal::new(35, 2))?,
             agent_taker_bps: parse_or("AGENT_TAKER_BPS", 5.0)?,
             agent_slip_bps: parse_or("AGENT_SLIP_BPS", 2.0)?,

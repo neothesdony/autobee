@@ -610,6 +610,7 @@ pub fn init(
         LoopConfig {
             agent_enabled: cfg.agent_enabled,
             max_positions: cfg.agent_max_positions,
+            correlation_cap: cfg.agent_correlation_cap,
             cost_ratio_max: cfg.agent_cost_ratio_max,
             taker_bps: cfg.agent_taker_bps,
             slip_bps: cfg.agent_slip_bps,

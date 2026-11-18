@@ -512,6 +512,9 @@ CODE CONTRACT (authoritative; the candidate must not contradict it)
 - New entries are limited to COIN-underlying USDT perpetuals, status TRADING,
   >= $100M 24h quote volume.
 - One position per coin.
+- When AGENT_CORRELATION_CAP is enabled (default), a new open is refused when
+  any same-direction position's 30d daily return correlation is at or above
+  0.7. An unreadable or insufficient daily feed refuses the open.
 ";
 
 const REVIEW_SYSTEM: &str = r#"You review a proposed edit to a trading playbook. You did not write it,

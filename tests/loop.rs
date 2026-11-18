@@ -4739,6 +4739,227 @@ impl MarketApi for StructureMarket {
     }
 }
 
+/// A market that serves 1h/15m structure plus per-symbol daily closes for the
+/// correlation cap. `fail_1d` models an unreadable daily feed.
+struct CorrelationMarket {
+    series: HashMap<String, Vec<Candle>>,
+    fail_1d: bool,
+}
+
+impl CorrelationMarket {
+    fn new(series: HashMap<String, Vec<Candle>>, fail_1d: bool) -> Self {
+        Self { series, fail_1d }
+    }
+}
+
+fn series_candles(closes: &[i64], step_ms: i64) -> Vec<Candle> {
+    let now = chrono::Utc::now().timestamp_millis();
+    closes
+        .iter()
+        .enumerate()
+        .map(|(index, close)| Candle {
+            open_time: now - ((closes.len() - index) as i64) * step_ms,
+            open: Decimal::from(*close),
+            high: Decimal::from(*close + 1),
+            low: Decimal::from(*close - 1),
+            close: Decimal::from(*close),
+            volume: Decimal::ONE,
+            quote_volume: Decimal::ZERO,
+            taker_buy_quote_volume: Decimal::ZERO,
+        })
+        .collect()
+}
+
+fn daily_candles(closes: &[i64]) -> Vec<Candle> {
+    series_candles(closes, 86_400_000)
+}
+
+fn rising() -> Vec<i64> {
+    (0..30).map(|i| 100 + i).collect()
+}
+
+#[async_trait]
+impl MarketApi for CorrelationMarket {
+    async fn candles(
+        &self,
+        symbol: &str,
+        interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        match interval {
+            "1d" if self.fail_1d => Err(ExchangeError::Other("1d feed down".into())),
+            "1d" => self
+                .series
+                .get(symbol)
+                .cloned()
+                .ok_or_else(|| ExchangeError::Other(format!("no 1d series for {symbol}"))),
+            "1h" => Ok(series_candles(&rising(), 3_600_000)),
+            _ => Ok(series_candles(&rising(), 900_000)),
+        }
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(100),
+            mark: Some(Decimal::from(100)),
+        })
+    }
+}
+
+fn long_eth() -> Position {
+    Position {
+        symbol: "ETHUSDT".into(),
+        side: Side::Long,
+        qty: Decimal::ONE,
+        entry: Decimal::from(2_000),
+        leverage: 5.0,
+        stop_px: Some(Decimal::from(1_900)),
+        take_profit_px: None,
+    }
+}
+
+async fn correlation_loop(
+    memory: Arc<Memory>,
+    exec: Arc<RecordingExec>,
+    market: CorrelationMarket,
+) -> QueenLoop {
+    let queen = QueenLoop::new(
+        memory,
+        exec,
+        Box::new(FakeMaker(QueenDecision {
+            actions: vec![open(50)],
+            rationale: "long".into(),
+        })),
+        LoopConfig {
+            agent_enabled: true,
+            correlation_cap: true,
+            ..LoopConfig::default()
+        },
+    )
+    .with_market(Arc::new(market));
+    queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(100));
+    queen
+        .marks
+        .write()
+        .await
+        .insert("ETHUSDT".into(), Decimal::from(2_000));
+    queen.note_marks_now();
+    queen
+}
+
+#[tokio::test]
+async fn a_correlated_second_long_is_refused() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let closes: Vec<i64> = (0..31).map(|i| 100 + (i % 5)).collect();
+    let queen = correlation_loop(
+        memory.clone(),
+        exec.clone(),
+        CorrelationMarket::new(
+            HashMap::from([
+                ("BTCUSDT".to_string(), daily_candles(&closes)),
+                ("ETHUSDT".to_string(), daily_candles(&closes)),
+            ]),
+            false,
+        ),
+    )
+    .await;
+    *queen.ledger.write().await = local_book(1_000, vec![long_eth()]);
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(exec.orders.lock().unwrap().is_empty());
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes
+            .iter()
+            .any(|entry| entry.text.contains("correlated with open ETHUSDT")),
+        "{vetoes:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_uncorrelated_second_long_is_allowed() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let btc: Vec<i64> = (0..31).map(|i| 100 + (i % 5)).collect();
+    let eth: Vec<i64> = (0..31).map(|i| 100 + ((i * 3) % 7)).collect();
+    let queen = correlation_loop(
+        memory.clone(),
+        exec.clone(),
+        CorrelationMarket::new(
+            HashMap::from([
+                ("BTCUSDT".to_string(), daily_candles(&btc)),
+                ("ETHUSDT".to_string(), daily_candles(&eth)),
+            ]),
+            false,
+        ),
+    )
+    .await;
+    *queen.ledger.write().await = local_book(1_000, vec![long_eth()]);
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert_eq!(exec.orders.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_unreadable_daily_feed_refuses_the_open() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let queen = correlation_loop(
+        memory.clone(),
+        exec.clone(),
+        CorrelationMarket::new(HashMap::new(), true),
+    )
+    .await;
+    *queen.ledger.write().await = local_book(1_000, vec![long_eth()]);
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(exec.orders.lock().unwrap().is_empty());
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes
+            .iter()
+            .any(|entry| entry.text.contains("correlation reading unreadable")),
+        "{vetoes:?}"
+    );
+}
+
 struct CaptureMemosMaker {
     memos: Arc<Mutex<Vec<autobees::agent::workers::WorkerMemo>>>,
 }

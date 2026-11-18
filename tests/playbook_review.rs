@@ -3,8 +3,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use autobees::agent::brain::{ChatMessage, ChatResponse, ChatTransport, Usage};
 use autobees::agent::playbook_review::{
-    ModelVerdict, PlaybookAnalyzer, ReviewRequest, ReviewVerdict, TapeRow, build_tape,
-    combine_verdict, diff_playbooks, parse_review, tape_table,
+    CODE_CONTRACT, ModelVerdict, PlaybookAnalyzer, ReviewRequest, ReviewVerdict, TapeRow,
+    build_tape, combine_verdict, diff_playbooks, parse_review, tape_table,
 };
 use autobees::agent::workers::{BrainWorkerService, WorkerPool};
 use autobees::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketApi, Ticker};
@@ -194,6 +194,12 @@ fn a_bad_tape_fit_is_rejected_even_when_the_model_approves() {
 fn parse_review_requires_the_code_claim_verdict() {
     let raw = r#"{"verdict":"approve","summary":"x","fits_tape":true,"coins":[],"findings":[]}"#;
     assert!(parse_review(raw).is_none());
+}
+
+#[test]
+fn the_contract_names_the_correlation_cap() {
+    assert!(CODE_CONTRACT.contains("same-direction position"));
+    assert!(CODE_CONTRACT.contains("0.7"));
 }
 
 fn candle(low: i64, close: i64, volume: i64, open_time: i64) -> Candle {
