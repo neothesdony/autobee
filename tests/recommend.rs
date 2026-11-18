@@ -171,6 +171,39 @@ fn card_with_no_class_stats() -> RecommendationCard {
     build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &[], &[], &[], 0.35).remove(0)
 }
 
+/// The 2026-11-18 BLESSUSDT shape: a card exists because the code read the
+/// tape, but the paid fan-out never ran for the coin. `0/2` must not read as
+/// "two channels looked and abstained".
+#[test]
+fn a_card_names_the_workers_that_did_not_run() {
+    let cards = build_cards(
+        &[tape("BLESSUSDT", 61.7, 0.145)],
+        &[],
+        &[],
+        &[rec("BLESSUSDT", Some(Side::Long), 0.95)],
+        0.35,
+    );
+    let block = render(&cards);
+
+    assert!(block.contains("not run: flow, price-structure"), "{block}");
+    assert!(
+        block.contains("flow and price-structure did not run for this coin"),
+        "{block}"
+    );
+}
+
+#[test]
+fn a_sensed_card_does_not_carry_the_not_run_note() {
+    let card = sol_card();
+
+    assert!(
+        card.missing_workers.is_empty(),
+        "{:?}",
+        card.missing_workers
+    );
+    assert!(!render(std::slice::from_ref(&card)).contains("not run:"));
+}
+
 fn card_with_side(side: Side) -> RecommendationCard {
     let rec = Recommendation {
         coin: "BTCUSDT".into(),

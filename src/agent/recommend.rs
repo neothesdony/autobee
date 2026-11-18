@@ -122,6 +122,14 @@ pub struct RecommendationCard {
     /// The ratio above which the card warns. The old hard 0.35 refusal is a
     /// warning now; only a stop inside one round trip is refused downstream.
     pub cost_warn: f64,
+    /// The voting channels the paid fan-out did not run for this coin.
+    ///
+    /// The code's structure readings cover every coin on the board, but the
+    /// `flow` and `price-structure` workers only cover the fan-out. Empty when
+    /// both ran. Without this, `0/2` reads as "both channels looked and
+    /// abstained" when one of them never ran — the difference between "no
+    /// evidence" and "evidence against".
+    pub missing_workers: Vec<String>,
     /// One line per reading that does not support the card's side.
     pub reasons: Vec<String>,
 }
@@ -266,6 +274,20 @@ fn build_card(
     let side = recommendation.and_then(|rec| rec.side);
     let mut reasons = Vec::new();
 
+    // A channel that never ran says nothing about the coin. Say so before the
+    // readings, because it changes what the empty vote lists mean.
+    let missing_workers: Vec<String> = ["flow", "price-structure"]
+        .into_iter()
+        .filter(|name| memo(memos, coin, name).is_none())
+        .map(str::to_string)
+        .collect();
+    if !missing_workers.is_empty() {
+        reasons.push(format!(
+            "{} did not run for this coin",
+            missing_workers.join(" and ")
+        ));
+    }
+
     if reclaim == Some(false) {
         reasons.push(format!(
             "reclaim not confirmed (hl={}, vol={})",
@@ -325,6 +347,7 @@ fn build_card(
         class_stats: stats.to_vec(),
         cost_ratio: None,
         cost_warn,
+        missing_workers,
         reasons,
     }
 }
@@ -396,7 +419,7 @@ fn compact_line(card: &RecommendationCard) -> String {
         "{} | Laya {} {:.2} | votes long=[{}] {}/{} short=[{}] {}/{} \
          | 1h rsi {} range {}/{} slope {} lower_lows {} \
          | 15m rsi {} hl {} vol {}/{} reclaim {} setup w{}/c{} atr {}% \
-         | flow {}/{} | {} | {}",
+         | flow {}/{} | {} | {}{}",
         card.coin,
         side,
         card.conviction,
@@ -423,7 +446,20 @@ fn compact_line(card: &RecommendationCard) -> String {
         count(card.flow.mentions),
         class_summary(&card.class_stats),
         cost_label(card),
+        missing_note(card),
     )
+}
+
+/// ` | not run: flow` when the fan-out did not cover this coin, else empty.
+///
+/// The card's `0/2` counts the channels that answered. Naming the ones that
+/// were never asked keeps the count from reading as evidence against a coin.
+fn missing_note(card: &RecommendationCard) -> String {
+    if card.missing_workers.is_empty() {
+        String::new()
+    } else {
+        format!(" | not run: {}", card.missing_workers.join(", "))
+    }
 }
 
 /// `cost 0.21R` once a stop has been priced, `cost warn 0.35R` before.

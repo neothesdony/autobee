@@ -1174,6 +1174,7 @@ mod tests {
             class_stats: Vec::new(),
             cost_ratio: None,
             cost_warn: 0.35,
+            missing_workers: Vec::new(),
             reasons: vec!["reclaim not confirmed (hl=1, vol=0.99)".into()],
         };
 
@@ -1207,6 +1208,7 @@ mod tests {
             class_stats: Vec::new(),
             cost_ratio: None,
             cost_warn: 0.35,
+            missing_workers: Vec::new(),
             reasons: vec!["1h RSI 77.9".into()],
         };
         let block = cards_block(std::slice::from_ref(&card));
