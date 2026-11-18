@@ -1,5 +1,5 @@
 use autobees::exchange::types::Candle;
-use autobees::market::candles::{FIFTEEN_MIN_MS, completed_bars, completed_bars_with};
+use autobees::market::candles::{FIFTEEN_MIN_MS, completed_bars, completed_bars_with, interval_ms};
 use rust_decimal::Decimal;
 
 fn bar(open_time: i64, close: i64) -> Candle {
@@ -35,4 +35,14 @@ fn the_1h_window_is_unchanged() {
     let now = 3 * 3_600_000 + 1;
     let bars = vec![bar(0, 100), bar(3_600_000, 101)];
     assert_eq!(completed_bars(&bars, now).len(), 2);
+}
+
+#[test]
+fn interval_ms_maps_the_gate_timeframes() {
+    assert_eq!(interval_ms("15m"), Some(900_000));
+    assert_eq!(interval_ms("1h"), Some(3_600_000));
+    assert_eq!(interval_ms("4h"), Some(14_400_000));
+    assert_eq!(interval_ms("1d"), Some(86_400_000));
+    assert_eq!(interval_ms("1M"), None, "a calendar month is not a fixed duration");
+    assert_eq!(interval_ms("7m"), None);
 }

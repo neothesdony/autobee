@@ -10,6 +10,29 @@ pub const HOUR_MS: i64 = 3_600_000;
 /// The 15m bar the playbook's long confirmation reads.
 pub const FIFTEEN_MIN_MS: i64 = 900_000;
 
+/// The duration of a kline interval. `None` for a calendar month, whose
+/// length varies, and for anything the venue does not name here.
+#[must_use]
+pub fn interval_ms(interval: &str) -> Option<i64> {
+    match interval {
+        "1m" => Some(60_000),
+        "3m" => Some(180_000),
+        "5m" => Some(300_000),
+        "15m" => Some(FIFTEEN_MIN_MS),
+        "30m" => Some(1_800_000),
+        "1h" => Some(HOUR_MS),
+        "2h" => Some(7_200_000),
+        "4h" => Some(14_400_000),
+        "6h" => Some(21_600_000),
+        "8h" => Some(28_800_000),
+        "12h" => Some(43_200_000),
+        "1d" => Some(86_400_000),
+        "3d" => Some(259_200_000),
+        "1w" => Some(604_800_000),
+        _ => None,
+    }
+}
+
 /// The bars whose window has closed as of `now_ms`, oldest first.
 ///
 /// The venue returns the in-progress bar last. A flow reading, a breakdown or
