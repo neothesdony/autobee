@@ -10,6 +10,16 @@ use rust_decimal::prelude::ToPrimitive;
 
 use crate::agent::types::Side;
 
+/// The round-trip cost as a fraction of the stop below which an entry is
+/// refused.
+///
+/// A ratio of `1.0` means the loss at the stop only just pays the round trip.
+/// Below it the trade cannot pay for itself at all, which is arithmetic, not
+/// an opinion about the setup. A ratio above the configured
+/// `cost_ratio_max` (0.35 in production) is a **card warning** now: the
+/// recommendation card says `cost 0.80R of the stop` and the Queen decides.
+pub const COST_RATIO_FLOOR: f64 = 1.0;
+
 /// The state a physical check needs to price risk.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RiskContext {
@@ -22,8 +32,9 @@ pub struct RiskContext {
     /// the whole position at its own stop, so the cap is checked on the
     /// enlarged notional at that stop, not on the entry alone.
     pub position_notional: Option<Decimal>,
-    /// The largest round-trip cost the engine will pay as a fraction of the
-    /// distance to the stop.
+    /// The ratio the recommendation card warns at. The card reports a measure
+    /// above it; the physical layer refuses only below
+    /// [`COST_RATIO_FLOOR`].
     pub cost_ratio_max: Decimal,
     /// Taker fee per side, in basis points.
     pub taker_bps: f64,

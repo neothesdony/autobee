@@ -322,8 +322,11 @@ pub fn physical_validate(
         // at the stop is not.
         crate::agent::risk::risk_at_stop(existing_notional + notional, risk.mark, stop, side)
             .ok_or(RejectReason::StopWrongSide)?;
-        // A stop that is too close cannot pay for the round trip. The guard
-        // fails closed: an input the cost function cannot price is refused.
+        // A stop that is too close cannot pay for the round trip. Only the
+        // floor is a refusal: the loss at the stop must be larger than the
+        // fees, or the trade loses before the market moves. An expensive but
+        // payable stop (`cost 0.80R`) is on the card as a warning, and the
+        // Queen has already chosen it.
         if let Some(ratio) = crate::agent::risk::cost_ratio(
             risk.mark,
             stop,
@@ -332,7 +335,9 @@ pub fn physical_validate(
             risk.slip_bps,
             risk.funding_bps,
         ) {
-            if Decimal::from_f64(ratio).unwrap_or(Decimal::ONE) > risk.cost_ratio_max {
+            let floor =
+                Decimal::from_f64(crate::agent::risk::COST_RATIO_FLOOR).unwrap_or(Decimal::ONE);
+            if Decimal::from_f64(ratio).unwrap_or(Decimal::ONE) > floor {
                 return Err(RejectReason::CostTooHigh);
             }
         } else {
@@ -474,8 +479,10 @@ mod tests {
     }
 
     #[test]
-    fn a_tight_stop_is_rejected_for_cost() {
-        let e = physical_validate(
+    fn a_cheap_stop_is_admitted_at_the_floor() {
+        // 0.25% stop against a 15bp round trip is a 0.60 ratio: above the old
+        // 0.35 refusal, below the one-round-trip floor.
+        let out = physical_validate(
             intent(Decimal::from(99_750)),
             &Venue,
             0,
@@ -483,7 +490,25 @@ mod tests {
             &Margin,
             &ctx(Decimal::new(35, 2)),
         );
-        assert_eq!(e.unwrap_err(), RejectReason::CostTooHigh);
+        assert!(
+            out.is_ok(),
+            "0.60 must be a warning, not a refusal: {out:?}"
+        );
+    }
+
+    #[test]
+    fn a_stop_inside_one_round_trip_is_refused() {
+        // 0.10% stop against 15bp: the loss at the stop is smaller than the
+        // cost, so the trade cannot pay for itself at all.
+        let err = physical_validate(
+            intent(Decimal::from(99_900)),
+            &Venue,
+            0,
+            8,
+            &Margin,
+            &ctx(Decimal::new(35, 2)),
+        );
+        assert_eq!(err.unwrap_err(), RejectReason::CostTooHigh);
     }
 
     #[test]
