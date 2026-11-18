@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make every label AutoBees sends to the Laya judge a described, code-owned option, close the perception label set so an unrecognised label is no judgement, and stop the news questions from using the checkpoint's known polarity failure shape.
+**Goal:** Make every label AutoBees sends to the Laya judge a described, code-owned option, close the perception label set so an unrecognised label is no judgement, stop the news questions from using the checkpoint's known polarity failure shape, and give the last criteria-less noul — the worker memo's confidence — a named pair of sides.
 
-**Architecture:** One new module, `src/agent/labels.rs`, owns the vocabulary: the two perception labels as an enum, described `choice` options, the news option cap, and the true/false meanings of both direction nouls. `Judge::choice` starts taking described options instead of bare strings, so a bare label cannot be sent at all; `perceive_with` parses the answer back through the enum and returns `None` for anything it did not offer; `judge_news` ranks by positional index labels (`h1..hn`) with the headline as the description, deduplicated and capped; the two direction nouls go through the existing batched `nouls` with named sides. Eval imports the same table, so a tuned threshold means something.
+**Architecture:** One new module, `src/agent/labels.rs`, owns the vocabulary: the two perception labels as an enum, described `choice` options, the news option cap, and the true/false meanings of both direction nouls. `Judge::choice` starts taking described options instead of bare strings, so a bare label cannot be sent at all; `perceive_with` parses the answer back through the enum and returns `None` for anything it did not offer; `judge_news` ranks by positional index labels (`h1..hn`) with the headline as the description, deduplicated and capped at the option-token budget; the two direction nouls and the worker confidence read go through the existing batched `nouls` with named sides. Eval imports the same table, so a tuned threshold means something.
 
 **Tech Stack:** Rust 2024 / rustc 1.85, `typesafe-sdk = "0.3"`, existing `Judge`/`HttpJudge` in `src/agent/perception.rs`, the local Laya server as the only judge backend.
 
-**Spec:** `docs/ANALYSIS-2026-11-18-laya-labels.md` (this analysis; findings 1–7), with ADR 0007 as the binding measurement (the resident checkpoint's vocabulary does not contain the gate's labels) and the Laya `questions-and-answers` guide as the binding label rules (descriptions distinguish options; order is part of the question; labels pull the answer; a polarity `noul` with no labels can answer no for every state).
+**Spec:** `docs/ANALYSIS-2026-11-18-laya-labels.md` (findings 1–7 and the 2026-11-18 addendum), with ADR 0007 as the binding measurement (the resident checkpoint's vocabulary does not contain the gate's labels) and the checkpoint's own label rules as binding: descriptions distinguish options; a criteria-less `noul` answers `no` whatever the state on the English checkpoint; `choice` keys must not be boolean words; option text shares `head_max_len`; option order moves the answer on every published checkpoint.
 
 ## Global Constraints
 
@@ -18,6 +18,8 @@
 - **Jev = Laya.** Every judge call in this plan goes through the existing `HttpJudge` against the local Laya server (`LAYA_BASE_URL`, `LAYA_MODEL`). `api.typesafe.ai` is not used anywhere in this plan.
 - A judge error is never an answer. Every changed path keeps its existing failure behaviour: a failed reading is `None` (no judgement), never a value.
 - **The question changes.** The perception options gain descriptions and the direction nouls gain labels, so those are new questions. `AGENT_PERCEPTION_GATE` stays `0.7`; no task lowers a threshold or hand-tunes one. Every measurement recorded before this change is on the old encoding and is not comparable after it; re-running `eval_judgments` is a **[live]** step requiring the operator's go-ahead.
+- **Freeze the table at the end of Task 8.** The label text is what a training set encodes. Once the engine starts archiving states for a checkpoint, no task — and no later change — may edit `PERCEPTION_OPTIONS`, the news labels, or a direction criterion until that collection window closes, or the dataset blends two encodings and measures the mixture.
+- **`docs/eval/perception.json` is pre-change.** Its 16 states answer the old question. Grade the new encoding on states archived after Task 8; do not tune a threshold on that file.
 - Any step that contacts the Laya server is marked **[live]**. The text sent is stored public/project text, never live account state, and never `api.typesafe.ai`.
 - Every persisted or journalled string goes through `crate::redact::redact` (`append_journal` does it internally; never bypass it). The archived `label` field keeps its existing string spelling (`opportunity`, `no_edge`).
 - Glossary terms as in `GLOSSARY.md`: a judgment is a **signal**, never a veto; only the perception gate's confirmed `no_edge` prevents the Queen from being asked.
@@ -28,10 +30,11 @@
 
 1. **A label the engine never offered.** A server or fine-tune answer of `KEEP`, `No_Edge`, or `no edge` must be no judgement (the deep loop runs), never a quiet "opportunity". → Task 3, `an_unrecognised_label_is_no_judgment`.
 2. **Two feeds carrying the same headline.** One option, one probability, and the relevant list carries the title once — not twice. → Task 4, `two_identical_titles_share_one_option_and_one_probability`.
-3. **A coin with more candidates than the cap.** The judge must see at most `NEWS_MAX_OPTIONS` described options, keeping the newest; it must not be handed fifty titles. → Task 4, `the_ranking_sends_at_most_the_option_cap`.
+3. **A coin with more candidates than the cap.** The judge must see at most `NEWS_MAX_OPTIONS` described options, keeping the newest — the cap is a token-budget figure, not a relevance one: eight options keep ~22 tokens each at `head_max_len = 192`, twelve keep ~14, and a trimmed headline can read the same as its neighbour. → Task 4, `the_ranking_sends_at_most_the_option_cap`.
 4. **An empty candidate set.** Zero questions, zero calls, `None` — the judge is not asked about nothing. → Task 4, `an_empty_candidate_set_asks_nothing`.
 5. **The direction judge fails or is unsure.** `judge_news` returns `None` so the caller falls back to the deterministic reading; the macro branch falls back to `score_headlines`; neither becomes a neutral sentiment that looks like a reading. → Task 5 (existing failure test plus the macro fallback test in `tests/news_tool.rs`).
 6. **The confirm read still inverts the options.** The second encoding must reverse label *and* description together, or the probe measures a different question. → Task 2, updated `the_option_order_reaches_the_judge`.
+7. **The worker memo's confidence.** A criteria-less `noul` answers `no` whatever the state on the English checkpoint, and that number is rendered into the Queen's prompt as `(confidence …)`. → Task 8, `the_worker_confidence_question_names_both_sides`.
 
 ---
 
@@ -64,7 +67,11 @@
 
   pub const PERCEPTION_INSTRUCTIONS: &str = "Is there a tradable opportunity right now, or is there no edge?";
   pub const PERCEPTION_OPTIONS: [ChoiceOption<'static>; 2];  // opportunity, no_edge in that order
-  pub const NEWS_MAX_OPTIONS: usize = 12;
+  /// Option text shares `head_max_len` (192 on the English checkpoint): the
+  /// allowance per option is `max(4, (192 - 16) / k)`, so 8 options keep about
+  /// 22 tokens each and 12 keep about 14. Headlines are longer than 14 tokens,
+  /// and a trimmed option can read the same as its neighbour.
+  pub const NEWS_MAX_OPTIONS: usize = 8;
 
   /// The `(yes, no)` meanings for the news-direction noul, naming both sides.
   #[must_use] pub fn direction_criteria(coin: &str) -> (String, String);
@@ -343,7 +350,7 @@
 
 - [ ] **Step 3: Implement the index labels**
 
-  Deduplicate titles preserving feed order, `take(NEWS_MAX_OPTIONS)`; build `labels: Vec<String>` as `h1..hn`; zip into `Vec<ChoiceOption>`; send `titles.join("\n")` as the state. Build `relevant` by iterating `titles` with `labels[i]` and the `NEWS_RELEVANCE_THRESHOLD`, not by looking up the title. Keep the empty early return and the direction call as they are (Task 5 rewrites the direction). Update the `judge_news` module doc to say the label is the position and the description is the headline.
+  Deduplicate titles preserving feed order, `take(NEWS_MAX_OPTIONS)`; build `labels: Vec<String>` as `h1..hn`; zip into `Vec<ChoiceOption>`; send `titles.join("\n")` as the state. Build `relevant` by iterating `titles` with `labels[i]` and the `NEWS_RELEVANCE_THRESHOLD`, not by looking up the title. Keep the empty early return and the direction call as they are (Task 5 rewrites the direction). Update the `judge_news` doc to say the label is the position and the description is the headline, and that the cap is a token-budget figure, not a relevance one: at `head_max_len = 192` each option gets `max(4, (192 - 16) / k)` tokens, so 8 keeps ~22 and 12 keeps ~14, where a trimmed headline can read the same as its neighbour.
 
 - [ ] **Step 4: Run to verify they pass**
 
@@ -506,7 +513,7 @@
 
 - [ ] **Step 1: Write ADR 0008**
 
-  Follow the shape of `docs/adr/0007-perception-reads-structured-state.md`: Status `accepted. Decided 2026-11-18.` Context cites finding 2 (unknown label read as opportunity), finding 3 (bare labels), finding 5 (polarity nouls) from the spec, and ADR 0007's measurement that the resident checkpoint does not know `opportunity`/`no_edge`. Decision: one label table in `agent::labels`; every `choice` option carries a description; the perception label is a closed enum and an unrecognised label is no judgement; news ranking labels are positions with the title as description, capped at `NEWS_MAX_OPTIONS` and deduplicated; both direction nouls name their sides; eval imports the same table. Consequences: the questions changed, so every pre-change threshold and archived eval result is on the old encoding and not comparable — re-tune with `eval_judgments` before trusting a gate; an unknown label now costs a deep loop instead of silently approving; mapping the 74-label menu remains the owner's checkpoint decision and is not part of this.
+  Follow the shape of `docs/adr/0007-perception-reads-structured-state.md`: Status `accepted. Decided 2026-11-18.` Context cites finding 2 (unknown label read as opportunity), finding 3 (bare labels), finding 5 (polarity nouls) from the spec, and ADR 0007's measurement that the resident checkpoint does not know `opportunity`/`no_edge`. Decision: one label table in `agent::labels`; every `choice` option carries a description; the perception label is a closed enum and an unrecognised label is no judgement; news ranking labels are positions with the title as description, capped at `NEWS_MAX_OPTIONS` and deduplicated; both direction nouls name their sides; the worker confidence read is a described question in `questions.rs`; eval imports the same table. Consequences: the questions changed, so every pre-change threshold and archived eval result is on the old encoding and not comparable — re-tune with `eval_judgments` before trusting a gate; an unknown label now costs a deep loop instead of silently approving; the news cap is a token-budget figure (`head_max_len` 192, ~22 tokens per option at 8) and not a relevance one; **the label table makes the question well-formed, and a different checkpoint is what would make it answerable — that is a separate decision (ADR 0007) and not part of this**.
 
 - [ ] **Step 2: Correct the port table**
 
@@ -538,10 +545,129 @@
 
 ---
 
-## Owner question carried, not answered
+### Task 8: The worker memo's confidence asks a described question
 
-The 74-label strategy menu is still the checkpoint's vocabulary, and ADR 0007 measured the gate's
-`opportunity` question as anti-correlated with the engine's screen. This plan makes the labels
-closed and described; it does not make them *in distribution*. Whether to keep
-`laya-beebots-futures` and map its menu onto engine terms, or run a checkpoint whose vocabulary
-matches the question, is the decision that this plan leaves standing.
+**Files:**
+- Modify: `src/agent/questions.rs` (two consts and `worker_confidence_asks()`, after `contract_breaches`)
+- Modify: `src/agent/workers.rs` (the confidence read, ~line 305)
+- Test: `src/agent/questions.rs` test module; `tests/workers.rs`
+
+**Interfaces:**
+- Consumes: `Judge::nouls`, `NoulAsk::with_criteria`.
+- Produces:
+  ```rust
+  /// The question the worker's own reading is graded by, named `support`.
+  #[must_use]
+  pub fn worker_confidence_asks() -> [NoulAsk; 1];
+  ```
+  `workers.rs` reads `answers.get("support").copied()`, falling back to `0.5` on a judge error or a missing name — the fallback that exists today.
+
+- [ ] **Step 1: Write the failing tests**
+
+  In `src/agent/questions.rs` (extend the test module's `use super::{…}` list with `worker_confidence_asks`):
+
+  ```rust
+  #[test]
+  fn the_worker_confidence_question_names_both_sides() {
+      let asks = worker_confidence_asks();
+      assert_eq!(asks.len(), 1);
+      assert_eq!(asks[0].name, "support");
+      let yes = asks[0].yes.as_deref().expect("the true side must be named");
+      let no = asks[0].no.as_deref().expect("the false side must be named");
+      assert!(yes.contains("numbers"), "yes names the supported side: {yes}");
+      assert!(no.contains("no data"), "no names the unsupported side: {no}");
+  }
+  ```
+
+  In `tests/workers.rs`, a judge that answers only through `nouls` (extend the existing imports with `ChoiceOutcome`, `NoulAsk`, `NoulOutcome` and `ChoiceOption`):
+
+  ```rust
+  struct AskOnly {
+      p: f64,
+      asks: std::sync::Mutex<Vec<NoulAsk>>,
+  }
+
+  #[async_trait]
+  impl Judge for AskOnly {
+      async fn noul(&self, _state: &str, _instructions: &str) -> Result<NoulOutcome, String> {
+          Err("this judge answers only through nouls".into())
+      }
+      async fn choice(&self, _s: &str, _i: &str, _o: &[ChoiceOption<'_>])
+          -> Result<ChoiceOutcome, String> { Err("no choice".into()) }
+      async fn nouls(&self, _state: &str, asks: &[NoulAsk]) -> Result<HashMap<String, f64>, String> {
+          self.asks.lock().unwrap().extend(asks.iter().cloned());
+          Ok(asks.iter().map(|ask| (ask.name.clone(), self.p)).collect())
+      }
+  }
+
+  #[tokio::test]
+  async fn worker_confidence_is_asked_with_named_sides() {
+      let memory = Memory::in_memory().unwrap();
+      let ledger = Ledger::default();
+      let marks = HashMap::new();
+      let ask_only = Arc::new(AskOnly { p: 0.72, asks: std::sync::Mutex::new(Vec::new()) });
+      let ctx = make_ctx(&memory, &ledger, &marks);
+
+      let memo = service(Some(ask_only.clone() as Arc<dyn Judge>))
+          .spawn(spec("scout", 5_000), &ctx)
+          .await;
+
+      assert!((memo.confidence - 0.72).abs() < 1e-9,
+          "a judge that answers only through nouls must still count");
+      let asks = ask_only.asks.lock().unwrap().clone();
+      assert_eq!(asks.len(), 1);
+      assert_eq!(asks[0].name, "support");
+      assert!(asks[0].yes.is_some() && asks[0].no.is_some());
+  }
+  ```
+
+- [ ] **Step 2: Run to verify they fail**
+
+  Run: `cargo test --jobs 2 --lib agent::questions::tests::the_worker_confidence` and `cargo test --jobs 2 --test workers worker_confidence_is_asked`
+  Expected: the first fails to compile (`worker_confidence_asks` missing); the second fails with `memo.confidence == 0.5`, because the worker still calls `noul`.
+
+- [ ] **Step 3: Implement**
+
+  In `questions.rs`, in its own section after the guard questions, add the question in one place with its two meanings:
+
+  ```rust
+  const WORKER_SUPPORT_INSTRUCTIONS: &str =
+      "Is this finding well-supported by the data the worker fetched, with concrete numbers?";
+  const WORKER_SUPPORT_YES: &str = "the memo states concrete numbers drawn from the data it fetched";
+  const WORKER_SUPPORT_NO: &str = "the memo reads as an opinion, repeats the question, or cites no data";
+  ```
+
+  and `worker_confidence_asks()` returning one `NoulAsk::noul("support", WORKER_SUPPORT_INSTRUCTIONS)` with those criteria. In `workers.rs`, replace the `judge.noul(...)` read with `judge.nouls(&decision.rationale, &asks)`, mapping `Some(p) => p` and everything else to `0.5`. Delete the inline instruction string from `workers.rs`; the wording now lives with every other question.
+
+- [ ] **Step 4: Run to verify they pass**
+
+  Run: `cargo test --jobs 2 --lib agent::questions`, `cargo test --jobs 2 --test workers`, `cargo clippy --jobs 2 --all-targets`
+  Expected: PASS (`worker_memo_gets_real_confidence` and `worker_without_judge_uses_default_confidence` keep their behaviour), no new clippy warnings.
+
+- [ ] **Step 5: Commit**
+
+  ```bash
+  git add src/agent/questions.rs src/agent/workers.rs tests/workers.rs
+  git commit -m "fix(agent): name both sides of the worker confidence question"
+  ```
+
+---
+
+## After this plan: the checkpoint is a separate decision
+
+This plan ends with every label the engine sends closed and described. It does **not** make
+`laya-beebots-futures` able to answer them: ADR 0007 measured that checkpoint as out of vocabulary
+and out of distribution, and Laya's own README says a fine-tune is a specialisation, with base
+checkpoints near chance on a new typed decision. The order after Task 8 is:
+
+1. **Freeze the table** (Global Constraints). No label text changes once collection starts.
+2. **Shadow the gate**: `AGENT_PERCEPTION_GATE=1.0` stops the skip and keeps the archive, so the
+   question costs no decision while the dataset accrues.
+3. **Instrument one field**: the archive carries the model's reading, not the engine's verdict for
+   the same tick. Without that field the dataset cannot be labelled.
+4. **Measure before training**: `eval_judgments` on post-change states with the current checkpoint
+   and with the base `convaiinnovations/laya`; a few hundred states, not sixteen.
+5. **Specialise only after that**: `fit` first (seconds, a few dozen rows, served by `laya.Agent`,
+   not by `/v1/systemone`), a `laya-train` fine-tune only if the fit plateaus, and a new checkpoint
+   id (`laya-autobees-perception`) rather than retraining beebots' weights.
+

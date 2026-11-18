@@ -86,3 +86,31 @@ consequences), and it changes what the gate *means*; it is not a labelling fix.
 A code-owned label table: described options on every `choice`, a closed perception label whose
 unknown is no judgment, index labels for the news ranking (cap 12, deduplicated), named true/false
 sides on both direction nouls, and one table shared by runtime and eval.
+
+## Addendum 2026-11-18: the checkpoint's own label rules
+
+Read against Laya's README after the first implementation. Four rules are sharper than the skill
+guide, and two change a decision above:
+
+1. **A criteria-less `noul` is a documented failure on the English checkpoint.** "A `noul` with no
+   `criteria` renders one generic option pair for every state … On `laya` that pair carries the
+   whole decision, so it answers `no` whatever the state — give a `noul` criteria if you need it to
+   discriminate." Finding 5 was therefore the worst documented shape, not merely a questionable
+   one. It also means `workers.rs:306` — the worker memo's confidence read — is a fourth site, not
+   covered by the inventory above.
+2. **`choice` labels must not be boolean words.** "Choice keys are rendered verbatim, and the
+   current checkpoints can follow labels such as `true`/`false` or `yes`/`no` instead of the option
+   descriptions." `opportunity`/`no_edge` and `h1..hn` comply.
+3. **Option text shares a token budget.** Per option, `max(4, (head_max_len - 16) / k)`; `head_max_len`
+   is 192 on the English checkpoint. At `k = 12` that is ~14 tokens per option, so long headlines are
+   trimmed into each other; at `k = 8` it is ~22. The news cap is therefore 8, not 12.
+4. **Option order moves the answer on every published checkpoint** (all stay on the sequential
+   layout; identical option text still yields a position-driven logit spread). The confirm's flipped
+   order is legitimate. The stronger countermeasure is averaging every rotation in one forward
+   pass — recorded as an option, not adopted.
+
+Also relevant: `laya.Agent(vegaml=True).fit(rows)` fits a per-question logistic head on frozen
+features in seconds (floor ≈ 5 rows per option, plus a quarter held out), which is a cheaper
+specialisation path than `laya-train` — but it is served by `laya.Agent`, not by the
+`/v1/systemone` endpoint the engine speaks.
+
