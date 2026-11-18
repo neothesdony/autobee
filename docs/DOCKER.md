@@ -225,6 +225,12 @@ cargo run --quiet --bin playbook -- drift
 
 A `match=false` result means the database body and `docs/playbook/vN.md` differ. Treat that as a failed deployment: pause live new risk, inspect the diff, and repair it through `playbook store` and `playbook activate`. The check opens the database read-only; it does not create, migrate, update, or repair one. Do not `UPDATE` `queen_playbook` directly and do not mark the release green.
 
+### Playbook contract checks
+
+- `cargo run --quiet --bin playbook -- drift` must report `match=true` before a restart that changes the active body.
+- `AGENT_CORRELATION_CAP=true` (the default) refuses a new open when a same-direction position's 30d daily return correlation is at or above 0.7. The check is fail-closed on a missing 1d feed; set it false only as an explicit rollback.
+- The range gate reads `range_pos_1h` only from the code's `structure-1h` memo. A worker memo cannot supply it; a missing reading refuses new risk while `require_range_reading=true`.
+
 ### Paper account persistence
 
 The paper ledger is snapshotted into SQLite (`meta`, key `ledger:paper`) after
