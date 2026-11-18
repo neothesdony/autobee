@@ -321,6 +321,15 @@ impl QueenLoop {
         let ledger = Arc::new(RwLock::new(Ledger::default()));
         let marks = Arc::new(RwLock::new(HashMap::new()));
         let bus = EventBus::default();
+        let unsensed = unsensed_cards(cfg.perception_coins, cfg.sense_coins, cfg.sense_watchlist);
+        if unsensed > 0 {
+            tracing::warn!(
+                perception = cfg.perception_coins,
+                sense = cfg.sense_coins,
+                unsensed,
+                "the board carries more cards than the fan-out senses; the surplus cards have no worker evidence"
+            );
+        }
         // The protection seam: venue orders in live, nothing in paper. Book
         // holds it so exit booking can push protection without knowing which
         // adapter is answering.
@@ -2427,6 +2436,22 @@ fn cycle_cost(
     })
 }
 
+/// How many cards the board will carry beyond the coins the paid fan-out
+/// senses. With `sense_watchlist` false the fan-out rotates through the
+/// watchlist one coin per cycle, so there is no board to compare and this
+/// returns 0.
+pub(crate) fn unsensed_cards(
+    perception_coins: usize,
+    sense_coins: usize,
+    sense_watchlist: bool,
+) -> usize {
+    if sense_watchlist {
+        perception_coins.saturating_sub(sense_coins)
+    } else {
+        0
+    }
+}
+
 /// A coin with no memos is uncovered, not neutral. The stop-breach guard
 /// protects every held position each tick, independent of this rotation.
 fn fanout_specs(
@@ -3160,5 +3185,17 @@ mod tests {
             specs.is_empty(),
             "a coin already sensed must not be sensed again"
         );
+    }
+
+    #[test]
+    fn the_board_reports_the_cards_the_fanout_cannot_reach() {
+        assert_eq!(unsensed_cards(10, 6, true), 4);
+        assert_eq!(unsensed_cards(6, 6, true), 0);
+        assert_eq!(
+            unsensed_cards(3, 6, true),
+            0,
+            "a small board is not a mismatch"
+        );
+        assert_eq!(unsensed_cards(10, 1, false), 0, "rotation has no board");
     }
 }
