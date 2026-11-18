@@ -4,6 +4,11 @@
 FROM rust:1.99-bookworm AS build
 WORKDIR /app
 
+# This box is shared with a live engine and a test suite: keep the build to
+# half the cores unless the caller says otherwise.
+ARG CARGO_BUILD_JOBS=2
+ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
+
 # Cache the dependency graph before copying source.
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && printf 'fn main() {}\n' > src/main.rs \
