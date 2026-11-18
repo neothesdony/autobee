@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use autobees::agent::memory::Memory;
 use autobees::agent::labels::ChoiceOption;
-use autobees::agent::perception::{ChoiceOutcome, Judge, NoulOutcome};
+use autobees::agent::perception::{ChoiceOutcome, Judge, NoulAsk, NoulOutcome};
 use autobees::agent::tools::{ToolCtx, ToolName, call};
 use autobees::ledger::Ledger;
 use autobees::market::rss_news::{Headline, NewsApi, NewsReading};
@@ -39,12 +39,29 @@ impl NewsApi for FakeNews {
 
 struct ScriptedJudge {
     outcome: Result<ChoiceOutcome, String>,
+    direction: Result<f64, String>,
+    asks: std::sync::Mutex<Vec<NoulAsk>>,
+}
+
+impl ScriptedJudge {
+    fn asks(&self) -> Vec<NoulAsk> {
+        self.asks.lock().unwrap().clone()
+    }
 }
 
 #[async_trait]
 impl Judge for ScriptedJudge {
     async fn noul(&self, _state: &str, _instructions: &str) -> Result<NoulOutcome, String> {
         Ok(NoulOutcome { p: 0.1 })
+    }
+    async fn nouls(
+        &self,
+        _state: &str,
+        asks: &[NoulAsk],
+    ) -> Result<HashMap<String, f64>, String> {
+        self.asks.lock().unwrap().extend(asks.iter().cloned());
+        let p = self.direction.as_ref().map_err(Clone::clone)?;
+        Ok(asks.iter().map(|ask| (ask.name.clone(), *p)).collect())
     }
     async fn choice(
         &self,
@@ -102,17 +119,16 @@ async fn the_news_tool_reports_the_coin_mention_count() {
         ],
         histogram: vec![0, 1, 2],
     };
-    let labels: Vec<&str> = news.items.iter().map(|h| h.title.as_str()).collect();
     let judge = ScriptedJudge {
         outcome: Ok(ChoiceOutcome {
-            label: labels[0].to_string(),
+            label: "h1".to_string(),
             confidence: 0.9,
-            probabilities: labels
-                .iter()
-                .enumerate()
-                .map(|(i, label)| ((*label).to_string(), if i == 0 { 0.9 } else { 0.0 }))
+            probabilities: [("h1".to_string(), 0.9), ("h2".to_string(), 0.0)]
+                .into_iter()
                 .collect(),
         }),
+        direction: Ok(0.9),
+        asks: std::sync::Mutex::new(Vec::new()),
     };
     let memory = Memory::in_memory().expect("memory");
     let ledger = Ledger::default();
@@ -144,6 +160,8 @@ async fn a_failed_judge_keeps_the_mention_count() {
     };
     let judge = ScriptedJudge {
         outcome: Err("judge down".into()),
+        direction: Ok(0.1),
+        asks: std::sync::Mutex::new(Vec::new()),
     };
     let memory = Memory::in_memory().expect("memory");
     let ledger = Ledger::default();
@@ -169,6 +187,8 @@ async fn a_macro_news_read_carries_no_coin_count() {
     };
     let judge = ScriptedJudge {
         outcome: Err("unused".into()),
+        direction: Ok(0.1),
+        asks: std::sync::Mutex::new(Vec::new()),
     };
     let memory = Memory::in_memory().expect("memory");
     let ledger = Ledger::default();
@@ -185,6 +205,49 @@ async fn a_macro_news_read_carries_no_coin_count() {
     assert!(
         out.0.get("mentions").is_none(),
         "a macro read is not about one coin: {}",
+        out.0
+    );
+    assert_eq!(out.0["source"], json!("jev"), "the macro read is judged");
+    let asks = judge.asks();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].name, "macro");
+    let yes = asks[0].yes.as_deref().expect("the true side must be named");
+    let no = asks[0].no.as_deref().expect("the false side must be named");
+    assert!(yes.contains("bullish"), "yes names the bullish side: {yes}");
+    assert!(no.contains("bearish"), "no names the bearish side: {no}");
+}
+
+#[tokio::test]
+async fn a_failed_macro_judgment_falls_back_to_keyword() {
+    let news = FakeNews {
+        items: vec![headline("Bitcoin crashes")],
+        histogram: vec![0, 1, 2],
+    };
+    let judge = ScriptedJudge {
+        outcome: Err("unused".into()),
+        direction: Err("judge down".into()),
+        asks: std::sync::Mutex::new(Vec::new()),
+    };
+    let memory = Memory::in_memory().expect("memory");
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+
+    let out = call(
+        ToolName::News,
+        json!({ "coin": "macro" }),
+        &ctx_for(&memory, &ledger, &marks, &news, &judge),
+    )
+    .await
+    .expect("news");
+
+    assert_eq!(
+        out.0["source"],
+        json!("keyword"),
+        "a failed judgment is not a reading"
+    );
+    assert!(
+        out.0["sentiment"].is_number(),
+        "the keyword fallback still produces a finite sentiment: {}",
         out.0
     );
 }
@@ -206,6 +269,8 @@ async fn a_coin_with_no_reading_reports_zero() {
     let news = NoReading;
     let judge = ScriptedJudge {
         outcome: Err("no candidates".into()),
+        direction: Ok(0.1),
+        asks: std::sync::Mutex::new(Vec::new()),
     };
     let memory = Memory::in_memory().expect("memory");
     let ledger = Ledger::default();

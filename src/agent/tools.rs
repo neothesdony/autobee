@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::agent::levels::{GateParams, RECLAIM_EMA_BARS, breakdown_confirmed, reclaim_reading};
 use crate::agent::memory::Memory;
-use crate::agent::perception::Judge;
+use crate::agent::perception::{Judge, NoulAsk};
 use crate::agent::playbook_review::{higher_lows, lower_lows, volume_ratio_with};
 use crate::agent::workers::{WorkerService, WorkerSpec, announce_spawn, record_memo};
 use crate::archive::Archive;
@@ -762,18 +762,24 @@ async fn call_inner(
                     .map(|h| h.title.as_str())
                     .collect::<Vec<_>>()
                     .join(" ");
+                // Both sides of the direction are named: a noul that asks
+                // whether the feed is "bullish" and names no options is the
+                // documented shape that can answer no for every state.
+                let (yes, no) = crate::agent::labels::macro_direction_criteria();
+                let asks = [NoulAsk::noul(
+                    "macro",
+                    "Is the overall sentiment of these crypto headlines bullish?",
+                )
+                .with_criteria(yes, no)];
                 let (sentiment, source) = match ctx.judge {
-                    Some(judge) => match judge
-                        .noul(
-                            &text,
-                            "Is the overall sentiment of these crypto headlines bullish?",
-                        )
-                        .await
-                    {
-                        Ok(outcome) => (outcome.p, "jev"),
+                    Some(judge) if !text.is_empty() => match judge.nouls(&text, &asks).await {
+                        Ok(answers) => match answers.get("macro").copied() {
+                            Some(p) => (p, "jev"),
+                            None => (crate::market::rss_news::score_headlines(&text), "keyword"),
+                        },
                         Err(_) => (crate::market::rss_news::score_headlines(&text), "keyword"),
                     },
-                    None => (crate::market::rss_news::score_headlines(&text), "keyword"),
+                    _ => (crate::market::rss_news::score_headlines(&text), "keyword"),
                 };
                 json!({
                     "topic": "macro",

@@ -241,16 +241,18 @@ pub async fn judge_news(
         });
     }
 
-    // The direction, over the headlines the ranking selected.
+    // The direction, over the headlines the ranking selected. Both sides are
+    // named: a noul that asks whether something is "bullish" and names no
+    // options is the documented shape that can answer no for every state.
     let selected = relevant.join("\n");
-    let bullish = judge
-        .noul(
-            &selected,
-            &format!("Is the news in these headlines bullish for {coin}?"),
-        )
-        .await
-        .ok()?
-        .p;
+    let (yes, no) = crate::agent::labels::direction_criteria(coin);
+    let asks = [NoulAsk::noul(
+        "direction",
+        format!("Is the news in these headlines bullish for {coin}?"),
+    )
+    .with_criteria(yes, no)];
+    let answers = judge.nouls(&selected, &asks).await.ok()?;
+    let bullish = answers.get("direction").copied()?;
 
     let sentiment = news_direction(bullish);
     tracing::debug!(
@@ -1010,8 +1012,71 @@ mod tests {
         );
     }
 
-    /// The judge ranks the candidates and reads the direction of the ones
-    /// it selected. A judge that cannot answer yields no judgement, and the
+    #[derive(Default)]
+    struct AskJudge {
+        asks: std::sync::Mutex<Vec<NoulAsk>>,
+        probability: f64,
+    }
+
+    impl AskJudge {
+        fn asks(&self) -> Vec<NoulAsk> {
+            self.asks.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl Judge for AskJudge {
+        async fn noul(&self, _state: &str, _instructions: &str) -> Result<NoulOutcome, String> {
+            Err("this judge answers only through nouls".into())
+        }
+
+        async fn choice(
+            &self,
+            _state: &str,
+            _instructions: &str,
+            _options: &[ChoiceOption<'_>],
+        ) -> Result<ChoiceOutcome, String> {
+            Ok(choice(
+                "h1",
+                self.probability,
+                &[("h1", self.probability)],
+            ))
+        }
+
+        async fn nouls(
+            &self,
+            _state: &str,
+            asks: &[NoulAsk],
+        ) -> Result<HashMap<String, f64>, String> {
+            self.asks.lock().unwrap().extend(asks.iter().cloned());
+            Ok(asks
+                .iter()
+                .map(|ask| (ask.name.clone(), self.probability))
+                .collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_direction_question_names_both_sides() {
+        let judge = AskJudge {
+            probability: 0.9,
+            ..Default::default()
+        };
+        let candidates = vec![headline("Bitcoin surges past ATH")];
+
+        let judgement = judge_news(&judge, "BTCUSDT", &candidates).await.unwrap();
+
+        assert!(judgement.sentiment > 0.0);
+        let asks = judge.asks();
+        assert_eq!(asks.len(), 1, "one direction question per coin");
+        assert_eq!(asks[0].name, "direction");
+        let yes = asks[0].yes.as_deref().expect("the true side must be named");
+        let no = asks[0].no.as_deref().expect("the false side must be named");
+        assert!(yes.contains("bullish"), "yes names the bullish side: {yes}");
+        assert!(no.contains("bearish"), "no names the bearish side: {no}");
+    }
+
+    /// A judge that cannot answer yields no judgement, and the
     /// caller falls back to the deterministic reading.
     #[tokio::test]
     async fn judge_news_ranks_the_candidates_and_reads_the_coin() {
