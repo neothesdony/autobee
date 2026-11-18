@@ -25,6 +25,7 @@ pub mod playbook_review;
 pub mod position_view;
 pub mod protection;
 pub mod questions;
+pub mod recommend;
 pub mod reconciler;
 pub mod risk;
 pub mod runtime;
