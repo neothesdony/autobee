@@ -373,7 +373,16 @@ pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow
         // would be a reading of a half-formed bar, so both timeframes are cut
         // to their completed windows once, here.
         let hourly = crate::market::candles::completed_bars(&hourly, now_ms);
-        if crate::market::indicators::dead_window(crate::market::indicators::range_window(hourly)) {
+        // A failed fetch leaves an empty series, which is not a frozen book:
+        // the row keeps the other timeframe and its 1h side stays blank. Only
+        // a window that arrived and never traded is dropped.
+        let hourly_frozen = !hourly.is_empty()
+            && crate::market::indicators::dead_window(crate::market::indicators::range_window(
+                hourly,
+            ));
+        let quarter_frozen =
+            !quarter.is_empty() && crate::market::indicators::dead_window(&quarter);
+        if hourly_frozen || (hourly.is_empty() && quarter_frozen) {
             // No trades in the window. The indicators over it are degenerate,
             // so the coin is not a row: `tape_rows` never sees it and the
             // judge is not asked to pick a side on a frozen book.

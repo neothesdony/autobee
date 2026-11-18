@@ -639,7 +639,9 @@ async fn indicators_compute_from_candles() {
     let memory = Memory::in_memory().unwrap();
     let ledger = Ledger::default();
     let marks = HashMap::new();
-    let market = StubMarket;
+    // A flat series has no RSI by design, so the reading is checked on a feed
+    // that actually moved.
+    let market = LastBarMarket;
     let ctx = ctx(&memory, &market, &ledger, &marks);
 
     let out = call_named("indicators", json!({"coin": "BTCUSDT"}), &ctx)
