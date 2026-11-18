@@ -91,7 +91,7 @@ A card carrying both columns would have shown the Queen a 1/2 vote, a rejected r
 **Interfaces:**
 - Produces: `market::indicators::RANGE_POSITION_BARS: usize = 50`; `TapeRow { rsi_15m: Option<f64>, atr_15m_pct: Option<f64>, volume_ratio_bars: usize, .. }`; `indicator_payload(...)["range_position_bars"]`; `market_payload(...)["stats"]["range_position_bars"]`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `src/agent/tools.rs` tests:
 
@@ -112,23 +112,23 @@ fn every_range_reading_uses_the_gate_window() {
 
 In `tests/playbook_review.rs`, add a tape test asserting `rows[0].rsi_15m.is_some()`, `rows[0].atr_15m_pct.is_some()`, and `rows[0].volume_ratio_bars == 10`.
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo test --jobs 2 --lib every_range_reading_uses_the_gate_window` → FAIL (no width field, 200-bar value).
 Run: `cargo test --jobs 2 --test playbook_review` → FAIL to compile (the new fields do not exist).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Add `RANGE_POSITION_BARS` to `indicators.rs`; slice `indicator_payload` and `market_payload`'s `range_pos` to it; fetch `n.max(RANGE_POSITION_BARS)` 1h bars in `ToolName::Market` and keep the displayed `bars` at `n`; insert `range_position_bars` in both payloads; use the constant in `loop.rs`, `scan.rs`, `playbook_review.rs`.
 
 In `TapeRow`, add `rsi_15m`, `atr_15m_pct`, `volume_ratio_bars`. In `build_tape`, compute `rsi_15m` from the 15m closes (`market::indicators::rsi(&closes_15m, 14)`), `atr_15m_pct` from the completed 15m candles (`atr / last_close * 100`), and set `volume_ratio_bars = 10` (the baseline `volume_ratio` already uses). Update the `TapeRow` literal at `tests/playbook_review.rs:356` with the three new fields.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test --jobs 2 --lib every_range_reading_uses_the_gate_window` → PASS.
 Run: `cargo test --jobs 2 --test playbook_review --test tools --test levels --test scan --test channels` → PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/market/indicators.rs src/agent/playbook_review.rs src/agent/tools.rs src/agent/loop.rs src/agent/scan.rs tests/playbook_review.rs
@@ -147,7 +147,7 @@ git commit -m "fix(range): one 50-bar window for every 1h range reading"
 **Interfaces:**
 - Produces: `metrics::ClassStat { edge_class: String, n: u32, wins: u32, avg_r: Option<f64>, net: Decimal }`; `Memory::class_stats(&self) -> rusqlite::Result<Vec<ClassStat>>` for the memory's own `mode`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 In `tests/memory.rs`:
 
@@ -178,19 +178,19 @@ fn class_stats_do_not_pool_paper_and_live() {
 }
 ```
 
-- [ ] **Step 2: Run it to verify it fails**
+- [x] **Step 2: Run it to verify it fails**
 
 Run: `cargo test --jobs 2 --test memory class_stats_` → FAIL to compile.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `class_stats` runs one grouped query over `queen_trades` filtered by `self.mode` and `coin <> 'wallet'`, returning `COUNT(*)`, the win count, `AVG(r_multiple)`, and `SUM(pnl)`; `avg_r` is `None` when every row is null. Sort by `edge_class`.
 
-- [ ] **Step 4: Run it**
+- [x] **Step 4: Run it**
 
 Run: `cargo test --jobs 2 --test memory` → PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/agent/metrics.rs src/agent/memory.rs tests/memory.rs
@@ -210,7 +210,7 @@ git commit -m "feat(memory): summarise the book by setup class"
 - Consumes: `TapeRow`, `[WorkerMemo]`, `[ClassStat]`, `sizing::evidence_report`, the `structure-15m`/`structure-1h` memo numbers.
 - Produces: `Recommendation { coin: String, side: Option<Side>, conviction: f64, label: String, answer_confidence: f64, confidence: f64, flags: Vec<String> }` (Task 4 fills it from Laya; empty `&[]` means “code only”); `RecommendationCard`; `build_cards(tape: &[TapeRow], memos: &[WorkerMemo], stats: &[ClassStat], recs: &[Recommendation], cost_warn: f64) -> Vec<RecommendationCard>`; `render(cards: &[RecommendationCard]) -> String`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `tests/recommend.rs`, add the fixture helper and the four tests:
 
@@ -296,11 +296,11 @@ fn a_hold_card_is_one_line_and_a_side_card_is_two() {
 }
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo test --jobs 2 --test recommend` → FAIL to compile.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `RecommendationCard` carries: `coin`; `side: Option<Side>` and `conviction: f64` (from `recs`, `None` when absent); `votes` (long/short names + `Verdict`); `readings` (last, rsi_1h, range_pos_1h, slope_1h_pct, lower_lows_1h, breakdown_1h, rsi_15m, reclaim, higher_lows_15m, volume_ratio_15m + its baseline, atr_15m_pct, funding, `setup_code`, `setup_worker`); `flow` (sentiment, mentions); `class_stats`; `cost_ratio: Option<f64>`; `reasons: Vec<String>`.
 
@@ -316,11 +316,11 @@ Run: `cargo test --jobs 2 --test recommend` → FAIL to compile.
 - SOLUSDT | Laya HOLD 0.51 | votes long=[flow, price-structure] 2/2 short=[] | 1h rsi 68.5 range 0.83/50 slope +0.1 lower_lows 0 | 15m rsi 57.5 hl 1 vol 0.99/10 reclaim 0 setup w1/c0 atr 0.45% | trend n=12 w=4 avgR -0.40 | cost 0.17R
 ```
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test --jobs 2 --test recommend` → PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/agent/recommend.rs src/agent/mod.rs tests/recommend.rs
@@ -343,7 +343,7 @@ git commit -m "feat(agent): build a recommendation card per coin"
 - Consumes: `Judge::choice(state, instructions, options)`; `PerceptionState::for_coin(coin) -> PerceptionState`; `recommend::Recommendation` (defined in Task 3).
 - Produces: `labels::RecommendationLabel::{Long, Short, Hold}` (wire strings `LONG`, `SHORT`, `HOLD`); `perceive_coin(judge, state, gate) -> Option<recommend::Recommendation>`; `recommend::Recommendation::is_hold(gate) -> bool`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In the perception tests, using the existing `FakeJudge` and `ChoiceOutcome`:
 
@@ -388,12 +388,12 @@ async fn an_unknown_label_is_no_judgement() {
 
 In `tests/loop.rs`, add `a_hold_card_does_not_veto_the_queens_open`: a mixed shortlist where BTCUSDT's card is `HOLD` and another coin's is `LONG` (so the cycle reaches the deep loop); the fake Queen opens BTCUSDT, which passes the order-integrity checks, and the order lands. `HOLD` is advice about a coin, not a per-trade veto.
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo test --jobs 2 --test perception` → FAIL (no `LONG`/`SHORT`/`HOLD`).
 Run: `cargo test --jobs 2 --test loop a_hold_card` → FAIL.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Rewrite `labels.rs`: three described options — `LONG` (“the state favours a long now”), `SHORT` (“the state favours a short now”), `HOLD` (“no side has an edge worth new risk now”). Instructions: “Which side, if any, does this state favour right now?” `perception_question()` follows the table.
 
@@ -413,11 +413,11 @@ Keep the archive's `state` record; extend `perception_record` with a `recommenda
 
 Update `export_perception.rs` to read the three labels and to state that the threshold must be re-tuned (ADR 0008).
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test --jobs 2 --test perception --test loop --test gate` → PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/agent/labels.rs src/agent/perception.rs src/agent/perception_state.rs src/agent/loop.rs src/bin/export_perception.rs tests/perception.rs tests/loop.rs
@@ -439,7 +439,7 @@ git commit -m "feat(judge): recommend LONG, SHORT or HOLD per coin"
 - Consumes: `recommend::build_cards`, `recommend::render`.
 - Produces: `DecisionMaker::decide_with(&self, ctx: &ToolCtx<'_>, memos: &[WorkerMemo], cards: &[recommend::RecommendationCard]) -> QueenDecision`; the prompt block `RECOMMENDATION (code + Laya; advice only — accept, hold, or check with a worker):`; one `system_prompt` line making the advice contract explicit.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `src/agent/runtime.rs`'s test module, extend `decide_with_renders_the_current_memos_once` (line ~1040): build one `RecommendationCard` with `coin: "BTCUSDT"`, `side: None`, `readings.range_pos_1h: Some(0.83)`, `readings.reclaim: Some(false)`, `votes.long: vec!["flow", "price-structure"]`, pass it as `&[card]` to `maker.decide_with(&ctx, &memos, &cards)`, and assert the captured system text contains `RECOMMENDATION (code + Laya` once, `range 0.83`, `reclaim 0`, and no longer contains `EVIDENCE (code arithmetic`.
 
@@ -505,23 +505,23 @@ async fn the_queen_receives_the_card_with_the_canonical_numbers() {
 }
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo test --jobs 2 --lib decide_with_renders_the_current_memos_once` → FAIL to compile (no `cards` argument).
 Run: `cargo test --jobs 2 --test loop the_queen_receives_the_card` → FAIL to compile.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Extend the trait and the default (`cards` unused). `BrainMaker::decide_with` renders `memos` then `recommend::render(cards)`; drop `evidence_block`. In `loop.rs`, build the cards after the memos (`build_cards(&tape, &memos, &stats, &recs, cost_warn)`) and pass them to `decide_with`.
 
 Add one line to `system_prompt` (in CORE RULES, beside the “no clear edge” rule): “A RECOMMENDATION card is advice, not an order: accept it, hold against it, or spawn a worker to check it. No order exists unless you return one.” The card block’s own header is `RECOMMENDATION (code + Laya; advice only — accept, hold, or check with a worker):`. Nothing in the execution path reads a card: the Queen’s actions go straight to the order-integrity checks.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test --jobs 2 --test loop --test prompt --test cards` → PASS.
 Run: `cargo test --jobs 2 --lib decide_with` → PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/agent/loop.rs src/agent/runtime.rs tests/loop.rs tests/prompt.rs
@@ -542,7 +542,7 @@ git commit -m "feat(agent): hand the Queen advisory cards she may hold against"
 - Consumes: `physical_validate` (unchanged), `sizing::evidence_report` (still used to build the card, no longer to refuse), `QueenLoop::record_code_veto` (kept for venue/correlation refusals only).
 - Produces: `execute_actions` refuses an Open/Add only for `venue_ok`, the correlation cap, and the order-integrity checks in `physical_validate`; the evidence readings reach the card, never a `continue`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 For each evidence class, a Queen's open that the old code refused must now land if the integrity checks pass, and the card must carry the warning:
 
@@ -567,11 +567,11 @@ async fn a_fade_short_advises_but_does_not_refuse_the_queens_short() { /* short 
 async fn a_too_weak_quorum_advises_but_does_not_refuse_the_queens_open() { /* one long vote only */ }
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo test --jobs 2 --test loop advises_but_does_not_refuse` → FAIL — each order is refused by `continue` before execution.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `execute.rs`, inside `if matches!(intent.action, Action::Open | Action::Add)`, delete the four evidence blocks — the 1h lower-low veto, `sizing::short_location_veto`, `short_fade_veto`, and the `evidence_report`/`verdict` block (including the missing-range veto). Keep:
 - the `venue_ok` refusal (an unreconciled book is not a market opinion),
@@ -580,12 +580,12 @@ In `execute.rs`, inside `if matches!(intent.action, Action::Open | Action::Add)`
 
 Remove the now-pointless on-demand `structure_memos` refresh in that block: the cards are built before the prompt, and a coin the Queen names that was never sensed has no card to refresh for. `record_code_veto` stays for “venue book not reconciled” and “correlated with open”.
 
-- [ ] **Step 4: Run the affected suites**
+- [x] **Step 4: Run the affected suites**
 
 Run: `cargo test --jobs 2 --test loop --test range_gate --test gate --test cards`
 Expected: the rewritten tests pass; the old veto assertions no longer exist. Move any assertion worth keeping to `tests/recommend.rs` (the card says it) rather than deleting the coverage.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/agent/execute.rs tests/loop.rs tests/range_gate.rs
@@ -605,7 +605,7 @@ git commit -m "feat(agent): the Queen's action is not refused for being a bad id
 **Interfaces:**
 - Produces: `risk::COST_RATIO_FLOOR: f64 = 1.0`; the 0.35 gate value becomes the card's `cost_warn`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In the `#[cfg(test)] mod tests` of `src/agent/validate.rs`, using the existing `intent(stop)`, `ctx(max)`, `Venue`, and `Margin` helpers:
 
@@ -640,12 +640,12 @@ fn a_stop_inside_one_round_trip_is_refused() {
 }
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `cargo test --jobs 2 --lib a_cheap_stop_is_admitted_at_the_floor` → FAIL (0.60 > 0.35 is refused today).
 Run: `cargo test --jobs 2 --lib a_stop_inside_one_round_trip_is_refused` → currently passes; keep it as the guard for the new floor.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `validate.rs` compares `cost_ratio` to `risk::COST_RATIO_FLOOR` (1.0) instead of `risk.cost_ratio_max`. The old `a_tight_stop_is_rejected_for_cost` fixture (`intent(99_750)`) is replaced by the two tests above. Pass `self.cfg.cost_ratio_max` to `build_cards` as `cost_warn` so the card still says `cost 0.80R`.
 
@@ -653,11 +653,11 @@ Write ADR 0009: context (both losses had a recommendation that contradicted the 
 
 Write the analysis note with the two live cases, the window table (50/200/`n`/200/100), the `reclaim` measurements, and the R3 refutation.
 
-- [ ] **Step 4: Run the suite and the lints**
+- [x] **Step 4: Run the suite and the lints**
 
 Run: `cargo test --jobs 2`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/agent/risk.rs src/agent/validate.rs docs/adr/0009-judge-recommends-queen-chooses.md docs/ANALYSIS-2026-11-18-long-entry-reclaim.md
