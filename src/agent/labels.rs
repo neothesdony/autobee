@@ -95,9 +95,46 @@ pub const fn macro_direction_criteria() -> (&'static str, &'static str) {
     )
 }
 
+/// The perception gate's question as the wire object a training row carries.
+///
+/// The same table the runtime sends, so a fine-tune cannot learn a question
+/// the engine does not ask.
+#[must_use]
+pub fn perception_question() -> serde_json::Value {
+    let criteria: serde_json::Map<String, serde_json::Value> = PERCEPTION_OPTIONS
+        .iter()
+        .map(|option| {
+            (
+                option.label.to_string(),
+                serde_json::Value::from(option.description),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "type": "choice",
+        "instructions": PERCEPTION_INSTRUCTIONS,
+        "criteria": criteria,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_perception_question_carries_the_table() {
+        let question = perception_question();
+        assert_eq!(question["type"], "choice");
+        assert_eq!(question["instructions"], PERCEPTION_INSTRUCTIONS);
+        assert_eq!(
+            question["criteria"]["opportunity"],
+            PERCEPTION_OPTIONS[0].description
+        );
+        assert_eq!(
+            question["criteria"]["no_edge"],
+            PERCEPTION_OPTIONS[1].description
+        );
+    }
 
     #[test]
     fn every_perception_option_parses_back_to_its_label() {
