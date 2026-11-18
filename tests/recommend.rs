@@ -54,7 +54,12 @@ fn rec(coin: &str, side: Option<Side>, conviction: f64) -> Recommendation {
         coin: coin.into(),
         side,
         conviction,
-        label: "x".into(),
+        label: match side {
+            Some(Side::Long) => "LONG",
+            Some(Side::Short) => "SHORT",
+            None => "HOLD",
+        }
+        .into(),
         answer_confidence: conviction,
         confidence: conviction,
         flags: vec![],
@@ -204,6 +209,7 @@ fn the_sol_card_exposes_the_unsupported_setup_vote_and_the_rejected_reclaim() {
         card.reasons
     );
     let line = render(std::slice::from_ref(&card));
+    assert!(line.contains("Laya HOLD 0.51"), "{line}");
     assert!(line.contains("range 0.83"), "{line}");
     assert!(line.contains("reclaim 0"), "{line}");
     assert!(line.contains("setup w1/c0"), "{line}");
@@ -327,11 +333,25 @@ fn the_card_prints_the_signed_numbers_the_queen_decides_on() {
 }
 
 #[test]
+fn a_coin_with_no_reading_is_not_rendered_as_a_hold() {
+    let line = render(std::slice::from_ref(&card_with_no_class_stats()));
+    assert!(line.contains("Laya —"), "{line}");
+    assert!(!line.contains("Laya HOLD"), "{line}");
+}
+
+#[test]
 fn the_hold_card_is_the_whole_board_line() {
-    let card = card_with_no_class_stats();
+    let card = build_cards(
+        &[tape("BTCUSDT", 55.0, 0.5)],
+        &[],
+        &[],
+        &[rec("BTCUSDT", None, 0.62)],
+        0.35,
+    )
+    .remove(0);
     let line = render(std::slice::from_ref(&card));
     assert_eq!(line.lines().count(), 1);
-    assert!(line.contains("Laya HOLD"), "{line}");
+    assert!(line.contains("Laya HOLD 0.62"), "{line}");
     assert!(line.contains("no closed"), "{line}");
     assert!(!line.contains("why:"), "{line}");
 }

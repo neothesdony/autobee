@@ -666,6 +666,9 @@ impl QueenLoop {
                     ),
                     ("higher_lows".to_string(), reading.higher_lows as f64),
                     ("volume_ratio".to_string(), reading.volume_ratio),
+                    // The card prints the ratio with its denominator; the
+                    // memo's baseline is the gate's, not the tape's ten bars.
+                    ("volume_bars".to_string(), gate.volume_bars as f64),
                 ]),
                 confidence: 1.0,
                 coin: coin.clone(),

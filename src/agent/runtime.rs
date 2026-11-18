@@ -1156,6 +1156,7 @@ mod tests {
         let card = RecommendationCard {
             coin: "BTCUSDT".into(),
             side: None,
+            label: Some("HOLD".into()),
             conviction: 0.51,
             votes: Votes {
                 long: vec!["flow".into(), "price-structure".into()],
@@ -1197,6 +1198,7 @@ mod tests {
         let card = RecommendationCard {
             coin: "XRPUSDT".into(),
             side: Some(Side::Short),
+            label: Some("SHORT".into()),
             conviction: 0.72,
             votes: Votes::default(),
             readings: Readings::default(),

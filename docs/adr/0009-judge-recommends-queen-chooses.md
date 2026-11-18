@@ -50,6 +50,8 @@ Consequences:
   `LONG`/`HOLD`.
 - `AGENT_SHORT_FADE_VETO` no longer refuses anything. The measured fade reading (−0.27% at 24h) belongs on
   the card; `fade.rs` is kept for that reason.
+- The active playbook body still says "Perception opportunity is the gate". CORE RULES take precedence and
+  the prompt now carries the recommendation rule, but the next proposed playbook should drop that line.
 - Position cap and correlation cap are still refusals: they are owner risk limits over the book, not
   judgements about a setup. They stay configurable and are not part of the opinion layer.
 - What the card does not do is claim an edge. The measured record it carries is weak: `reclaim=1` nets

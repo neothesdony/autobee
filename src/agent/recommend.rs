@@ -103,8 +103,12 @@ pub struct FlowReading {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecommendationCard {
     pub coin: String,
-    /// `None` is `HOLD`.
+    /// `None` is `HOLD`. Use [`Self::label`] to tell a `HOLD` from no reading.
     pub side: Option<Side>,
+    /// Laya's wire label (`LONG`/`SHORT`/`HOLD`), or `None` when the coin got
+    /// no recommendation — the judge failed, or no judge is configured. A
+    /// failed reading must not render as a confident `HOLD`.
+    pub label: Option<String>,
     pub conviction: f64,
     pub votes: Votes,
     pub readings: Readings,
@@ -123,9 +127,11 @@ pub struct RecommendationCard {
 }
 
 impl RecommendationCard {
+    /// True when Laya recommended holding this coin. A card with no reading
+    /// at all is not a hold.
     #[must_use]
     pub fn is_hold(&self) -> bool {
-        self.side.is_none()
+        self.label.as_deref() == Some("HOLD")
     }
 
     /// Attach a measured round-trip cost ratio and its warning.
@@ -220,8 +226,22 @@ fn build_card(
     let breakdown_1h = number(memos, coin, "structure-1h", "breakdown_confirmed").map(|v| v > 0.0);
     let reclaim = number(memos, coin, "structure-15m", "reclaim").map(|v| v > 0.0);
     let higher_lows_15m = number(memos, coin, "structure-15m", "higher_lows");
-    let volume_ratio_15m =
-        number(memos, coin, "structure-15m", "volume_ratio").or(Some(row.volume_ratio_15m));
+    // The memo's ratio is measured against the gate's baseline, the tape's
+    // against its own ten bars; the card prints whichever number it carries,
+    // with that number's denominator. With no 15m structure the tape can still
+    // supply the reading, but only when it had 15m candles at all.
+    let memo_volume = number(memos, coin, "structure-15m", "volume_ratio");
+    let (volume_ratio_15m, volume_ratio_bars) = match memo_volume {
+        Some(ratio) => (
+            Some(ratio),
+            number(memos, coin, "structure-15m", "volume_bars")
+                .map_or(row.volume_ratio_bars, |bars| bars as usize),
+        ),
+        None => (
+            row.rsi_15m.map(|_| row.volume_ratio_15m),
+            row.volume_ratio_bars,
+        ),
+    };
     let setup_worker = number(memos, coin, "price-structure", "setup");
     let code_setup = setup_code(row.rsi_1h, range_pos_1h);
 
@@ -236,7 +256,7 @@ fn build_card(
         reclaim,
         higher_lows_15m,
         volume_ratio_15m,
-        volume_ratio_bars: row.volume_ratio_bars,
+        volume_ratio_bars,
         atr_15m_pct: row.atr_15m_pct,
         funding: row.funding,
         setup_code: code_setup,
@@ -273,6 +293,7 @@ fn build_card(
     RecommendationCard {
         coin: row.coin.clone(),
         side,
+        label: recommendation.map(|rec| rec.label.clone()),
         conviction: recommendation.map_or(0.0, |rec| rec.conviction),
         votes: Votes {
             long: report.long_votes.iter().map(|v| (*v).to_string()).collect(),
@@ -355,11 +376,7 @@ pub fn render(cards: &[RecommendationCard]) -> String {
 
 fn compact_line(card: &RecommendationCard) -> String {
     let readings = &card.readings;
-    let side = match card.side {
-        Some(Side::Long) => "LONG",
-        Some(Side::Short) => "SHORT",
-        None => "HOLD",
-    };
+    let side = card.label.as_deref().unwrap_or("—");
     format!(
         "{} | Laya {} {:.2} | votes long=[{}] {}/{} short=[{}] {}/{} \
          | 1h rsi {} range {}/{} slope {} lower_lows {} \
