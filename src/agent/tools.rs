@@ -2,16 +2,22 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Value, json};
 
+use crate::agent::levels::{GateParams, RECLAIM_EMA_BARS, breakdown_confirmed, reclaim_reading};
 use crate::agent::memory::Memory;
 use crate::agent::perception::Judge;
+use crate::agent::playbook_review::{higher_lows, lower_lows, volume_ratio_with};
 use crate::agent::workers::{WorkerService, WorkerSpec, announce_spawn, record_memo};
 use crate::archive::Archive;
 use crate::events::EventBus;
 use crate::exchange::types::{Candle, Executor, MarketApi};
 use crate::ledger::Ledger;
-use crate::market::indicators::{NIS_MISFIT_MAX, TREND_TARGET_BARS, TrendReading};
+use crate::market::candles::{completed_bars_with, interval_ms};
+use crate::market::indicators::{
+    NIS_MISFIT_MAX, TREND_TARGET_BARS, TrendReading, ema, range_position,
+};
 use crate::market::rss_news::NewsApi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,7 +97,7 @@ impl ToolName {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Market => "OHLCV candles for one perpetual.",
+            Self::Market => "OHLCV candles for one perpetual, with completed-bar gate stats.",
             Self::Indicators => "SMA20, EMA20, RSI14 and ATR14 for one symbol.",
             Self::Funding => "Read the current funding rate for one symbol.",
             Self::OpenInterest => "Read the current open interest for one symbol.",
@@ -476,6 +482,104 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
     result
 }
 
+/// The `market` tool's payload: the raw bars, each marked with whether its
+/// window has closed, and the gate's own completed-bar numbers. Computing the
+/// stats here is the point: a model that divides a live bar by an average that
+/// includes it reports a confirmation the gate never saw.
+#[must_use]
+pub fn market_payload(
+    coin: &str,
+    tf: &str,
+    n: usize,
+    candles: &[Candle],
+    now_ms: i64,
+    gate: &GateParams,
+) -> Value {
+    let bar_ms = interval_ms(tf);
+    let completed: &[Candle] = match bar_ms {
+        Some(ms) => completed_bars_with(candles, now_ms, ms),
+        None => &[],
+    };
+    let bars: Vec<Value> = candles
+        .iter()
+        .map(|candle| {
+            let mut value = serde_json::to_value(candle).unwrap_or(Value::Null);
+            if let (Some(ms), Value::Object(map)) = (bar_ms, &mut value) {
+                map.insert(
+                    "complete".to_string(),
+                    Value::Bool(candle.open_time + ms <= now_ms),
+                );
+            }
+            value
+        })
+        .collect();
+
+    let stats = match bar_ms {
+        None => Value::Null,
+        Some(ms) => {
+            let mut stats = serde_json::Map::new();
+            stats.insert("bar_ms".to_string(), json!(ms));
+            stats.insert(
+                "last_completed_open_time".to_string(),
+                completed
+                    .last()
+                    .map_or(Value::Null, |candle| json!(candle.open_time)),
+            );
+            if completed.len() >= gate.volume_bars + 1 {
+                let closes: Vec<Decimal> = completed.iter().map(|c| c.close).collect();
+                stats.insert(
+                    "volume_ratio".to_string(),
+                    json!(volume_ratio_with(completed, gate.volume_bars)),
+                );
+                stats.insert("volume_bars".to_string(), json!(gate.volume_bars));
+                stats.insert(
+                    "volume_ratio_required".to_string(),
+                    json!(gate.volume_ratio),
+                );
+                stats.insert("higher_lows".to_string(), json!(higher_lows(completed)));
+                stats.insert(
+                    "close_above_ema20".to_string(),
+                    ema(&closes, RECLAIM_EMA_BARS).map_or(Value::Null, |average| {
+                        Value::Bool(
+                            completed
+                                .last()
+                                .is_some_and(|candle| candle.close > average),
+                        )
+                    }),
+                );
+            }
+            if tf == "15m" {
+                stats.insert(
+                    "reclaim_confirmed".to_string(),
+                    json!(reclaim_reading(candles, now_ms, gate).confirmed),
+                );
+            }
+            if tf == "1h" {
+                stats.insert(
+                    "range_pos".to_string(),
+                    range_position(completed)
+                        .and_then(|value| value.to_f64())
+                        .map_or(Value::Null, |value| json!(value)),
+                );
+                stats.insert("lower_lows".to_string(), json!(lower_lows(completed)));
+                stats.insert(
+                    "breakdown_confirmed".to_string(),
+                    json!(breakdown_confirmed(completed, gate)),
+                );
+            }
+            Value::Object(stats)
+        }
+    };
+
+    json!({
+        "coin": coin,
+        "tf": tf,
+        "n": n,
+        "bars": bars,
+        "stats": stats,
+    })
+}
+
 async fn call_inner(
     name: ToolName,
     args: Value,
@@ -507,7 +611,14 @@ async fn call_inner(
                     &json!({"coin": coin, "tf": tf, "n": n, "candles": &candles}),
                 );
             }
-            Ok(ToolOutput(json!(candles)))
+            Ok(ToolOutput(market_payload(
+                &coin,
+                tf,
+                n,
+                &candles,
+                ctx.now_ms,
+                &ctx.gate,
+            )))
         }
         ToolName::Funding => {
             let market = ctx

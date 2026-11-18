@@ -3,9 +3,12 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 
 use async_trait::async_trait;
+use autobees::agent::levels::GateParams;
 use autobees::agent::memory::Memory;
 use autobees::agent::perception::{ChoiceOutcome, FakeJudge};
-use autobees::agent::tools::{ToolCtx, ToolErrorCode, ToolName, call_named, worker_default_tools};
+use autobees::agent::tools::{
+    ToolCtx, ToolErrorCode, ToolName, call_named, market_payload, worker_default_tools,
+};
 use autobees::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use autobees::archive::{Archive, utc_day};
 use autobees::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketApi, Ticker};
@@ -195,6 +198,68 @@ impl MarketApi for LastBarMarket {
     }
 }
 
+/// A feed of 22 bars whose last bar opens at `now` and is still forming. The
+/// completed bars close on rising lows; the forming bar carries a huge volume
+/// so a tool that includes it cannot report the completed ratio.
+struct FormingBarMarket {
+    now: i64,
+}
+
+#[async_trait]
+impl MarketApi for FormingBarMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        let bar = if interval == "1h" { 3_600_000 } else { 900_000 };
+        Ok((0..22)
+            .map(|i| {
+                let low = 100 + i;
+                let volume = if i == 21 {
+                    10_000
+                } else if i == 20 {
+                    200
+                } else {
+                    100
+                };
+                Candle {
+                    open_time: self.now - (21 - i) * bar,
+                    open: Decimal::from(low),
+                    high: Decimal::from(low + 1),
+                    low: Decimal::from(low),
+                    close: Decimal::from(low),
+                    volume: Decimal::from(volume),
+                    quote_volume: Decimal::ZERO,
+                    taker_buy_quote_volume: Decimal::ZERO,
+                }
+            })
+            .collect())
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(30),
+            mark: None,
+        })
+    }
+}
+
 fn ctx<'a, M: MarketApi + 'a>(
     memory: &'a Memory,
     market: &'a M,
@@ -238,7 +303,133 @@ async fn market_returns_candles() {
     )
     .await
     .unwrap();
-    assert_eq!(out.0.as_array().unwrap().len(), 10);
+    assert_eq!(out.0["bars"].as_array().unwrap().len(), 10);
+    assert_eq!(out.0["tf"], "15m");
+}
+
+#[tokio::test]
+async fn market_stats_exclude_the_forming_bar() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = FormingBarMarket {
+        now: chrono::Utc::now().timestamp_millis(),
+    };
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.gate.volume_bars = 20;
+    ctx.now_ms = market.now + 1;
+
+    let out = call_named("market", json!({"coin": "BTCUSDT", "tf": "15m"}), &ctx)
+        .await
+        .unwrap();
+    let bars = out.0["bars"].as_array().unwrap();
+    assert_eq!(bars.len(), 22);
+    assert_eq!(bars[20]["complete"], json!(true));
+    assert_eq!(
+        bars[21]["complete"],
+        json!(false),
+        "the bar opening at now is forming"
+    );
+    assert!((out.0["stats"]["volume_ratio"].as_f64().unwrap() - 2.0).abs() < 1e-9);
+    assert_eq!(out.0["stats"]["higher_lows"], json!(20));
+    assert_eq!(out.0["stats"]["reclaim_confirmed"], json!(true));
+    assert_eq!(out.0["stats"]["volume_ratio_required"], json!(1.5));
+}
+
+#[tokio::test]
+async fn market_stats_for_1h_report_range_and_lower_lows() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = FormingBarMarket {
+        now: chrono::Utc::now().timestamp_millis(),
+    };
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.gate.volume_bars = 20;
+    ctx.now_ms = market.now + 1;
+
+    let out = call_named("market", json!({"coin": "BTCUSDT", "tf": "1h"}), &ctx)
+        .await
+        .unwrap();
+
+    assert!(out.0["stats"]["range_pos"].is_number(), "{}", out.0["stats"]);
+    assert_eq!(out.0["stats"]["lower_lows"], json!(0));
+    assert_eq!(out.0["stats"]["breakdown_confirmed"], json!(false));
+    assert!(out.0["stats"].get("reclaim_confirmed").is_none());
+}
+
+#[tokio::test]
+async fn market_stats_omit_the_ratio_on_a_short_series() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.gate.volume_bars = 20;
+    ctx.now_ms = 10_000_000;
+
+    let out = call_named(
+        "market",
+        json!({"coin": "BTCUSDT", "tf": "15m", "n": 5}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        out.0["stats"]["volume_ratio"].is_null(),
+        "five completed bars cannot describe a 20-bar baseline: {}",
+        out.0["stats"]
+    );
+}
+
+#[tokio::test]
+async fn market_stats_are_null_without_a_gate_timeframe() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = ctx(&memory, &market, &ledger, &marks);
+
+    let out = call_named("market", json!({"coin": "BTCUSDT", "tf": "7m"}), &ctx)
+        .await
+        .unwrap();
+
+    assert!(out.0["stats"].is_null());
+    assert!(out.0["bars"][0].get("complete").is_none());
+}
+
+#[test]
+fn market_on_the_incident_bars_reports_the_completed_ratio() {
+    let raw: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/sol-2026-11-18-0146-15m.json"
+    ))
+    .unwrap();
+    let bars = autobees::exchange::binance::parse::parse_klines(&raw).unwrap();
+    let gate = GateParams {
+        volume_bars: 20,
+        volume_ratio: 1.5,
+        require_range_reading: true,
+    };
+
+    let payload = market_payload("SOLUSDT", "15m", 50, &bars, 1_794_966_403_000, &gate);
+
+    let stats = &payload["stats"];
+    assert!(
+        (stats["volume_ratio"].as_f64().unwrap() - 0.761).abs() < 0.001,
+        "{stats}"
+    );
+    assert_eq!(stats["higher_lows"], json!(0));
+    assert_eq!(stats["reclaim_confirmed"], json!(false));
+    assert_eq!(
+        payload["bars"].as_array().unwrap().last().unwrap()["complete"],
+        json!(false),
+        "the 01:45 bar was still forming at 01:46:43"
+    );
+    assert_eq!(
+        stats["last_completed_open_time"],
+        json!(1_794_965_400_000i64)
+    );
 }
 
 #[tokio::test]
