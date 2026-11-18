@@ -1386,9 +1386,15 @@ impl Memory {
 
         let playbook = self.current_playbook()?;
         if !playbook.body.is_empty() {
+            // The `---` block is code configuration: it sets `volume_bars` and
+            // `volume_ratio`, which the card already reports as a reading
+            // (`vol 0.81/20 reclaim 0`). Rendered as prose it reads like an
+            // entry requirement, and the Queen has cited "the required 1.5"
+            // as a rule that does not exist. The prose is the playbook.
             out.push_str(&format!(
                 "PLAYBOOK v{} (subordinate to CORE RULES):\n{}\n\n",
-                playbook.version, playbook.body
+                playbook.version,
+                crate::agent::levels::strip_gate_block(&playbook.body)
             ));
         }
 
@@ -2135,6 +2141,36 @@ mod tests {
         assert!(pack.contains("CONTEXT AS OF"), "pack: {pack}");
         assert!(pack.contains("(1h0m ago)"), "pack: {pack}");
         assert!(pack.contains("price 87.487"), "pack: {pack}");
+    }
+
+    #[test]
+    fn the_pack_shows_the_playbook_prose_without_the_parameter_block() {
+        let memory = Memory::in_memory().unwrap();
+        memory
+            .save_playbook_version(&Playbook {
+                version: 7,
+                body: "---\nselection.volume_bars: 20\nselection.volume_ratio: 1.5\n---\n\n\
+                       ## edge_thesis\nt\n\n## risk_model\nr\n\n\
+                       ## selection\nThe card leads; the Queen chooses.\n\n\
+                       ## invalidation\ni\n\n## tool_preferences\np\n"
+                    .into(),
+                reason: "test".into(),
+                created: 0,
+                active: true,
+            })
+            .unwrap();
+
+        let pack = memory.context_pack(None, 4_000, 0).unwrap();
+
+        assert!(pack.contains("PLAYBOOK v7"), "pack: {pack}");
+        assert!(
+            pack.contains("The card leads; the Queen chooses."),
+            "the prose must survive: {pack}"
+        );
+        assert!(
+            !pack.contains("selection.volume_ratio"),
+            "the code's parameter block must not read as a rule: {pack}"
+        );
     }
 
     fn thesis(coin: &str, side: &str, text: &str) -> Thesis {
