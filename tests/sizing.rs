@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use autobees::agent::sizing::{
-    MIN_AGREEMENTS, ShortLocationVeto, Verdict, evidence_report, longs_favourable_funding_sign,
-    short_location_veto, structure_1h_lower_lows, verdict,
+    MIN_AGREEMENTS, ShortLocationVeto, Verdict, board_screen, evidence_report,
+    longs_favourable_funding_sign, short_location_veto, structure_1h_lower_lows, verdict,
 };
 use autobees::agent::workers::WorkerMemo;
 use autobees::exchange::types::Side;
@@ -720,4 +720,42 @@ fn a_price_structure_memo_cannot_launder_an_oversold_range() {
         short_location_veto(&memos, "BTCUSDT"),
         ShortLocationVeto::ShortAtRangeExtreme,
     );
+}
+
+/// The gate's dense label: two agreeing channels on any side is an
+/// opportunity, one is `TooWeak`. This is the row the archive writes every
+/// cycle, and the number `export_perception` trains on.
+#[test]
+fn two_agreeing_channels_make_the_board_an_opportunity() {
+    let memos = [
+        memo("price-structure", &[("setup", 1.0)]),
+        memo("flow", &[("news_sentiment", 1.0)]),
+    ];
+
+    let screen = board_screen(&memos, 42);
+
+    assert_eq!(screen["opportunity"], true);
+    assert_eq!(screen["cycle_ms"], 42);
+    assert_eq!(screen["coins"][0]["coin"], "BTCUSDT");
+}
+
+#[test]
+fn one_channel_is_too_weak_for_the_board() {
+    let memos = [memo("flow", &[("news_sentiment", 1.0)])];
+
+    assert_eq!(board_screen(&memos, 1)["opportunity"], false);
+}
+
+#[test]
+fn a_sensed_coin_whose_workers_all_failed_is_not_an_opportunity() {
+    let memos = [WorkerMemo {
+        name: "flow".into(),
+        missing: true,
+        coin: "BTCUSDT".into(),
+        ..Default::default()
+    }];
+
+    let screen = board_screen(&memos, 1);
+    assert_eq!(screen["opportunity"], false);
+    assert_eq!(screen["coins"][0]["covered"], false);
 }

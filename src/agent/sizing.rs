@@ -313,6 +313,47 @@ pub enum Verdict {
     OpposesSide,
 }
 
+/// The board-level screen: what the quorum says about every coin this cycle
+/// sensed, and whether any of them could take a side.
+///
+/// This is the label the perception gate is trying to predict. It is computed
+/// from the memos the cycle already collected, so it costs one pass of
+/// arithmetic and can be archived every cycle the deep loop reached — a dense
+/// target, unlike "did a fill happen within two hours", which is 3% of ticks.
+#[must_use]
+pub fn board_screen(memos: &[WorkerMemo], cycle_ms: i64) -> serde_json::Value {
+    let mut coins: Vec<&str> = Vec::new();
+    for memo in memos {
+        if !memo.coin.is_empty() && !coins.contains(&memo.coin.as_str()) {
+            coins.push(memo.coin.as_str());
+        }
+    }
+    let mut opportunity = false;
+    let rows: Vec<serde_json::Value> = coins
+        .iter()
+        .map(|coin| {
+            let report = evidence_report(coin, memos);
+            if verdict(&report, Side::Long) == Verdict::Allow
+                || verdict(&report, Side::Short) == Verdict::Allow
+            {
+                opportunity = true;
+            }
+            serde_json::json!({
+                "coin": coin,
+                "long": report.long_votes,
+                "short": report.short_votes,
+                "covered": report.covered,
+                "sensed": report.sensed,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "cycle_ms": cycle_ms,
+        "opportunity": opportunity,
+        "coins": rows,
+    })
+}
+
 /// What the quorum makes of the evidence for a proposed side.
 ///
 /// The quorum COUNTS the channels that agree with the side. It does not sum

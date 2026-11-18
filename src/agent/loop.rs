@@ -927,7 +927,10 @@ impl QueenLoop {
                 None,
             );
             if let Some(archive) = &self.archive {
-                archive.append_market("perception", &perception_record(state, perception, veto));
+                archive.append_market(
+                    "perception",
+                    &perception_record(state, perception, veto, now_ms),
+                );
             }
         }
 
@@ -1076,6 +1079,18 @@ impl QueenLoop {
                 }
             }
             memos.extend(self.structure_memos(&coins, &gate, now_ms).await);
+        }
+
+        // The screen the gate is trying to predict, recorded every cycle the
+        // deep loop reached. One row per sensed coin, and whether any side had
+        // the two agreeing channels the playbook requires. It costs one pass of
+        // arithmetic over memos the cycle already collected, and it is the
+        // dense label a gate fine-tune needs.
+        if let Some(archive) = &self.archive {
+            archive.append_market(
+                "screen",
+                &crate::agent::sizing::board_screen(&memos, now_ms),
+            );
         }
 
         let mut decision = {
@@ -2240,9 +2255,11 @@ fn perception_record(
     state: &perception_state::PerceptionState,
     perception: &crate::agent::perception::Perception,
     veto: bool,
+    cycle_ms: i64,
 ) -> serde_json::Value {
     serde_json::json!({
         "ts": chrono::Utc::now().to_rfc3339(),
+        "cycle_ms": cycle_ms,
         "state": state.to_json(),
         "label": perception.label.as_str(),
         "answer_confidence": perception.answer_confidence,

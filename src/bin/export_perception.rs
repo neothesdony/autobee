@@ -2,10 +2,12 @@
 //! GPU a dataset its label cannot support.
 //!
 //! One row per gate tick that reached the deep loop (`vetoed` false), carrying
-//! the exact state string the judge read and the engine's own outcome for the
-//! horizon: a fill within `--horizon-secs` is `opportunity`, otherwise
-//! `no_edge`. A row whose state was never archived, or whose tick was skipped,
-//! is not a row: the first has nothing to read and the second was never asked.
+//! the exact state string the judge read and the engine's own answer for that
+//! cycle. By default the label is the code's screen — `board_screen`, the
+//! quorum verdict over the cycle's memos — which is dense and is what the gate
+//! exists to predict. `--label fills` scores the tick against a fill within
+//! `--horizon-secs` instead: the sparse outcome the gate used to be measured
+//! by (3% of ticks), kept for comparison.
 //!
 //! The positive rate is the number that decides whether a run is worth a GPU.
 //! `--min-positives` writes the dataset, prints the balance, and exits 2 below
@@ -31,9 +33,21 @@ const DEFAULT_HORIZON_SECS: i64 = 2 * 60 * 60;
 /// Below this many positive rows a fine-tune cannot be validated on a holdout.
 const DEFAULT_MIN_POSITIVES: usize = 100;
 
+/// A screen record is written a few milliseconds after the gate's own tick, so
+/// the join tolerates that much clock skew.
+const SCREEN_TOLERANCE_MS: i64 = 10_000;
+
+/// Where a row's label comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LabelSource {
+    Screen,
+    Fills,
+}
+
 struct Args {
     data: PathBuf,
     out: PathBuf,
+    label: LabelSource,
     horizon_secs: i64,
     min_positives: usize,
     min_rows: usize,
@@ -44,6 +58,7 @@ impl Args {
         let mut args = Self {
             data: PathBuf::from("data"),
             out: PathBuf::from("data/perception-train.jsonl"),
+            label: LabelSource::Screen,
             horizon_secs: DEFAULT_HORIZON_SECS,
             min_positives: DEFAULT_MIN_POSITIVES,
             min_rows: 2 * DEFAULT_MIN_POSITIVES,
@@ -54,6 +69,13 @@ impl Args {
             match flag.as_str() {
                 "--data" => args.data = PathBuf::from(value("--data")?),
                 "--out" => args.out = PathBuf::from(value("--out")?),
+                "--label" => {
+                    args.label = match value("--label")?.as_str() {
+                        "screen" => LabelSource::Screen,
+                        "fills" => LabelSource::Fills,
+                        other => return Err(format!("--label: {other} is not screen|fills")),
+                    };
+                }
                 "--horizon-secs" => {
                     args.horizon_secs = value("--horizon-secs")?
                         .parse()
@@ -84,6 +106,12 @@ struct Row {
 
 fn epoch(ts: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(ts).ok().map(|t| t.timestamp())
+}
+
+fn epoch_ms(ts: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .map(|t| t.timestamp_millis())
 }
 
 fn jsonl_files(dir: &Path, prefix: &str) -> Vec<PathBuf> {
@@ -132,10 +160,50 @@ fn read_fills(data: &Path) -> Vec<i64> {
     fills
 }
 
+/// The screen's answer per cycle, keyed by the cycle's start clock.
+fn read_screens(data: &Path) -> BTreeMap<i64, bool> {
+    let mut screens = BTreeMap::new();
+    for mode in ["market-live", "market-paper"] {
+        for file in jsonl_files(&data.join(mode), "screen-") {
+            let Ok(body) = fs::read_to_string(&file) else {
+                continue;
+            };
+            for line in body.lines() {
+                let Ok(value) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                let (Some(cycle_ms), Some(opportunity)) =
+                    (value["cycle_ms"].as_i64(), value["opportunity"].as_bool())
+                else {
+                    continue;
+                };
+                screens.insert(cycle_ms, opportunity);
+            }
+        }
+    }
+    screens
+}
+
+/// The screen answer for a tick, exact or within the clock-skew tolerance.
+fn screen_for(screens: &BTreeMap<i64, bool>, cycle_ms: i64) -> Option<bool> {
+    if let Some(answer) = screens.get(&cycle_ms) {
+        return Some(*answer);
+    }
+    screens
+        .range(cycle_ms - SCREEN_TOLERANCE_MS..=cycle_ms + SCREEN_TOLERANCE_MS)
+        .min_by_key(|(key, _)| (*key - cycle_ms).abs())
+        .map(|(_, answer)| *answer)
+}
+
 type Skipped = BTreeMap<&'static str, usize>;
 type PerMode = BTreeMap<String, (usize, usize)>;
 
-fn collect(args: &Args, fills: &[i64], question: &Value) -> (Vec<Row>, Skipped, PerMode) {
+fn collect(
+    args: &Args,
+    fills: &[i64],
+    screens: &BTreeMap<i64, bool>,
+    question: &Value,
+) -> (Vec<Row>, Skipped, PerMode) {
     let mut rows = Vec::new();
     let mut skipped = Skipped::new();
     let mut per_mode = PerMode::new();
@@ -165,7 +233,27 @@ fn collect(args: &Args, fills: &[i64], question: &Value) -> (Vec<Row>, Skipped, 
                     *skipped.entry("unreadable timestamp").or_default() += 1;
                     continue;
                 };
-                let positive = has_fill_within(fills, t, args.horizon_secs);
+                let cycle_ms = record["cycle_ms"]
+                    .as_i64()
+                    .or_else(|| record["ts"].as_str().and_then(epoch_ms));
+                let positive = match args.label {
+                    LabelSource::Screen => {
+                        let Some(cycle_ms) = cycle_ms else {
+                            *skipped
+                                .entry("no cycle clock to join the screen")
+                                .or_default() += 1;
+                            continue;
+                        };
+                        let Some(answer) = screen_for(screens, cycle_ms) else {
+                            *skipped
+                                .entry("no screen record for this cycle")
+                                .or_default() += 1;
+                            continue;
+                        };
+                        answer
+                    }
+                    LabelSource::Fills => has_fill_within(fills, t, args.horizon_secs),
+                };
                 let label = if positive { "opportunity" } else { "no_edge" };
                 rows.push(Row {
                     t,
@@ -200,13 +288,24 @@ fn main() -> ExitCode {
     };
 
     let fills = read_fills(&args.data);
-    if fills.is_empty() {
-        eprintln!("export_perception: no fills under {}", args.data.display());
-        return ExitCode::from(2);
+    let screens = read_screens(&args.data);
+    match args.label {
+        LabelSource::Fills if fills.is_empty() => {
+            eprintln!("export_perception: no fills under {}", args.data.display());
+            return ExitCode::from(2);
+        }
+        LabelSource::Screen if screens.is_empty() => {
+            eprintln!(
+                "export_perception: no screen records under {}; the engine must run one cycle with this build",
+                args.data.display()
+            );
+            return ExitCode::from(2);
+        }
+        _ => {}
     }
 
     let question = autobees::agent::labels::perception_question();
-    let (rows, skipped, per_mode) = collect(&args, &fills, &question);
+    let (rows, skipped, per_mode) = collect(&args, &fills, &screens, &question);
     let positives = rows.iter().filter(|row| row.positive).count();
 
     let mut body = String::with_capacity(rows.iter().map(|row| row.line.len() + 1).sum());
@@ -221,12 +320,15 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
+    let source = match args.label {
+        LabelSource::Screen => "screen (board_screen)",
+        LabelSource::Fills => "fills",
+    };
     println!("rows: {} (positives {positives})", rows.len());
     if !rows.is_empty() {
         println!(
-            "positive rate: {:.1}% at a {}-second horizon",
-            100.0 * positives as f64 / rows.len() as f64,
-            args.horizon_secs
+            "positive rate: {:.1}% from {source}",
+            100.0 * positives as f64 / rows.len() as f64
         );
     }
     for (mode, (count, pos)) in &per_mode {
@@ -257,7 +359,22 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::has_fill_within;
+    use std::collections::BTreeMap;
+
+    use super::{has_fill_within, screen_for};
+
+    #[test]
+    fn the_screen_join_tolerates_clock_skew_but_not_a_cycle() {
+        let screens = BTreeMap::from([(1_000, true)]);
+
+        assert_eq!(screen_for(&screens, 1_000), Some(true));
+        assert_eq!(
+            screen_for(&screens, 1_003),
+            Some(true),
+            "milliseconds apart"
+        );
+        assert_eq!(screen_for(&screens, 30_000), None, "a different cycle");
+    }
 
     #[test]
     fn a_fill_at_the_horizon_counts_and_one_past_it_does_not() {
