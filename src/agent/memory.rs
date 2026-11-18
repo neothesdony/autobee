@@ -4,10 +4,11 @@ use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::agent::metrics::ClosedTrade;
+use crate::agent::metrics::{ClassStat, ClosedTrade};
 use crate::agent::types::{Action, EdgeClass, QueenIntent};
 use crate::agent::workers::WorkerMemo;
 use crate::ledger::Ledger;
@@ -1708,6 +1709,61 @@ impl Memory {
             params![self.mode],
             |row| row.get(0),
         )
+    }
+
+    /// The book's record per setup class, for the mode this handle trades.
+    ///
+    /// One query, aggregated in Rust so the money stays exact: `pnl` is stored
+    /// as text, and `SUM(CAST(pnl AS REAL))` would round a multi-trade total
+    /// through a float. Partial exits are excluded — a trim is not a closed
+    /// trade and has no R denominator — and the wallet's adjustment rows are
+    /// not a setup class.
+    ///
+    /// Paper and live are separate handles, so this can never pool the two.
+    pub fn class_stats(&self) -> rusqlite::Result<Vec<ClassStat>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT edge_class, pnl, r_multiple FROM queen_trades
+             WHERE mode = ?1 AND coin <> 'wallet' AND edge_class <> 'adjustment'
+               AND partial = 0",
+        )?;
+        let rows = stmt.query_map(params![self.mode], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        let mut by_class: std::collections::BTreeMap<String, (u32, u32, Decimal, f64, u32)> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let (edge_class, pnl, r_multiple) = row?;
+            let entry = by_class.entry(edge_class).or_default();
+            entry.0 += 1;
+            let pnl: Decimal = pnl.parse().unwrap_or(Decimal::ZERO);
+            if pnl > Decimal::ZERO {
+                entry.1 += 1;
+            }
+            entry.2 += pnl;
+            if let Some(r) = r_multiple
+                .and_then(|r| r.parse::<Decimal>().ok())
+                .and_then(|r| r.to_f64())
+                .filter(|r| r.is_finite())
+            {
+                entry.3 += r;
+                entry.4 += 1;
+            }
+        }
+        Ok(by_class
+            .into_iter()
+            .map(|(edge_class, (n, wins, net, r_sum, r_n))| ClassStat {
+                edge_class,
+                n,
+                wins,
+                avg_r: (r_n > 0).then(|| r_sum / f64::from(r_n)),
+                net,
+            })
+            .collect())
     }
 
     pub fn closed_trades(&self, limit: usize) -> rusqlite::Result<Vec<ClosedTrade>> {

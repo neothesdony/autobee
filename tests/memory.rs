@@ -1262,3 +1262,58 @@ fn a_shadow_window_written_before_the_book_fields_still_loads() {
     assert_eq!(back.decisions, 3);
     assert!(!back.is_current_fidelity(), "it is refused, not evaluated");
 }
+
+#[test]
+fn class_stats_summarise_the_books_own_mode() {
+    let memory = Memory::in_memory().unwrap();
+    memory
+        .record_trade(
+            "SOLUSDT",
+            "trend",
+            Decimal::from(-4),
+            Some(Decimal::from(-1)),
+        )
+        .unwrap();
+    memory
+        .record_trade("BTCUSDT", "trend", Decimal::from(9), Some(Decimal::from(2)))
+        .unwrap();
+    memory
+        .record_trade(
+            "XRPUSDT",
+            "news",
+            Decimal::from(-5),
+            Some(Decimal::from(-1)),
+        )
+        .unwrap();
+    let stats = memory.class_stats().unwrap();
+    let trend = stats
+        .iter()
+        .find(|s| s.edge_class == "trend")
+        .expect("trend row");
+    assert_eq!((trend.n, trend.wins), (2, 1));
+    assert!((trend.avg_r.unwrap() - 0.5).abs() < 1e-9);
+    assert_eq!(trend.net, Decimal::from(5));
+    let news = stats
+        .iter()
+        .find(|s| s.edge_class == "news")
+        .expect("news row");
+    assert_eq!((news.n, news.wins), (1, 0));
+}
+
+#[test]
+fn class_stats_do_not_pool_paper_and_live() {
+    let paper = Memory::in_memory_with_mode("paper").unwrap();
+    let live = Memory::in_memory_with_mode("live").unwrap();
+    paper
+        .record_trade(
+            "SOLUSDT",
+            "trend",
+            Decimal::from(-4),
+            Some(Decimal::from(-1)),
+        )
+        .unwrap();
+    live.record_trade("BTCUSDT", "trend", Decimal::from(9), Some(Decimal::from(2)))
+        .unwrap();
+    assert_eq!(paper.class_stats().unwrap()[0].net, Decimal::from(-4));
+    assert_eq!(live.class_stats().unwrap()[0].net, Decimal::from(9));
+}

@@ -27,6 +27,21 @@ pub struct EdgeStats {
     pub expectancy: Decimal,
 }
 
+/// The book's realised record for one setup class, as the recommendation card
+/// reports it.
+///
+/// `avg_r` is `None` when no closed trade in the class carries an R multiple:
+/// a missing denominator is not a zero, and a card that printed `0.00` would
+/// read as a measured break-even.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClassStat {
+    pub edge_class: String,
+    pub n: u32,
+    pub wins: u32,
+    pub avg_r: Option<f64>,
+    pub net: Decimal,
+}
+
 /// Mean squared error of stated probabilities against binary outcomes.
 pub fn brier(said: f64, outcomes: &[f64]) -> f64 {
     if outcomes.is_empty() {
