@@ -73,6 +73,7 @@ pub fn pearson(a: &[f64], b: &[f64]) -> Option<f64> {
 /// The first same-direction peer whose |rho| clears the threshold, in symbol
 /// order. Missing or undefined returns are unreadable, never "uncorrelated".
 #[must_use]
+#[allow(clippy::implicit_hasher)]
 pub fn correlated_peer(
     returns: &HashMap<String, Vec<f64>>,
     positions: &HashMap<String, Position>,
@@ -109,6 +110,7 @@ pub fn correlated_peer(
 
 /// Fetch the daily series and apply the cap. No same-direction positions is
 /// `Clear` without a fetch; any fetch or data failure is `Unreadable`.
+#[allow(clippy::implicit_hasher)]
 pub async fn correlation_veto(
     market: &dyn MarketApi,
     candidate: &str,

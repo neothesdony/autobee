@@ -650,8 +650,9 @@ impl LiveReconciler {
             .ctx
             .memory
             .recent_journal(80, None)
-            .map(|rows| rows.iter().any(|row| row.text.contains(&marker)))
-            .unwrap_or(true);
+            .map_or(true, |rows| {
+                rows.iter().any(|row| row.text.contains(&marker))
+            });
         if seen {
             return;
         }

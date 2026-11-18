@@ -254,7 +254,7 @@ fn build_card(
         ));
     }
     if let (Some(worker), Some(code)) = (setup_worker, code_setup) {
-        if worker != code {
+        if round_sign(worker) != round_sign(code) {
             reasons.push(format!(
                 "worker setup {} not supported by the code (rsi {}, range {})",
                 signed_int(worker),
@@ -306,7 +306,13 @@ fn signed_tenths(value: Option<f64>) -> String {
 }
 
 fn signed_int(value: f64) -> String {
-    format!("{:+}", value.round() as i64)
+    format!("{:+}", round_sign(value))
+}
+
+/// The integer a −1/0/+1 reading stands for. Comparing the rounded integers
+/// keeps the equality out of `f64`.
+fn round_sign(value: f64) -> i64 {
+    value.round() as i64
 }
 
 fn count(value: Option<f64>) -> String {
@@ -425,12 +431,12 @@ fn class_summary(stats: &[ClassStat]) -> String {
         .iter()
         .map(|stat| {
             format!(
-                "{} n={} w={} avgR {} net {}",
+                "{} n={} w={} avgR {} net {:.2}",
                 stat.edge_class,
                 stat.n,
                 stat.wins,
                 hundredths(stat.avg_r),
-                format!("{:.2}", stat.net),
+                stat.net,
             )
         })
         .collect::<Vec<_>>()

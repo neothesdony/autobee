@@ -528,7 +528,7 @@ pub fn market_payload(
                     .last()
                     .map_or(Value::Null, |candle| json!(candle.open_time)),
             );
-            if completed.len() >= gate.volume_bars + 1 {
+            if completed.len() > gate.volume_bars {
                 let closes: Vec<Decimal> = completed.iter().map(|c| c.close).collect();
                 stats.insert(
                     "volume_ratio".to_string(),

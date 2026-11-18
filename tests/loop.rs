@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use autobees::agent::guard::Guard;
 use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::{Memory, Playbook, Thesis};
 use autobees::agent::perception::{ChoiceOutcome, FakeJudge};
@@ -1883,6 +1882,45 @@ async fn quorum_clamp_keeps_a_valid_order_at_the_venue_minimum() {
     );
 }
 
+/// A `LONG` card is advice. A Queen who is not convinced returns a hold and
+/// the cycle places nothing: the card is not an order.
+#[tokio::test]
+async fn a_long_card_with_a_holding_queen_places_no_order() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let exec = Arc::new(RecordingExec {
+        orders: Mutex::new(Vec::new()),
+        decisions_at_call: Mutex::new(Vec::new()),
+        memory: memory.clone(),
+        price: Decimal::from(100),
+    });
+    let mut queen = build(
+        memory.clone(),
+        Box::new(FakeMaker(QueenDecision::hold(
+            "recommendation not convincing",
+        ))),
+        exec.clone(),
+        true,
+    )
+    .with_workers(Arc::new(MissingRangeWorkers))
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: false,
+        reclaim: true,
+        breakdown: false,
+        fail_15m: false,
+    }))
+    .with_judge(Arc::new(PerCoinJudge {
+        answers: vec![("BTCUSDT", "LONG", 0.90)],
+    }));
+    queen.cfg.watchlist = vec!["BTCUSDT".into()];
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    assert!(
+        exec.orders.lock().unwrap().is_empty(),
+        "a recommendation is not an order"
+    );
+}
+
 /// A neutral board is advice, not a refusal. The card says no channel voted;
 /// the Queen opened anyway, and the order-integrity checks let it through.
 #[tokio::test]
@@ -3660,7 +3698,7 @@ async fn a_venue_switch_back_does_not_book_the_other_venues_trades() {
     memory
         .record_trade("BTCUSDT", "trend", Decimal::from(10), None)
         .unwrap();
-    let mut queen = live_queen(
+    let queen = live_queen(
         memory.clone(),
         flat_exec(venue_account(2_800)),
         Some(Arc::new(StubVenue)),
@@ -4690,6 +4728,7 @@ async fn a_partial_trim_still_executes() {
 
 /// A market with interval-specific fixtures: the 1h series either makes lower
 /// lows or rises, and the 15m series either confirms the v9 long or does not.
+#[allow(clippy::struct_excessive_bools)]
 struct StructureMarket {
     lower_lows: bool,
     reclaim: bool,
@@ -4809,7 +4848,7 @@ fn series_candles(closes: &[i64], step_ms: i64) -> Vec<Candle> {
         .iter()
         .enumerate()
         .map(|(index, close)| Candle {
-            open_time: now - ((closes.len() - index) as i64) * step_ms,
+            open_time: now - i64::try_from(closes.len() - index).unwrap_or(i64::MAX) * step_ms,
             open: Decimal::from(*close),
             high: Decimal::from(*close + 1),
             low: Decimal::from(*close - 1),

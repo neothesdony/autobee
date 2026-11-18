@@ -243,7 +243,7 @@ fn a_missing_15m_reading_is_unknown_not_confirmed() {
 #[test]
 fn an_unseen_class_is_named_not_zeroed() {
     let card = card_with_no_class_stats();
-    assert!(card.class_stats.is_empty());
+    assert_eq!(card.class_stats.len(), 0);
     let line = render(std::slice::from_ref(&card));
     assert!(line.contains("no closed"), "{line}");
 }

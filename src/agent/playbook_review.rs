@@ -654,12 +654,12 @@ mod tests {
         sentences, tape_table,
     };
 
-    fn model(verdict: ReviewVerdict) -> Option<ModelVerdict> {
-        Some(ModelVerdict {
+    fn model(verdict: ReviewVerdict) -> ModelVerdict {
+        ModelVerdict {
             verdict,
             fits_tape: true,
             code_claims_match: true,
-        })
+        }
     }
 
     #[test]
@@ -693,7 +693,7 @@ mod tests {
         let candidate = "## edge_thesis\nSomething else entirely here.\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n";
         let diff = diff_playbooks(active, candidate);
         assert_eq!(diff.removed_guards.len(), 1);
-        let (verdict, reason) = combine_verdict(&diff, model(ReviewVerdict::Approve));
+        let (verdict, reason) = combine_verdict(&diff, Some(model(ReviewVerdict::Approve)));
         assert_eq!(verdict, ReviewVerdict::Reject);
         assert!(reason.contains("removes code-enforced guard"));
     }

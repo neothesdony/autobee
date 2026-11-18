@@ -140,7 +140,7 @@ mod tests {
         let c = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
         assert_eq!(suggest_symbol("ETH", &c).as_deref(), Some("ETHUSDT"));
         assert_eq!(
-            suggest_symbol("ASTER", &vec!["ASTERUSDT".to_string()]).as_deref(),
+            suggest_symbol("ASTER", &["ASTERUSDT".to_string()]).as_deref(),
             Some("ASTERUSDT")
         );
     }

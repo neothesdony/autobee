@@ -594,8 +594,8 @@ impl QueenLoop {
                 crate::market::indicators::range_window(hourly),
             )
             .and_then(|r| r.to_f64());
-            let breakdown = levels::breakdown_confirmed(&hourly, gate);
-            let lower = crate::agent::playbook_review::lower_lows(&hourly);
+            let breakdown = levels::breakdown_confirmed(hourly, gate);
+            let lower = crate::agent::playbook_review::lower_lows(hourly);
             let mut one_hour = HashMap::from([
                 ("lower_lows".to_string(), lower as f64),
                 (
@@ -2535,17 +2535,19 @@ fn divergence_notes(local: &Ledger, account: &VenueAccount) -> Vec<String> {
     let mut notes = Vec::new();
     for venue in &account.positions {
         match local.positions.get(&venue.symbol) {
-            None => notes.push(format!(
-                "{}: venue holds {} and the local book is flat",
-                venue.symbol, venue.qty
-            )),
+            None => {
+                notes.push(format!(
+                    "{}: venue holds {} and the local book is flat",
+                    venue.symbol, venue.qty
+                ));
+            }
             Some(position) if materially_different(position.qty.abs(), venue.qty) => {
                 notes.push(format!(
                     "{}: venue {} vs local {}",
                     venue.symbol,
                     venue.qty,
                     position.qty.abs()
-                ))
+                ));
             }
             Some(_) => {}
         }

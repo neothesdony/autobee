@@ -18,12 +18,12 @@ fn has_guard(diff: &autobees::agent::playbook_review::PlaybookDiff, needle: &str
     diff.removed_guards.iter().any(|line| line.contains(needle))
 }
 
-fn model(verdict: ReviewVerdict) -> Option<ModelVerdict> {
-    Some(ModelVerdict {
+fn model(verdict: ReviewVerdict) -> ModelVerdict {
+    ModelVerdict {
         verdict,
         fits_tape: true,
         code_claims_match: true,
-    })
+    }
 }
 
 #[test]
@@ -72,7 +72,7 @@ fn the_real_v8_flags_the_duplicated_long_rule() {
             .iter()
             .any(|line| line.contains("washed-out long counts only after"))
     );
-    let (verdict, _) = combine_verdict(&diff, model(ReviewVerdict::Approve));
+    let (verdict, _) = combine_verdict(&diff, Some(model(ReviewVerdict::Approve)));
     // The removed guard outranks both the model and the duplicate rule.
     assert_eq!(verdict, ReviewVerdict::Reject);
 }
@@ -92,7 +92,7 @@ fn an_added_line_that_restates_an_existing_one_is_a_duplicate() {
     assert_eq!(diff.added.len(), 1);
     assert_eq!(diff.duplicates.len(), 1);
     assert_eq!(
-        combine_verdict(&diff, model(ReviewVerdict::Approve)).0,
+        combine_verdict(&diff, Some(model(ReviewVerdict::Approve))).0,
         ReviewVerdict::Reject
     );
 }
@@ -102,7 +102,7 @@ fn no_edit_is_empty_change() {
     let diff = diff_playbooks(ACTIVE, ACTIVE);
     assert!(diff.empty_change);
     assert_eq!(
-        combine_verdict(&diff, model(ReviewVerdict::Approve)).0,
+        combine_verdict(&diff, Some(model(ReviewVerdict::Approve))).0,
         ReviewVerdict::Reject
     );
 }
@@ -114,7 +114,7 @@ fn a_clean_additive_edit_uses_the_model_verdict() {
     let diff = diff_playbooks(active, candidate);
     assert_eq!(diff.added.len(), 1);
     assert_eq!(diff.removed_guards, Vec::<String>::new());
-    let (verdict, reason) = combine_verdict(&diff, model(ReviewVerdict::Approve));
+    let (verdict, reason) = combine_verdict(&diff, Some(model(ReviewVerdict::Approve)));
     assert_eq!(verdict, ReviewVerdict::Approve);
     assert!(reason.is_empty(), "the caller keeps the model summary");
 }

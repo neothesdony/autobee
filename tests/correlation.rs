@@ -39,13 +39,15 @@ fn a_non_positive_close_is_unreadable() {
 #[test]
 fn a_flat_series_has_no_defined_correlation() {
     let a = vec![0.0; 20];
-    let b: Vec<f64> = (0..20).map(|i| i as f64 * 0.01).collect();
+    let b: Vec<f64> = (0..20).map(|i| f64::from(i) * 0.01).collect();
     assert!(pearson(&a, &b).is_none());
 }
 
 #[test]
 fn a_perfectly_correlated_peer_is_refused() {
-    let candidate = (0..20).map(|i| (i as f64 * 0.01) - 0.1).collect::<Vec<_>>();
+    let candidate = (0..20)
+        .map(|i| (f64::from(i) * 0.01) - 0.1)
+        .collect::<Vec<_>>();
     let peer = candidate
         .iter()
         .map(|value| value * 2.0)
@@ -63,7 +65,7 @@ fn a_perfectly_correlated_peer_is_refused() {
 
 #[test]
 fn an_opposite_side_peer_is_not_counted() {
-    let candidate = (0..20).map(|i| i as f64 * 0.01).collect::<Vec<_>>();
+    let candidate = (0..20).map(|i| f64::from(i) * 0.01).collect::<Vec<_>>();
     let mut position = long("ETHUSDT");
     position.side = Side::Short;
     let returns = HashMap::from([("BTCUSDT".to_string(), candidate)]);
@@ -76,7 +78,7 @@ fn an_opposite_side_peer_is_not_counted() {
 
 #[test]
 fn a_missing_peer_series_is_unreadable() {
-    let candidate = (0..20).map(|i| i as f64 * 0.01).collect::<Vec<_>>();
+    let candidate = (0..20).map(|i| f64::from(i) * 0.01).collect::<Vec<_>>();
     let returns = HashMap::from([("BTCUSDT".to_string(), candidate)]);
     let positions = HashMap::from([("ETHUSDT".to_string(), long("ETHUSDT"))]);
     assert!(matches!(

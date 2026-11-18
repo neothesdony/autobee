@@ -397,7 +397,7 @@ pub const MIN_QUOTE_VOLUME_USDT: u64 = 100_000_000;
 
 /// Minimum 24h quote volume required for an instrument to enter the automatic universe.
 pub fn min_quote_volume_usdt() -> Decimal {
-    Decimal::new(MIN_QUOTE_VOLUME_USDT as i64, 0)
+    Decimal::from(MIN_QUOTE_VOLUME_USDT)
 }
 
 /// A Binance USDⓈ-M perpetual eligible for automatic selection.
@@ -730,7 +730,7 @@ mod tests {
     };
     use crate::agent::r#loop::DecisionMaker;
     use crate::agent::memory::{Memory, WorkerRecord};
-    use crate::agent::recommend::{Readings, RecommendationCard, Votes};
+    use crate::agent::recommend::{FlowReading, Readings, RecommendationCard, Votes};
     use crate::agent::spend::SpendTracker;
     use crate::agent::tools::ToolCtx;
     use crate::agent::workers::{SharedChat, WorkerMemo};
@@ -1168,7 +1168,7 @@ mod tests {
                 reclaim: Some(false),
                 ..Default::default()
             },
-            flow: Default::default(),
+            flow: FlowReading::default(),
             class_stats: Vec::new(),
             cost_ratio: None,
             cost_warn: 0.35,
@@ -1200,7 +1200,7 @@ mod tests {
             conviction: 0.72,
             votes: Votes::default(),
             readings: Readings::default(),
-            flow: Default::default(),
+            flow: FlowReading::default(),
             class_stats: Vec::new(),
             cost_ratio: None,
             cost_warn: 0.35,

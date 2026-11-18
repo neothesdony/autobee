@@ -53,6 +53,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(command) = args.first().map(String::as_str) else {
@@ -115,8 +116,8 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
         "drift" => {
-            let active = playbook_drift::read_active_playbook(&db_path())
-                .map_err(|message| std::io::Error::other(message))?;
+            let active =
+                playbook_drift::read_active_playbook(&db_path()).map_err(std::io::Error::other)?;
             let report =
                 playbook_drift::drift_report_body(active.version, &active.body, &export_dir());
 

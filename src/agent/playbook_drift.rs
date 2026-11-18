@@ -33,7 +33,7 @@ pub fn read_active_playbook(path: &Path) -> Result<ActivePlaybook, String> {
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|err| format!("cannot open {path:?} read-only: {err}"))?;
+    .map_err(|err| format!("cannot open {} read-only: {err}", path.display()))?;
     conn.query_row(
         "SELECT version, body FROM queen_playbook WHERE active = 1 ORDER BY version DESC LIMIT 1",
         [],

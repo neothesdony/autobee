@@ -371,7 +371,7 @@ impl MarketApi for MarkMarket {
     }
 }
 
-fn guard_loop(market: MarkMarket, exec: Arc<Recorder>) -> autobees::agent::r#loop::QueenLoop {
+fn guard_loop(market: MarkMarket, exec: &Arc<Recorder>) -> autobees::agent::r#loop::QueenLoop {
     autobees::agent::r#loop::QueenLoop::new(
         Arc::new(autobees::agent::memory::Memory::in_memory().unwrap()),
         exec.clone(),
@@ -393,7 +393,7 @@ async fn the_guard_uses_the_mark_not_the_last_price() {
             last: Decimal::from(95),
             mark: Some(Decimal::from(105)),
         },
-        exec.clone(),
+        &exec,
     );
     queen.ledger.write().await.positions.insert(
         "BTCUSDT".into(),
@@ -435,7 +435,7 @@ async fn a_missing_mark_does_not_become_the_last_price() {
             last: Decimal::from(95),
             mark: None,
         },
-        exec.clone(),
+        &exec,
     );
     queen.ledger.write().await.positions.insert(
         "BTCUSDT".into(),

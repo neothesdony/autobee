@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use autobees::agent::guard::Guard;
 use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::{Memory, Thesis};
 use autobees::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
