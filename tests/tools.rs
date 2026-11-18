@@ -896,9 +896,9 @@ async fn the_per_coin_reading_uses_the_judge_when_one_is_present() {
     let news = StubNews;
     let judge = FakeJudge {
         choice: Some(ChoiceOutcome {
-            label: "BTC breaks out on ETF inflow".into(),
+            label: "h1".into(),
             confidence: 0.9,
-            probabilities: HashMap::from([("BTC breaks out on ETF inflow".to_string(), 0.9)]),
+            probabilities: HashMap::from([("h1".to_string(), 0.9)]),
         }),
         // P(bullish): a clear majority reads as a bullish direction.
         noul_p: 0.9,

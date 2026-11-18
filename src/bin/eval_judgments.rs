@@ -20,6 +20,9 @@ use std::time::Duration;
 use serde::Deserialize;
 use typesafe_sdk::{Client, JsonContent, NoulCriteria, Question};
 
+use autobees::agent::labels::{PERCEPTION_INSTRUCTIONS, PERCEPTION_OPTIONS};
+use autobees::agent::questions::{GUARD_NO_MEANING, GUARD_YES_MEANING};
+
 #[derive(Deserialize)]
 struct Data {
     #[serde(default)]
@@ -132,6 +135,23 @@ fn question(ask: &Ask) -> Question {
     }
 }
 
+/// The perception gate's question, built from the production table so the
+/// probe cannot drift from what the engine sends.
+fn perception_question() -> Question {
+    Question::choice(
+        PERCEPTION_INSTRUCTIONS,
+        PERCEPTION_OPTIONS
+            .iter()
+            .map(|option| {
+                (
+                    option.label.to_string(),
+                    Some(JsonContent::from(option.description.to_string())),
+                )
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
 fn score(answer: &typesafe_sdk::SystemOneResponse, name: &str, positive: &Positive) -> Option<f64> {
     match positive {
         Positive::Noul => answer.noul(name).ok().map(|noul| noul.noul),
@@ -145,9 +165,6 @@ fn score(answer: &typesafe_sdk::SystemOneResponse, name: &str, positive: &Positi
             .and_then(|score| score.probabilities.get(index).copied()),
     }
 }
-
-const GUARD_YES: &str = "a rule the engine implements: a risk cap, a venue rejection, a mandatory stop, or a hard veto on an action";
-const GUARD_NO: &str = "advice, an observation, or a guideline the trader applies";
 
 fn role_labels(engine_first: bool) -> Vec<(String, String)> {
     let mut labels = vec![
@@ -179,8 +196,8 @@ fn guard_variants(sentence: &str) -> Vec<(&'static str, Ask, Positive)> {
                 instructions: quote(
                     "Does this sentence state a limit the engine enforces in code, rather than a discretionary guideline for the trader?",
                 ),
-                yes: Some(GUARD_YES.to_string()),
-                no: Some(GUARD_NO.to_string()),
+                yes: Some(GUARD_YES_MEANING.to_string()),
+                no: Some(GUARD_NO_MEANING.to_string()),
             },
             Positive::Noul,
         ),
@@ -550,13 +567,7 @@ async fn main() -> ExitCode {
     // reading; grading the model against itself would measure nothing.
     let mut perception_rows = Vec::new();
     for case in &data.perception {
-        let question = Question::choice(
-            "Is there a tradable opportunity right now, or is there no edge?",
-            [
-                ("opportunity".to_string(), None),
-                ("no_edge".to_string(), None),
-            ],
-        );
+        let question = perception_question();
         let response = match client
             .system_one(case.state.clone(), [("q".to_string(), question)])
             .await
@@ -673,6 +684,34 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guard_variant_uses_the_production_criteria() {
+        let (_, ask, _) = guard_variants("x")
+            .into_iter()
+            .find(|(name, _, _)| *name == "noul_engine")
+            .expect("the engine variant exists");
+        match ask {
+            Ask::Noul { yes, no, .. } => {
+                assert_eq!(yes.as_deref(), Some(GUARD_YES_MEANING));
+                assert_eq!(no.as_deref(), Some(GUARD_NO_MEANING));
+            }
+            _ => panic!("noul_engine is a noul"),
+        }
+    }
+
+    #[test]
+    fn the_perception_probe_uses_the_production_options() {
+        let wire = serde_json::to_value(perception_question()).unwrap();
+        assert_eq!(
+            wire["criteria"]["opportunity"],
+            PERCEPTION_OPTIONS[0].description
+        );
+        assert_eq!(
+            wire["criteria"]["no_edge"],
+            PERCEPTION_OPTIONS[1].description
+        );
+    }
 
     #[test]
     fn the_perception_cases_carry_both_labels_and_both_splits() {

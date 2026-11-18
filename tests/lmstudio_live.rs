@@ -29,8 +29,8 @@ async fn the_endpoint_answers_both_question_types() {
     let choice = judge
         .choice(
             "BTC up 3% today on strong ETF inflows.",
-            "Is there a tradable opportunity right now, or is there no edge?",
-            &["opportunity", "no_edge"],
+            autobees::agent::labels::PERCEPTION_INSTRUCTIONS,
+            &autobees::agent::labels::PERCEPTION_OPTIONS,
         )
         .await
         .expect("choice answers");

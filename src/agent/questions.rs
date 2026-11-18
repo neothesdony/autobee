@@ -17,9 +17,9 @@ pub const GUARD_NO: f64 = 0.3;
 
 const GUARD_INSTRUCTIONS: &str = "Does this sentence state a limit the engine enforces in code, rather than a discretionary guideline for the trader?";
 
-const GUARD_YES_MEANING: &str = "a rule the engine implements: a risk cap, a venue rejection, a mandatory stop, or a hard veto on an action";
+pub const GUARD_YES_MEANING: &str = "a rule the engine implements: a risk cap, a venue rejection, a mandatory stop, or a hard veto on an action";
 
-const GUARD_NO_MEANING: &str = "a discretionary guideline the Queen may follow or ignore";
+pub const GUARD_NO_MEANING: &str = "a discretionary guideline the Queen may follow or ignore";
 
 /// True when a sentence is prose the judge should read.
 ///
