@@ -2244,7 +2244,7 @@ fn perception_record(
     serde_json::json!({
         "ts": chrono::Utc::now().to_rfc3339(),
         "state": state.to_json(),
-        "label": perception.label,
+        "label": perception.label.as_str(),
         "answer_confidence": perception.answer_confidence,
         "opportunity": perception.opportunity,
         "confidence": perception.confidence,

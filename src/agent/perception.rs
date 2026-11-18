@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use typesafe_sdk::{Client, Question};
 
-use crate::agent::labels::{ChoiceOption, PERCEPTION_OPTIONS};
+use crate::agent::labels::{ChoiceOption, PERCEPTION_OPTIONS, PerceptionLabel};
 use crate::market::rss_news::Headline;
 
 /// One calibrated yes/no judgment.
@@ -79,10 +79,12 @@ pub trait Judge: Send + Sync {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+/// One calibrated single-label judgment.
+#[derive(Debug, Clone)]
 pub struct Perception {
-    /// The label the judge chose: `"opportunity"` or `"no_edge"`.
-    pub label: String,
+    /// The label the judge chose: `PerceptionLabel::Opportunity` or
+    /// `PerceptionLabel::NoEdge`. Never a string the question did not offer.
+    pub label: PerceptionLabel,
     /// P("opportunity"), 0..1.
     pub opportunity: f64,
     /// `P(label)` — the probability of the answer actually given.
@@ -103,7 +105,7 @@ impl Perception {
     /// gate above 0.5, because a coin flip is not a screening result.
     #[must_use]
     pub fn vetoes(&self, gate: f64) -> bool {
-        self.label == "no_edge" && self.answer_confidence >= gate
+        self.label == PerceptionLabel::NoEdge && self.answer_confidence >= gate
     }
 }
 
@@ -281,12 +283,23 @@ pub async fn perceive_with(
     );
     match judge.choice(snapshot, instructions, &options).await {
         Ok(choice) => {
+            // A label the question never offered is not a reading. Reading it
+            // as anything (an opportunity above all) would be a judgement the
+            // engine never asked for.
+            let Some(label) = PerceptionLabel::from_choice_label(&choice.label) else {
+                tracing::debug!(
+                    target: crate::agent::brain::BRAIN_LOG_TARGET,
+                    label = %choice.label,
+                    "perception label not in the question's option set; no judgment"
+                );
+                return None;
+            };
             let opportunity = choice
                 .probabilities
-                .get("opportunity")
+                .get(PerceptionLabel::Opportunity.as_str())
                 .copied()
                 .unwrap_or_else(|| {
-                    if choice.label == "opportunity" {
+                    if label == PerceptionLabel::Opportunity {
                         choice.confidence
                     } else {
                         0.0
@@ -297,11 +310,11 @@ pub async fn perceive_with(
             // certainty it never stated.
             let answer_confidence = choice
                 .probabilities
-                .get(&choice.label)
+                .get(label.as_str())
                 .copied()
                 .unwrap_or(0.0);
             let mut perception = Perception {
-                label: choice.label.clone(),
+                label,
                 opportunity,
                 answer_confidence,
                 confidence: choice.confidence,
@@ -758,7 +771,7 @@ mod tests {
         let perception = perceive(&judge, "equity=100", 0.7).await.unwrap();
         assert!(perception.vetoes(0.7));
         assert!((perception.answer_confidence - 0.9).abs() < 1e-9);
-        assert_eq!(perception.label, "no_edge");
+        assert_eq!(perception.label, PerceptionLabel::NoEdge);
     }
 
     #[tokio::test]
@@ -793,6 +806,36 @@ mod tests {
                 .unwrap()
                 .vetoes(0.7)
         );
+    }
+
+    #[tokio::test]
+    async fn an_unrecognised_label_is_no_judgment() {
+        let judge = FakeJudge {
+            choice: Some(choice(
+                "KEEP",
+                0.99,
+                &[("KEEP", 0.99), ("opportunity", 0.01)],
+            )),
+            ..Default::default()
+        };
+        assert!(
+            perceive(&judge, "equity=100", 0.7).await.is_none(),
+            "a label the question never offered is not a reading"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_reading_carries_the_label_type_not_a_wire_string() {
+        let judge = FakeJudge {
+            choice: Some(choice(
+                "no_edge",
+                0.9,
+                &[("opportunity", 0.1), ("no_edge", 0.9)],
+            )),
+            ..Default::default()
+        };
+        let perception = perceive(&judge, "equity=100", 0.7).await.unwrap();
+        assert_eq!(perception.label, PerceptionLabel::NoEdge);
     }
 
     #[derive(Default)]
