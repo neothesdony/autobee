@@ -362,6 +362,51 @@ mod tests {
         requested: Mutex<Vec<String>>,
     }
 
+    /// A book with one price and no volume: the RDNTUSDT/PTBUSDT shape on
+    /// 2026-11-18. Every indicator over it is degenerate.
+    struct FlatMarket;
+
+    #[async_trait]
+    impl MarketApi for FlatMarket {
+        async fn candles(
+            &self,
+            symbol: &str,
+            _interval: &str,
+            limit: usize,
+        ) -> Result<Vec<Candle>, ExchangeError> {
+            let _ = symbol;
+            Ok((0..limit)
+                .map(|i| Candle {
+                    open_time: i64::try_from(i).unwrap_or(i64::MAX),
+                    open: Decimal::from(100),
+                    high: Decimal::from(100),
+                    low: Decimal::from(100),
+                    close: Decimal::from(100),
+                    volume: Decimal::ZERO,
+                    quote_volume: Decimal::ZERO,
+                    taker_buy_quote_volume: Decimal::ZERO,
+                })
+                .collect())
+        }
+        async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+            Ok(Vec::new())
+        }
+        async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+            Ok(Funding {
+                rate: Decimal::ZERO,
+            })
+        }
+        async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+            Ok(Decimal::ZERO)
+        }
+        async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+            Ok(Ticker {
+                last: Decimal::from(100),
+                mark: Some(Decimal::from(100)),
+            })
+        }
+    }
+
     impl RecordingMarket {
         fn new() -> Self {
             Self {
@@ -412,6 +457,19 @@ mod tests {
             requested,
             vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()],
             "the cap is the set of coins the venue is asked for"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_frozen_book_is_not_a_tape_row() {
+        let market = FlatMarket;
+        let coins = vec!["RDNTUSDT".to_string()];
+
+        let rows = tape_rows(&market, &coins, 1).await;
+
+        assert!(
+            rows.is_empty(),
+            "a coin with no trades has no reading and no judge question: {rows:?}"
         );
     }
 }

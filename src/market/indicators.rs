@@ -39,6 +39,12 @@ pub fn rsi(values: &[Decimal], period: usize) -> Option<Decimal> {
             gains += delta;
         }
     }
+    if gains.is_zero() && losses.is_zero() {
+        // A flat window has no movement to measure. The no-loss branch below
+        // used to return 100 here, which read "no trades" as "maximally
+        // overbought" and put frozen books in front of the judge as longs.
+        return None;
+    }
     if losses.is_zero() {
         return Some(Decimal::from(100));
     }
@@ -208,6 +214,26 @@ pub const RANGE_POSITION_BARS: usize = 50;
 pub fn range_window(candles: &[Candle]) -> &[Candle] {
     let start = candles.len().saturating_sub(RANGE_POSITION_BARS);
     &candles[start..]
+}
+
+/// True when no trade happened in the window: one price and no volume.
+///
+/// Every indicator over such a window is degenerate — RSI's no-loss branch
+/// reports 100, ATR is zero, the range has no span — so a frozen book is not a
+/// reading. On 2026-11-18 RDNTUSDT and PTBUSDT had no prints for days and
+/// still reached the judge as `LONG 0.63` and `HOLD 0.62`.
+#[must_use]
+pub fn dead_window(candles: &[Candle]) -> bool {
+    let Some(first) = candles.first() else {
+        return true;
+    };
+    // One bar is not a window: nothing can be computed from it either.
+    if candles.len() < 2 {
+        return true;
+    }
+    candles
+        .iter()
+        .all(|candle| candle.close == first.close && candle.volume.is_zero())
 }
 
 /// Where the last close sits in the window's high-low range: 0 at the low,

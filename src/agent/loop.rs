@@ -590,6 +590,12 @@ impl QueenLoop {
                 }
             };
             let hourly = crate::market::candles::completed_bars(&hourly, now);
+            if crate::market::indicators::dead_window(hourly) {
+                // A frozen book has no structure to report. A memo here would
+                // put a coin the board dropped back into the prompt.
+                tracing::debug!(coin = %coin, "structure: dead window; no memo");
+                continue;
+            }
             let range_pos = crate::market::indicators::range_position(
                 crate::market::indicators::range_window(hourly),
             )
