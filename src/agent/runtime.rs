@@ -947,6 +947,8 @@ mod tests {
             bus: None,
             judge: None,
             playbook_auto_approve: false,
+            gate: crate::agent::levels::GateParams::default(),
+            now_ms: 0,
         };
 
         let decision = maker.decide_under(&ctx, "CANDIDATE BODY").await;
@@ -982,6 +984,8 @@ mod tests {
             bus: None,
             judge: None,
             playbook_auto_approve: false,
+            gate: crate::agent::levels::GateParams::default(),
+            now_ms: 0,
         };
         let memos = vec![
             WorkerMemo {
@@ -1066,6 +1070,8 @@ mod tests {
             bus: None,
             judge: None,
             playbook_auto_approve: false,
+            gate: crate::agent::levels::GateParams::default(),
+            now_ms: 0,
         };
         let memos = vec![WorkerMemo {
             name: "flow".into(),

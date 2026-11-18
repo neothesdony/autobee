@@ -534,11 +534,11 @@ impl QueenLoop {
         &self,
         coins: &[String],
         gate: &levels::GateParams,
+        now: i64,
     ) -> Vec<WorkerMemo> {
         let Some(market) = self.market.as_deref() else {
             return Vec::new();
         };
-        let now = chrono::Utc::now().timestamp_millis();
         let mut out = Vec::new();
         for coin in coins {
             let hourly = match market.candles(coin, "1h", 50).await {
@@ -834,6 +834,16 @@ impl QueenLoop {
             "queen cycle start"
         );
 
+        // One clock for the whole cycle: the gate, the pre-decision structure
+        // memos and the candle tool's stats read the same completed-bar
+        // boundary. A later clock in the model turn would let the tool count a
+        // bar the gate had already refused as forming.
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        // The gate numbers ride the active playbook. Read them once here so
+        // the pre-decision sensing and the execution gate agree, and so an
+        // approved version takes effect on the next decision.
+        let gate = self.active_gate();
+
         // The gate reads a structured snapshot, never a formatted map: the
         // encoding has to be the same on every process and for every insert
         // order, or the reading is a function of the map's iteration order.
@@ -952,6 +962,8 @@ impl QueenLoop {
                 bus: Some(&self.bus),
                 judge: self.judge.as_deref(),
                 playbook_auto_approve: self.cfg.playbook_auto_approve,
+                gate,
+                now_ms,
             };
             let shortlist = if self.cfg.scan_enabled {
                 match &self.market {
@@ -1022,7 +1034,6 @@ impl QueenLoop {
         // The gate numbers ride the active playbook. Read them once here so
         // the pre-decision sensing and the execution gate agree, and so an
         // approved version takes effect on the next decision.
-        let gate = self.active_gate();
         // The v9 long entry is a 15m reading. Sense it before the Queen thinks
         // so a valid setup can earn the second channel the playbook says it
         // earns, and so a 1h lower-low run is visible as the veto it is.
@@ -1033,7 +1044,7 @@ impl QueenLoop {
                     coins.push(pos.symbol.clone());
                 }
             }
-            memos.extend(self.structure_memos(&coins, &gate).await);
+            memos.extend(self.structure_memos(&coins, &gate, now_ms).await);
         }
 
         let mut decision = {
@@ -1054,6 +1065,8 @@ impl QueenLoop {
                 bus: Some(&self.bus),
                 judge: self.judge.as_deref(),
                 playbook_auto_approve: self.cfg.playbook_auto_approve,
+                gate,
+                now_ms,
             };
             self.maker.decide_with(&ctx, &memos).await
         };
@@ -1131,6 +1144,8 @@ impl QueenLoop {
                         bus: Some(&self.bus),
                         judge: self.judge.as_deref(),
                         playbook_auto_approve: self.cfg.playbook_auto_approve,
+                        gate,
+                        now_ms,
                     },
                 )
                 .await;
@@ -1253,6 +1268,7 @@ impl QueenLoop {
                 round,
                 decision_id,
                 gate,
+                now_ms,
             },
         )
         .await;
@@ -1372,6 +1388,8 @@ impl QueenLoop {
         // turn and block every writer for its whole duration.
         let ledger = self.ledger.read().await.clone();
         let spawned = AtomicUsize::new(0);
+        let gate = self.active_gate();
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let ctx = ToolCtx {
             memory: &self.memory,
             market: self.market.as_deref(),
@@ -1389,6 +1407,8 @@ impl QueenLoop {
             bus: Some(&self.bus),
             judge: self.judge.as_deref(),
             playbook_auto_approve: self.cfg.playbook_auto_approve,
+            gate,
+            now_ms,
         };
         let body = self.maker.propose_playbook(&ctx).await;
         tracing::debug!(
@@ -1408,6 +1428,11 @@ impl QueenLoop {
         // model turn.
         let ledger = self.ledger.read().await.clone();
         let spawned = AtomicUsize::new(0);
+        let gate = crate::agent::levels::parse_gate_params(playbook)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let ctx = ToolCtx {
             memory: &self.memory,
             market: self.market.as_deref(),
@@ -1425,6 +1450,8 @@ impl QueenLoop {
             bus: Some(&self.bus),
             judge: self.judge.as_deref(),
             playbook_auto_approve: self.cfg.playbook_auto_approve,
+            gate,
+            now_ms,
         };
         self.maker.decide_under(&ctx, playbook).await
     }

@@ -131,6 +131,8 @@ async fn tool_loop_runs_and_concludes() {
         bus: None,
         judge: None,
         playbook_auto_approve: false,
+        gate: autobees::agent::levels::GateParams::default(),
+        now_ms: 0,
     };
     let transport = FakeTransport {
         responses: Mutex::new(VecDeque::from(vec![
@@ -185,6 +187,8 @@ async fn step_limit_yields_hold() {
         bus: None,
         judge: None,
         playbook_auto_approve: false,
+        gate: autobees::agent::levels::GateParams::default(),
+        now_ms: 0,
     };
     let calls = Arc::new(AtomicUsize::new(0));
     let transport = FakeTransport {
@@ -240,6 +244,8 @@ async fn malformed_json_yields_hold() {
         bus: None,
         judge: None,
         playbook_auto_approve: false,
+        gate: autobees::agent::levels::GateParams::default(),
+        now_ms: 0,
     };
     let transport = FakeTransport {
         responses: Mutex::new(VecDeque::from(vec![
@@ -291,6 +297,8 @@ fn brain_ctx<'a>(
         bus: None,
         judge: None,
         playbook_auto_approve: false,
+        gate: autobees::agent::levels::GateParams::default(),
+        now_ms: 0,
     }
 }
 
@@ -524,6 +532,8 @@ async fn request_has_system_wake_and_tool_schema() {
         bus: None,
         judge: None,
         playbook_auto_approve: false,
+        gate: autobees::agent::levels::GateParams::default(),
+        now_ms: 0,
     };
     let seen = Arc::new(Mutex::new(Vec::new()));
     let brain = ChatToolBrain::new(
@@ -571,6 +581,8 @@ async fn parses_json_after_model_narration() {
         bus: None,
         judge: None,
         playbook_auto_approve: false,
+        gate: autobees::agent::levels::GateParams::default(),
+        now_ms: 0,
     };
     let transport = FakeTransport {
         responses: Mutex::new(VecDeque::from(vec![ChatResponse {
@@ -647,6 +659,8 @@ async fn final_step_removes_tools_and_asks_for_json() {
         bus: None,
         judge: None,
         playbook_auto_approve: false,
+        gate: autobees::agent::levels::GateParams::default(),
+        now_ms: 0,
     };
     let seen = Arc::new(Mutex::new(Vec::new()));
     let transport = StepTransport {

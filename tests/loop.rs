@@ -4604,7 +4604,11 @@ impl MarketApi for StructureMarket {
         interval: &str,
         _limit: usize,
     ) -> Result<Vec<Candle>, ExchangeError> {
-        let now = chrono::Utc::now().timestamp_millis();
+        // The cycle captures its clock before the fetch. Anchor the series one
+        // bar earlier so the last bar has closed even with that gap; otherwise
+        // the reclaim fixture's final bar is read as forming.
+        let bar = if interval == "1h" { 3_600_000 } else { 900_000 };
+        let now = chrono::Utc::now().timestamp_millis() - bar;
         let bars: Vec<Candle> = if interval == "1h" && self.breakdown {
             (0..30)
                 .map(|i| {

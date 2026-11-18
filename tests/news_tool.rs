@@ -86,6 +86,8 @@ fn ctx_for<'a>(
         bus: None,
         judge: Some(judge),
         playbook_auto_approve: false,
+        gate: autobees::agent::levels::GateParams::default(),
+        now_ms: 0,
     }
 }
 

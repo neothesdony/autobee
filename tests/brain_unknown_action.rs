@@ -84,6 +84,8 @@ fn brain_ctx<'a>(
         bus: None,
         judge: None,
         playbook_auto_approve: false,
+        gate: autobees::agent::levels::GateParams::default(),
+        now_ms: 0,
     }
 }
 

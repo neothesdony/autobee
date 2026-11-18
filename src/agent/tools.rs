@@ -307,6 +307,11 @@ pub struct ToolCtx<'a> {
     /// When true, `playbook_write` activates the candidate immediately
     /// instead of leaving it for the shadow A/B gate.
     pub playbook_auto_approve: bool,
+    /// The gate numbers the active playbook carried at decision time.
+    pub gate: crate::agent::levels::GateParams,
+    /// The cycle's clock. The gate, the structure memos and the candle tool's
+    /// completed-bar stats all read the same boundary.
+    pub now_ms: i64,
 }
 
 impl ToolCtx<'_> {
@@ -330,6 +335,8 @@ impl ToolCtx<'_> {
             bus: self.bus,
             judge: self.judge,
             playbook_auto_approve: self.playbook_auto_approve,
+            gate: self.gate,
+            now_ms: self.now_ms,
         }
     }
 }
@@ -1109,6 +1116,8 @@ mod tests {
             bus: None,
             judge: None,
             playbook_auto_approve: false,
+            gate: crate::agent::levels::GateParams::default(),
+            now_ms: 0,
         };
         let out = call(ToolName::Indicators, json!({"coin": "BTCUSDT"}), &ctx)
             .await
@@ -1152,6 +1161,8 @@ mod tests {
             bus: None,
             judge: None,
             playbook_auto_approve: false,
+            gate: crate::agent::levels::GateParams::default(),
+            now_ms: 0,
         };
 
         let out = call(ToolName::Calibration, json!({}), &ctx)
@@ -1266,6 +1277,8 @@ mod tests {
             bus: None,
             judge: None,
             playbook_auto_approve: false,
+            gate: crate::agent::levels::GateParams::default(),
+            now_ms: 0,
         }
     }
 

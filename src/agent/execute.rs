@@ -38,6 +38,8 @@ pub(crate) struct ExecEnv<'a> {
     /// The gate numbers the active playbook carried at decision time. Read
     /// once by the cycle so every action is judged against one gate.
     pub gate: levels::GateParams,
+    /// The cycle's clock, shared with the gate and the structure memos.
+    pub now_ms: i64,
 }
 
 struct FixedMargin(Decimal);
@@ -285,8 +287,12 @@ impl QueenLoop {
                         && (self.workers.is_some() || intent.side == Some(Side::Short))
                     {
                         memos.extend(
-                            self.structure_memos(std::slice::from_ref(&coin), &gate)
-                                .await,
+                            self.structure_memos(
+                                std::slice::from_ref(&coin),
+                                &gate,
+                                env.now_ms,
+                            )
+                            .await,
                         );
                     }
                     let memos = memos.as_slice();

@@ -151,6 +151,8 @@ async fn the_live_model_drives_the_queen_tool_loop() {
         bus: None,
         judge: None,
         playbook_auto_approve: false,
+        gate: autobees::agent::levels::GateParams::default(),
+        now_ms: 0,
     };
 
     let mut session = Session {

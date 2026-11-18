@@ -473,6 +473,8 @@ async fn qwen_and_beam_see_the_same_snapshot() {
                 bus: None,
                 judge: None,
                 playbook_auto_approve: false,
+                gate: autobees::agent::levels::GateParams::default(),
+                now_ms: 0,
             };
 
             let started = Instant::now();
