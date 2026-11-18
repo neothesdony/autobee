@@ -194,6 +194,22 @@ pub fn pct_change(now: Decimal, prev: Decimal) -> Option<Decimal> {
     Some((now - prev) / prev * Decimal::from(100))
 }
 
+/// The window every 1h range reading uses.
+///
+/// The gate, the `market` tool, the review tape and the scan all read the
+/// same 50 completed bars. A 200-bar reading of the same series is a
+/// different number (SOLUSDT on 2026-11-18 read 0.8296 over 50 bars and 0.3992
+/// over 200), and two layers disagreeing about the tape is how a
+/// recommendation came to contradict the gate. One window, one number.
+pub const RANGE_POSITION_BARS: usize = 50;
+
+/// The trailing `RANGE_POSITION_BARS` bars of `candles`.
+#[must_use]
+pub fn range_window(candles: &[Candle]) -> &[Candle] {
+    let start = candles.len().saturating_sub(RANGE_POSITION_BARS);
+    &candles[start..]
+}
+
 /// Where the last close sits in the window's high-low range: 0 at the low,
 /// 1 at the high. `None` when the window has no range.
 #[must_use]

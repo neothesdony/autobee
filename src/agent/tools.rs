@@ -389,7 +389,8 @@ fn indicator_payload(
         _ => None,
     };
     let close_vs_ema_pct = ema20_1h.and_then(|a| crate::market::indicators::pct_change(last_1h, a));
-    let range_position = crate::market::indicators::range_position(candles);
+    let range_position =
+        crate::market::indicators::range_position(crate::market::indicators::range_window(candles));
     let atr14 = crate::market::indicators::atr(candles, 14);
     // ATR as a share of price, not a change: `pct_change(atr, price)` would
     // subtract the price and report a near -100% reading.
@@ -426,6 +427,7 @@ fn indicator_payload(
         "ema20_slope_pct": ema20_slope_pct.map(|d| d.to_string()),
         "close_vs_ema_pct": close_vs_ema_pct.map(|d| d.to_string()),
         "range_position": range_position.map(|d| d.to_string()),
+        "range_position_bars": crate::market::indicators::RANGE_POSITION_BARS,
         "atr_pct": atr_pct.map(|d| d.to_string()),
         "trend": trend_json,
         "trend_misfit": trend_misfit,
@@ -502,6 +504,7 @@ pub fn market_payload(
     };
     let bars: Vec<Value> = candles
         .iter()
+        .skip(candles.len().saturating_sub(n))
         .map(|candle| {
             let mut value = serde_json::to_value(candle).unwrap_or(Value::Null);
             if let (Some(ms), Value::Object(map)) = (bar_ms, &mut value) {
@@ -557,9 +560,13 @@ pub fn market_payload(
             if tf == "1h" {
                 stats.insert(
                     "range_pos".to_string(),
-                    range_position(completed)
+                    range_position(crate::market::indicators::range_window(completed))
                         .and_then(|value| value.to_f64())
                         .map_or(Value::Null, |value| json!(value)),
+                );
+                stats.insert(
+                    "range_position_bars".to_string(),
+                    json!(crate::market::indicators::RANGE_POSITION_BARS),
                 );
                 stats.insert("lower_lows".to_string(), json!(lower_lows(completed)));
                 stats.insert(
@@ -601,14 +608,18 @@ async fn call_inner(
                 crate::agent::symbol::resolve_coin(ctx.market, &str_arg(&args, "coin")?).await?;
             let tf = args.get("tf").and_then(Value::as_str).unwrap_or("15m");
             let n = args.get("n").and_then(Value::as_u64).unwrap_or(50) as usize;
+            // One window for every range reading: the tool may show `n` bars,
+            // but the range it reports is the gate's 50-bar one, so the two
+            // numbers cannot disagree.
+            let fetch = n.max(crate::market::indicators::RANGE_POSITION_BARS);
             let candles = market
-                .candles(&coin, tf, n)
+                .candles(&coin, tf, fetch)
                 .await
                 .map_err(|e| ToolError::new(ToolErrorCode::Internal, e.to_string()))?;
             if let Some(archive) = ctx.archive {
                 archive.append_market(
                     "candles",
-                    &json!({"coin": coin, "tf": tf, "n": n, "candles": &candles}),
+                    &json!({"coin": coin, "tf": tf, "n": fetch, "candles": &candles}),
                 );
             }
             Ok(ToolOutput(market_payload(
@@ -1135,6 +1146,30 @@ mod tests {
         assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
         assert!(payload["ema20_slope_pct"].is_null());
         assert_eq!(payload["trend_misfit"], json!(false));
+    }
+
+    #[test]
+    fn every_range_reading_uses_the_gate_window() {
+        let candles = walk(200, 0.006, 3);
+        let ind = indicator_payload(&candles, Some(&candles), None, "1h");
+        let mkt = market_payload(
+            "BTCUSDT",
+            "1h",
+            20,
+            &candles,
+            10_000_000,
+            &GateParams::default(),
+        );
+        let expected = crate::market::indicators::range_position(&candles[150..])
+            .expect("a range in the window");
+        assert_eq!(ind["range_position"], json!(expected.to_string()));
+        assert_eq!(ind["range_position_bars"], json!(50));
+        assert_eq!(
+            mkt["stats"]["range_pos"],
+            json!(expected.to_f64().expect("finite"))
+        );
+        assert_eq!(mkt["stats"]["range_position_bars"], json!(50));
+        assert_eq!(mkt["bars"].as_array().map(Vec::len), Some(20));
     }
 
     #[test]

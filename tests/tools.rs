@@ -362,12 +362,61 @@ async fn market_stats_for_1h_report_range_and_lower_lows() {
     assert!(out.0["stats"].get("reclaim_confirmed").is_none());
 }
 
+/// A feed with only five bars, whatever the caller asks for. The tool now
+/// fetches at least the gate's 50-bar window, so a genuinely short history has
+/// to be modelled by the venue's answer, not by a small `n`.
+struct ShortMarket;
+
+#[async_trait]
+impl MarketApi for ShortMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        _interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        Ok((0..5)
+            .map(|i| Candle {
+                open_time: i64::from(i),
+                open: Decimal::ONE,
+                high: Decimal::ONE,
+                low: Decimal::ONE,
+                close: Decimal::ONE,
+                volume: Decimal::ONE,
+                quote_volume: Decimal::ONE,
+                taker_buy_quote_volume: Decimal::ZERO,
+            })
+            .collect())
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::ONE,
+            mark: None,
+        })
+    }
+}
+
 #[tokio::test]
 async fn market_stats_omit_the_ratio_on_a_short_series() {
     let memory = Memory::in_memory().unwrap();
     let ledger = Ledger::default();
     let marks = HashMap::new();
-    let market = StubMarket;
+    let market = ShortMarket;
     let mut ctx = ctx(&memory, &market, &ledger, &marks);
     ctx.gate.volume_bars = 20;
     ctx.now_ms = 10_000_000;

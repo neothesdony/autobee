@@ -550,7 +550,10 @@ impl QueenLoop {
         };
         let mut out = Vec::new();
         for coin in coins {
-            let hourly = match market.candles(coin, "1h", 50).await {
+            let hourly = match market
+                .candles(coin, "1h", crate::market::indicators::RANGE_POSITION_BARS)
+                .await
+            {
                 Ok(candles) => candles,
                 Err(err) => {
                     // No 1h reading means the code cannot prove this coin is
@@ -577,8 +580,10 @@ impl QueenLoop {
                 }
             };
             let hourly = crate::market::candles::completed_bars(&hourly, now);
-            let range_pos =
-                crate::market::indicators::range_position(&hourly).and_then(|r| r.to_f64());
+            let range_pos = crate::market::indicators::range_position(
+                crate::market::indicators::range_window(hourly),
+            )
+            .and_then(|r| r.to_f64());
             let breakdown = levels::breakdown_confirmed(&hourly, gate);
             let lower = crate::agent::playbook_review::lower_lows(&hourly);
             let mut one_hour = HashMap::from([

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::workers::BrainWorkerService;
 use crate::exchange::types::{Candle, MarketApi};
-use crate::market::indicators::{ema, range_position, rsi};
+use crate::market::indicators::{atr, ema, range_position, range_window, rsi};
 
 /// Words that mark a sentence as a rule the code or the venue enforces. A
 /// removed sentence carrying one is never approved by the analyzer's own
@@ -282,10 +282,17 @@ pub struct TapeRow {
     pub rsi_1h: Option<f64>,
     pub vs_ema_1h_pct: Option<f64>,
     pub slope_1h_pct: Option<f64>,
+    /// The last close in the gate's 50-bar 1h range: 0 at the low, 1 at the
+    /// high.
     pub range_1h: Option<f64>,
     pub vs_ema_15m_pct: Option<f64>,
     pub higher_lows_15m: usize,
     pub volume_ratio_15m: f64,
+    /// The baseline the `volume_ratio_15m` figure is measured against.
+    pub volume_ratio_bars: usize,
+    pub rsi_15m: Option<f64>,
+    /// 15m ATR14 as a share of the last 15m close, in percent.
+    pub atr_15m_pct: Option<f64>,
     pub funding: Option<f64>,
 }
 
@@ -313,9 +320,12 @@ pub(crate) fn higher_lows(candles: &[Candle]) -> usize {
     run
 }
 
+/// The baseline the review tape's 15m volume ratio is measured against.
+pub const VOLUME_RATIO_BARS: usize = 10;
+
 /// The last completed bar's volume over the mean of the ten before it.
 pub(crate) fn volume_ratio(candles: &[Candle]) -> f64 {
-    volume_ratio_with(candles, 10)
+    volume_ratio_with(candles, VOLUME_RATIO_BARS)
 }
 
 /// The last completed bar's volume over the mean of `baseline_bars` before
@@ -375,6 +385,12 @@ pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow
         let last_15m = quarter.last().map(|c| c.close);
         let ema_1h = ema(&closes_1h, 20);
         let ema_15m = ema(&closes_15m, 20);
+        let atr_15m_pct = match (quarter.is_empty(), last_15m) {
+            (false, Some(close)) if !close.is_zero() => {
+                Some(as_f64(atr(quarter, 14) / close * Decimal::from(100)))
+            }
+            _ => None,
+        };
         let slope_1h = match (ema_1h, closes_1h.len().checked_sub(1)) {
             (Some(current), Some(len)) if len >= 20 => {
                 ema(&closes_1h[..len], 20).and_then(|previous| pct_change(current, previous))
@@ -395,12 +411,15 @@ pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow
                 .zip(ema_1h)
                 .and_then(|(close, average)| pct_change(close, average)),
             slope_1h_pct: slope_1h,
-            range_1h: range_position(hourly).map(as_f64),
+            range_1h: range_position(range_window(hourly)).map(as_f64),
             vs_ema_15m_pct: last_15m
                 .zip(ema_15m)
                 .and_then(|(close, average)| pct_change(close, average)),
             higher_lows_15m: higher_lows(quarter),
             volume_ratio_15m: volume_ratio(quarter),
+            volume_ratio_bars: VOLUME_RATIO_BARS,
+            rsi_15m: rsi(&closes_15m, 14).map(as_f64),
+            atr_15m_pct,
             funding,
         });
     }
@@ -705,6 +724,9 @@ mod tests {
             vs_ema_15m_pct: None,
             higher_lows_15m: 0,
             volume_ratio_15m: 0.0,
+            volume_ratio_bars: super::VOLUME_RATIO_BARS,
+            rsi_15m: None,
+            atr_15m_pct: None,
             funding: None,
         }];
         let table = tape_table(&rows);

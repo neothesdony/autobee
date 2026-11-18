@@ -232,10 +232,10 @@ impl MarketApi for TapeMarket {
         match interval {
             "1h" if self.one_hour_fails => Err(ExchangeError::Other("1h down".into())),
             "1h" => Ok((0..100).map(|i| candle(90 + i, 100 + i, 10, i)).collect()),
-            _ => Ok((0..12)
+            _ => Ok((0..20)
                 .map(|i| {
-                    let low = if i < 9 { 100 } else { 100 + (i - 8) };
-                    let volume = if i == 11 { 20 } else { 10 };
+                    let low = if i < 17 { 100 } else { 100 + (i - 16) };
+                    let volume = if i == 19 { 20 } else { 10 };
                     candle(low, 110 + i, volume, i)
                 })
                 .collect()),
@@ -278,6 +278,18 @@ async fn build_tape_reads_both_timeframes_per_coin() {
     assert_eq!(row.higher_lows_15m, 3);
     assert!((row.volume_ratio_15m - 2.0).abs() < 1e-9);
     assert!(row.funding.is_some());
+}
+
+#[tokio::test]
+async fn the_tape_carries_the_15m_readings_the_card_needs() {
+    let market = TapeMarket {
+        one_hour_fails: false,
+    };
+    let rows = build_tape(&market, &["BTCUSDT".to_string()]).await;
+    let row = &rows[0];
+    assert!(row.rsi_15m.is_some(), "15m RSI is a card reading");
+    assert!(row.atr_15m_pct.is_some(), "15m ATR% prices the stop");
+    assert_eq!(row.volume_ratio_bars, 10);
 }
 
 #[tokio::test]
@@ -357,6 +369,9 @@ fn request() -> ReviewRequest {
             vs_ema_15m_pct: Some(0.3),
             higher_lows_15m: 2,
             volume_ratio_15m: 1.4,
+            volume_ratio_bars: 10,
+            rsi_15m: Some(61.0),
+            atr_15m_pct: Some(0.4),
             funding: Some(0.0001),
         }]),
     }

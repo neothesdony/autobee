@@ -218,6 +218,9 @@ mod tests {
             vs_ema_15m_pct: Some(-0.3),
             higher_lows_15m: 1,
             volume_ratio_15m: 1.4,
+            volume_ratio_bars: 10,
+            rsi_15m: Some(48.0),
+            atr_15m_pct: Some(0.5),
             funding: Some(0.0001),
         }
     }

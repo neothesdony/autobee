@@ -88,8 +88,10 @@ pub async fn scan(market: &dyn MarketApi, coins: &[String]) -> Vec<ScanRow> {
         let hl_run = crate::agent::playbook_review::higher_lows(completed);
         let closes: Vec<rust_decimal::Decimal> = completed.iter().map(|c| c.close).collect();
         let rsi_1h = crate::market::indicators::rsi(&closes, 14).and_then(|r| r.to_f64());
-        let range_pos_1h =
-            crate::market::indicators::range_position(completed).and_then(|r| r.to_f64());
+        let range_pos_1h = crate::market::indicators::range_position(
+            crate::market::indicators::range_window(completed),
+        )
+        .and_then(|r| r.to_f64());
         let score = score_of(volume_ratio, hl_run, rsi_1h);
         rows.push(ScanRow {
             coin: coin.clone(),
