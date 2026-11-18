@@ -4,9 +4,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
+use autobees::agent::labels::ChoiceOption;
 use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::Memory;
-use autobees::agent::labels::ChoiceOption;
 use autobees::agent::perception::{ChoiceOutcome, FakeJudge, Judge, NoulOutcome};
 use autobees::agent::tools::ToolCtx;
 use autobees::agent::types::QueenDecision;
@@ -128,10 +128,12 @@ impl Judge for SeqJudge {
         options: &[ChoiceOption<'_>],
     ) -> Result<ChoiceOutcome, String> {
         self.asked.fetch_add(1, Ordering::Relaxed);
-        self.seen
-            .lock()
-            .unwrap()
-            .push(options.iter().map(|option| option.label.to_string()).collect());
+        self.seen.lock().unwrap().push(
+            options
+                .iter()
+                .map(|option| option.label.to_string())
+                .collect(),
+        );
         self.answers
             .lock()
             .unwrap()

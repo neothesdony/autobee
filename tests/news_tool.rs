@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use autobees::agent::memory::Memory;
 use autobees::agent::labels::ChoiceOption;
+use autobees::agent::memory::Memory;
 use autobees::agent::perception::{ChoiceOutcome, Judge, NoulAsk, NoulOutcome};
 use autobees::agent::tools::{ToolCtx, ToolName, call};
 use autobees::ledger::Ledger;
@@ -54,11 +54,7 @@ impl Judge for ScriptedJudge {
     async fn noul(&self, _state: &str, _instructions: &str) -> Result<NoulOutcome, String> {
         Ok(NoulOutcome { p: 0.1 })
     }
-    async fn nouls(
-        &self,
-        _state: &str,
-        asks: &[NoulAsk],
-    ) -> Result<HashMap<String, f64>, String> {
+    async fn nouls(&self, _state: &str, asks: &[NoulAsk]) -> Result<HashMap<String, f64>, String> {
         self.asks.lock().unwrap().extend(asks.iter().cloned());
         let p = self.direction.as_ref().map_err(Clone::clone)?;
         Ok(asks.iter().map(|ask| (ask.name.clone(), *p)).collect())
