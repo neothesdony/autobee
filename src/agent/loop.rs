@@ -45,9 +45,17 @@ use crate::snapshot::Snapshot;
 pub trait DecisionMaker: Send + Sync {
     async fn decide(&self, ctx: &ToolCtx<'_>) -> QueenDecision;
 
-    /// Decide with this cycle's worker memos. The default ignores them so
-    /// non-LLM makers stay inert.
-    async fn decide_with(&self, ctx: &ToolCtx<'_>, _memos: &[WorkerMemo]) -> QueenDecision {
+    /// Decide with this cycle's worker memos and the per-coin recommendation
+    /// cards. The default ignores them so non-LLM makers stay inert.
+    ///
+    /// `cards` is advisory: a maker may hold against a card, and nothing in
+    /// the execution path reads one.
+    async fn decide_with(
+        &self,
+        ctx: &ToolCtx<'_>,
+        _memos: &[WorkerMemo],
+        _cards: &[crate::agent::recommend::RecommendationCard],
+    ) -> QueenDecision {
         self.decide(ctx).await
     }
 
@@ -889,20 +897,16 @@ impl QueenLoop {
         // approved version takes effect on the next decision.
         let gate = self.active_gate();
 
-        // The gate reads a structured snapshot, never a formatted map: the
-        // encoding has to be the same on every process and for every insert
-        // order, or the reading is a function of the map's iteration order.
-        //
+        // The tape is the code's own reading, not the judge's: the card carries
+        // it whatever Laya says, and a cycle without a judge still shows the
+        // Queen the numbers.
+        let state = self.perceive_state(&marks).await;
         // Laya is local, so the whole sensed board gets a recommendation: one
         // `LONG`/`SHORT`/`HOLD` per coin. The paid worker fan-out stays capped
         // by `AGENT_SCAN_COINS`; this cap is the sensing set, not the spend.
-        let state = match &self.judge {
-            Some(_) => Some(self.perceive_state(&marks).await),
-            None => None,
-        };
-        let recommendations = match (&self.judge, &state) {
-            (Some(judge), Some(state)) => self.recommend_board(judge.as_ref(), state).await,
-            _ => Vec::new(),
+        let recommendations = match &self.judge {
+            Some(judge) => self.recommend_board(judge.as_ref(), &state).await,
+            None => Vec::new(),
         };
 
         for reading in &recommendations {
@@ -928,21 +932,21 @@ impl QueenLoop {
                 .iter()
                 .all(|reading| reading.is_hold(self.cfg.perception_gate));
         let veto = if all_hold && !open_positions && !scheduled_review {
-            match (&self.judge, &state) {
-                (Some(judge), Some(state)) => {
-                    self.confirm_hold_board(judge.as_ref(), state, &recommendations)
+            match &self.judge {
+                Some(judge) => {
+                    self.confirm_hold_board(judge.as_ref(), &state, &recommendations)
                         .await
                 }
-                _ => false,
+                None => false,
             }
         } else {
             false
         };
 
-        if let (Some(state), Some(archive)) = (&state, &self.archive) {
+        if let Some(archive) = &self.archive {
             archive.append_market(
                 "perception",
-                &perception_record(state, &recommendations, veto, now_ms),
+                &perception_record(&state, &recommendations, veto, now_ms),
             );
         }
 
@@ -1109,6 +1113,25 @@ impl QueenLoop {
             );
         }
 
+        // The card is the whole board the Queen reads: one per sensed coin,
+        // built from the tape Laya read and the memos the workers wrote. It
+        // places nothing. `build_cards` is pure arithmetic over what the cycle
+        // already collected, so it costs one pass and no model call.
+        let class_stats = self.memory.class_stats().unwrap_or_default();
+        let cards = crate::agent::recommend::build_cards(
+            &state.tape,
+            &memos,
+            &class_stats,
+            &recommendations,
+            self.cfg.cost_ratio_max.to_f64().unwrap_or(0.35),
+        );
+        tracing::debug!(
+            cycle = round,
+            cards = cards.len(),
+            recommendations = recommendations.len(),
+            "recommendation board built"
+        );
+
         let mut decision = {
             let ctx = ToolCtx {
                 memory: &self.memory,
@@ -1130,7 +1153,7 @@ impl QueenLoop {
                 gate,
                 now_ms,
             };
-            self.maker.decide_with(&ctx, &memos).await
+            self.maker.decide_with(&ctx, &memos, &cards).await
         };
         tracing::debug!(
             cycle = round,

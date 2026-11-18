@@ -38,20 +38,27 @@ fn the_prompt_leaves_the_risk_cap_to_the_queen() {
 }
 
 #[test]
-fn the_prompt_requires_holding_on_a_too_weak_evidence_row() {
+fn the_prompt_says_a_recommendation_is_advice() {
     let p = system_prompt(false);
-    assert!(p.contains("If the EVIDENCE row says TooWeak"), "{p}");
-    assert!(p.contains("structure-15m"), "{p}");
+    assert!(p.contains("advice, not an order"), "{p}");
+    assert!(p.contains("hold against it"), "{p}");
+    assert!(p.contains("spawn a worker to check it"), "{p}");
+    assert!(
+        p.contains("Nothing in a card refuses a trade"),
+        "the card must not read as a veto: {p}"
+    );
+    assert!(!p.contains("If the EVIDENCE row says TooWeak"), "{p}");
 }
 
 #[test]
-fn the_prompt_tells_the_queen_the_evidence_rows_are_the_complete_board() {
+fn the_prompt_names_the_cards_as_the_sensed_board() {
     let p = system_prompt(false);
+    assert!(p.contains("The cards are"), "{p}");
+    assert!(p.contains("a coin with no card was not sensed"), "{p}");
     assert!(
-        p.contains("The EVIDENCE rows are the complete board"),
+        p.contains("card is a coin the code and Laya would pass on"),
         "{p}"
     );
-    assert!(p.contains("Do not open or add a coin without a row"), "{p}");
 }
 
 #[test]

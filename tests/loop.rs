@@ -5059,10 +5059,71 @@ impl DecisionMaker for CaptureMemosMaker {
         &self,
         _ctx: &ToolCtx<'_>,
         memos: &[autobees::agent::workers::WorkerMemo],
+        _cards: &[autobees::agent::recommend::RecommendationCard],
     ) -> QueenDecision {
         *self.memos.lock().unwrap() = memos.to_vec();
         QueenDecision::hold("capture")
     }
+}
+
+struct CaptureCardsMaker {
+    cards: Arc<Mutex<Vec<autobees::agent::recommend::RecommendationCard>>>,
+}
+
+#[async_trait]
+impl DecisionMaker for CaptureCardsMaker {
+    async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+        QueenDecision::hold("capture")
+    }
+
+    async fn decide_with(
+        &self,
+        _ctx: &ToolCtx<'_>,
+        _memos: &[autobees::agent::workers::WorkerMemo],
+        cards: &[autobees::agent::recommend::RecommendationCard],
+    ) -> QueenDecision {
+        *self.cards.lock().unwrap() = cards.to_vec();
+        QueenDecision::hold("capture")
+    }
+}
+
+#[tokio::test]
+async fn the_queen_receives_the_card_with_the_canonical_numbers() {
+    let captured: Arc<Mutex<Vec<autobees::agent::recommend::RecommendationCard>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let queen = QueenLoop::new(
+        Arc::new(Memory::in_memory().unwrap()),
+        Arc::new(NoopExec),
+        Box::new(CaptureCardsMaker {
+            cards: captured.clone(),
+        }),
+        LoopConfig {
+            agent_enabled: true,
+            watchlist: vec!["BTCUSDT".into()],
+            ..LoopConfig::default()
+        },
+    )
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: false,
+        reclaim: false,
+        breakdown: false,
+        fail_15m: false,
+    }));
+    let _ = queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    let cards = captured.lock().unwrap();
+    let btc = cards
+        .iter()
+        .find(|card| card.coin == "BTCUSDT")
+        .expect("a card for the watched coin");
+    assert_eq!(
+        btc.side, None,
+        "no judge in this test, so the card carries no side"
+    );
+    assert_eq!(btc.readings.reclaim, Some(false));
+    assert!(
+        btc.readings.range_pos_1h.is_some(),
+        "the card carries the gate's 1h range"
+    );
 }
 
 #[tokio::test]

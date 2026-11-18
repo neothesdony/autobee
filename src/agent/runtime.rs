@@ -113,25 +113,35 @@ impl DecisionMaker for BrainMaker {
         self.run_with_system(ctx, system).await
     }
 
-    async fn decide_with(&self, ctx: &ToolCtx<'_>, memos: &[WorkerMemo]) -> QueenDecision {
+    async fn decide_with(
+        &self,
+        ctx: &ToolCtx<'_>,
+        memos: &[WorkerMemo],
+        cards: &[crate::agent::recommend::RecommendationCard],
+    ) -> QueenDecision {
         let pack = self.pack(ctx, memos.len());
         let block = crate::agent::channels::memo_block(memos);
-        let evidence = crate::agent::channels::evidence_block(memos);
+        let cards_block = cards_block(cards);
         let base = self.system_for(ctx);
-        let system = if pack.is_empty() && block.is_empty() && evidence.is_empty() {
-            base
-        } else if evidence.is_empty() {
-            format!("{base}\n\nMEMORY:\n{pack}\n\nMEMOS:\n{block}")
-        } else {
-            format!("{base}\n\nMEMORY:\n{pack}\n\nMEMOS:\n{block}\n{evidence}")
-        };
+        let mut sections = vec![base];
+        if !pack.is_empty() {
+            sections.push(format!("MEMORY:\n{pack}"));
+        }
+        if !block.is_empty() {
+            sections.push(format!("MEMOS:\n{block}"));
+        }
+        if !cards_block.is_empty() {
+            sections.push(cards_block.clone());
+        }
+        let system = sections.join("\n\n");
         tracing::debug!(
             target: crate::agent::brain::BRAIN_LOG_TARGET,
             prompt_kind = "decide_with",
             memos = memos.len(),
+            cards = cards.len(),
             pack_chars = pack.chars().count(),
             memo_chars = block.chars().count(),
-            evidence_chars = evidence.chars().count(),
+            card_chars = cards_block.chars().count(),
             system_chars = system.chars().count(),
             "brain prompt assembled"
         );
@@ -293,8 +303,9 @@ CORE RULES
    but does not vote. Agreement is conviction, not a mechanical size multiplier:
    the code does not scale size by channel count.
 4. Open only when both price structure and flow support the same side.
-   A stop closer than about four times the round-trip cost is refused: the
-   trade cannot pay for itself, so pick a wider stop or a different level.
+   A stop closer than one round-trip cost is refused: the loss at the stop is
+   smaller than the fees, so pick a wider stop. A stop that is merely expensive
+   (the card's `cost warn`) still trades — you own that judgement.
    - Price structure long: rising with intact higher lows, OR washed out,
      oversold or capitulating.
    - Price structure short: falling with intact lower highs, OR overbought or
@@ -305,12 +316,14 @@ CORE RULES
    from an agreement. With two voting channels a split is not a quorum, so it
    reads as too weak, not as a refusal.
 
-EVIDENCE RULE
-If the EVIDENCE row says TooWeak for the side you intend, return
-{"actions":[],"rationale":"..."} and say why. Do not claim a different channel
-count. The EVIDENCE rows are the complete board: a coin with no row was not
-sensed, and the gate will refuse it. Do not open or add a coin without a row.
-Your 15m read is only a vote when the row shows structure-15m.
+RECOMMENDATION RULE
+A RECOMMENDATION card is advice, not an order: accept it, hold against it, or
+spawn a worker to check it. No order exists unless you return one. The cards are
+the whole sensed board: a coin with no card was not sensed this cycle. A HOLD
+card is a coin the code and Laya would pass on — you may still open it, and you
+must say why in the thesis. Nothing in a card refuses a trade; if you choose it,
+it goes, and only the order-integrity checks can refuse it. Your 15m read is one
+reading on the card, not a second opinion.
 6. Do not open a coin you already hold on the opposite side. Close it first.
 7. Scan the universe for edges beyond your holdings; do not concentrate in one
    name when other coins offer a separate, stated edge.
@@ -321,8 +334,8 @@ Your 15m read is only a vote when the row shows structure-15m.
    the profit side protects nothing and is refused. The guard enforces stop_px;
    it does not close at take_profit_px. Return a close or trim when the mark
    reaches your target.
-10. Confidence is recorded, never a veto. The perception gate uses
-    opportunity, not confidence; channel agreement decides new risk.
+10. Confidence is recorded, never a veto. The card states Laya's side and its
+    conviction; a reading below the confidence gate is a lean, not a screen.
 11. {{LEVERAGE_RULE}}
 
 WORKER BEES
@@ -351,6 +364,18 @@ const LEVERAGE_RULE_PAPER: &str = "Leverage: the live ceiling is {0}x when confi
 pub fn pack_budget(request_tokens: usize, base_chars: usize, tool_tokens: usize) -> usize {
     let reserved = base_chars / 4 + tool_tokens + 256;
     request_tokens.saturating_sub(reserved).max(512)
+}
+
+/// The recommendation block: the header plus one card per sensed coin.
+fn cards_block(cards: &[crate::agent::recommend::RecommendationCard]) -> String {
+    if cards.is_empty() {
+        return String::new();
+    }
+    format!(
+        "{}\n{}",
+        crate::agent::recommend::HEADER,
+        crate::agent::recommend::render(cards)
+    )
 }
 
 /// The Queen's system prompt. The leverage rule differs between live and
@@ -699,16 +724,17 @@ pub fn init(
 
 #[cfg(test)]
 mod tests {
-    use super::{BrainMaker, MAX_LEVERAGE, system_prompt, top_by_volume};
+    use super::{BrainMaker, MAX_LEVERAGE, cards_block, system_prompt, top_by_volume};
     use crate::agent::brain::{
         Budget, ChatMessage, ChatResponse, ChatToolBrain, ChatTransport, Session,
     };
     use crate::agent::r#loop::DecisionMaker;
     use crate::agent::memory::{Memory, WorkerRecord};
+    use crate::agent::recommend::{Readings, RecommendationCard, Votes};
     use crate::agent::spend::SpendTracker;
     use crate::agent::tools::ToolCtx;
     use crate::agent::workers::{SharedChat, WorkerMemo};
-    use crate::exchange::types::Instrument;
+    use crate::exchange::types::{Instrument, Side};
     use crate::ledger::Ledger;
     use rust_decimal::Decimal;
     use std::collections::HashMap;
@@ -739,7 +765,7 @@ mod tests {
     fn the_system_prompt_states_the_quorum_rule() {
         let system = system_prompt(false);
         assert!(system.contains("both price structure and flow support the same side"));
-        assert!(system.contains("four times the round-trip cost"));
+        assert!(system.contains("one round-trip cost"));
         assert!(
             system.contains("price structure"),
             "the prompt must name the price structure's two readings"
@@ -747,7 +773,7 @@ mod tests {
         assert!(system.contains("opposition, not a veto"));
         assert!(system.contains("telemetry"));
         assert!(system.contains("does not scale size by channel count"));
-        assert!(system.contains("opportunity, not confidence"));
+        assert!(system.contains("a reading below the confidence gate is a lean"));
         assert!(system.contains("Confidence is recorded, never a veto"));
     }
 
@@ -1016,7 +1042,7 @@ mod tests {
             },
         ];
 
-        let decision = maker.decide_with(&ctx, &memos).await;
+        let decision = maker.decide_with(&ctx, &memos, &[]).await;
 
         assert!(decision.actions.is_empty());
         let systems = transport.systems.lock().unwrap();
@@ -1025,15 +1051,15 @@ mod tests {
         assert!(
             systems
                 .iter()
-                .any(|s| s
-                    .contains("EVIDENCE (code arithmetic; an opposing channel is not a veto):"))
+                .all(|s| !s.contains("EVIDENCE (code arithmetic")),
+            "the tally now lives on the cards, not in a second block"
         );
         assert!(
             systems
                 .iter()
-                .any(|s| s.contains("long=[flow, price-structure]"))
+                .all(|s| !s.contains("RECOMMENDATION (code + Laya")),
+            "no card, no block"
         );
-        assert!(systems.iter().any(|s| s.contains("long=Allow")));
     }
 
     #[tokio::test]
@@ -1087,7 +1113,7 @@ mod tests {
             ..Default::default()
         }];
 
-        maker.decide_with(&ctx, &memos).await;
+        maker.decide_with(&ctx, &memos, &[]).await;
 
         let systems = transport.systems.lock().unwrap();
         let text = systems.last().expect("one model call").clone();
@@ -1096,6 +1122,94 @@ mod tests {
             1,
             "the current memo must appear once: {text}"
         );
+    }
+
+    #[tokio::test]
+    async fn decide_with_renders_the_board_once() {
+        let transport = Arc::new(CaptureTransport {
+            systems: std::sync::Mutex::new(Vec::new()),
+        });
+        let maker = maker(transport.clone());
+        let memory = maker.memory.clone();
+        let ledger = Ledger::default();
+        let marks = std::collections::HashMap::new();
+        let ctx = ToolCtx {
+            memory: &memory,
+            market: None,
+            trend_cal: None,
+            executor: None,
+            ledger: &ledger,
+            marks: &marks,
+            worker: false,
+            workers: None,
+            news: None,
+            archive: None,
+            spawned: None,
+            max_workers: 0,
+            universe_max: 0,
+            bus: None,
+            judge: None,
+            playbook_auto_approve: false,
+            gate: crate::agent::levels::GateParams::default(),
+            now_ms: 0,
+        };
+        let card = RecommendationCard {
+            coin: "BTCUSDT".into(),
+            side: None,
+            conviction: 0.51,
+            votes: Votes {
+                long: vec!["flow".into(), "price-structure".into()],
+                short: Vec::new(),
+                long_verdict: None,
+                short_verdict: None,
+            },
+            readings: Readings {
+                range_pos_1h: Some(0.83),
+                reclaim: Some(false),
+                ..Default::default()
+            },
+            flow: Default::default(),
+            class_stats: Vec::new(),
+            cost_ratio: None,
+            cost_warn: 0.35,
+            reasons: vec!["reclaim not confirmed (hl=1, vol=0.99)".into()],
+        };
+
+        maker.decide_with(&ctx, &[], &[card]).await;
+
+        let systems = transport.systems.lock().unwrap();
+        let text = systems.last().expect("one model call").clone();
+        assert_eq!(
+            text.matches("RECOMMENDATION (code + Laya").count(),
+            1,
+            "exactly one recommendation block: {text}"
+        );
+        assert!(text.contains("range 0.83"), "{text}");
+        assert!(text.contains("reclaim 0"), "{text}");
+        assert!(
+            !text.contains("EVIDENCE (code arithmetic"),
+            "the tally moved inside the cards: {text}"
+        );
+    }
+
+    #[test]
+    fn a_card_side_gets_a_why_line_the_queen_can_read() {
+        let card = RecommendationCard {
+            coin: "XRPUSDT".into(),
+            side: Some(Side::Short),
+            conviction: 0.72,
+            votes: Votes::default(),
+            readings: Readings::default(),
+            flow: Default::default(),
+            class_stats: Vec::new(),
+            cost_ratio: None,
+            cost_warn: 0.35,
+            reasons: vec!["1h RSI 77.9".into()],
+        };
+        let block = cards_block(std::slice::from_ref(&card));
+        assert!(block.contains("RECOMMENDATION (code + Laya"), "{block}");
+        assert!(block.contains("why: 1h RSI 77.9"), "{block}");
+        assert_eq!(block.lines().count(), 3, "header plus a two-line card");
     }
 
     #[test]
