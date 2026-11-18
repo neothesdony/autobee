@@ -3,8 +3,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use autobees::agent::brain::{ChatMessage, ChatResponse, ChatTransport, Usage};
 use autobees::agent::playbook_review::{
-    PlaybookAnalyzer, ReviewRequest, ReviewVerdict, TapeRow, build_tape, combine_verdict,
-    diff_playbooks, parse_review, tape_table,
+    ModelVerdict, PlaybookAnalyzer, ReviewRequest, ReviewVerdict, TapeRow, build_tape,
+    combine_verdict, diff_playbooks, parse_review, tape_table,
 };
 use autobees::agent::workers::{BrainWorkerService, WorkerPool};
 use autobees::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketApi, Ticker};
@@ -16,6 +16,14 @@ const CANDIDATE: &str = include_str!("../data/playbook/v8.md");
 
 fn has_guard(diff: &autobees::agent::playbook_review::PlaybookDiff, needle: &str) -> bool {
     diff.removed_guards.iter().any(|line| line.contains(needle))
+}
+
+fn model(verdict: ReviewVerdict) -> Option<ModelVerdict> {
+    Some(ModelVerdict {
+        verdict,
+        fits_tape: true,
+        code_claims_match: true,
+    })
 }
 
 #[test]
@@ -64,7 +72,7 @@ fn the_real_v8_flags_the_duplicated_long_rule() {
             .iter()
             .any(|line| line.contains("washed-out long counts only after"))
     );
-    let (verdict, _) = combine_verdict(&diff, Some(ReviewVerdict::Approve));
+    let (verdict, _) = combine_verdict(&diff, model(ReviewVerdict::Approve));
     // The removed guard outranks both the model and the duplicate rule.
     assert_eq!(verdict, ReviewVerdict::Reject);
 }
@@ -84,7 +92,7 @@ fn an_added_line_that_restates_an_existing_one_is_a_duplicate() {
     assert_eq!(diff.added.len(), 1);
     assert_eq!(diff.duplicates.len(), 1);
     assert_eq!(
-        combine_verdict(&diff, Some(ReviewVerdict::Approve)).0,
+        combine_verdict(&diff, model(ReviewVerdict::Approve)).0,
         ReviewVerdict::Reject
     );
 }
@@ -94,7 +102,7 @@ fn no_edit_is_empty_change() {
     let diff = diff_playbooks(ACTIVE, ACTIVE);
     assert!(diff.empty_change);
     assert_eq!(
-        combine_verdict(&diff, Some(ReviewVerdict::Approve)).0,
+        combine_verdict(&diff, model(ReviewVerdict::Approve)).0,
         ReviewVerdict::Reject
     );
 }
@@ -106,7 +114,7 @@ fn a_clean_additive_edit_uses_the_model_verdict() {
     let diff = diff_playbooks(active, candidate);
     assert_eq!(diff.added.len(), 1);
     assert_eq!(diff.removed_guards, Vec::<String>::new());
-    let (verdict, reason) = combine_verdict(&diff, Some(ReviewVerdict::Approve));
+    let (verdict, reason) = combine_verdict(&diff, model(ReviewVerdict::Approve));
     assert_eq!(verdict, ReviewVerdict::Approve);
     assert!(reason.is_empty(), "the caller keeps the model summary");
 }
@@ -121,7 +129,7 @@ fn a_missing_model_verdict_is_uncertain() {
 
 #[test]
 fn parse_review_takes_a_fenced_object() {
-    let raw = "```json\n{\"verdict\":\"approve\",\"summary\":\"fits\",\"fits_tape\":true,\"coins\":[\"BTCUSDT\"],\"findings\":[\"washed out\"]}\n```";
+    let raw = "```json\n{\"verdict\":\"approve\",\"summary\":\"fits\",\"fits_tape\":true,\"code_claims_match\":true,\"coins\":[\"BTCUSDT\"],\"findings\":[\"washed out\"]}\n```";
     let review = parse_review(raw).expect("fenced JSON parses");
     assert_eq!(review.verdict, "approve");
     assert!(review.fits_tape);
@@ -130,7 +138,7 @@ fn parse_review_takes_a_fenced_object() {
 
 #[test]
 fn parse_review_takes_surrounding_prose() {
-    let raw = "Verdict follows. {\"verdict\":\"reject\",\"summary\":\"cuts a guard\"} Done.";
+    let raw = "Verdict follows. {\"verdict\":\"reject\",\"summary\":\"cuts a guard\",\"code_claims_match\":true} Done.";
     let review = parse_review(raw).expect("prose around the object is tolerated");
     assert_eq!(review.verdict, "reject");
     assert_eq!(review.summary, "cuts a guard");
@@ -141,6 +149,51 @@ fn garbage_is_not_a_review() {
     assert!(parse_review("I cannot answer that.").is_none());
     assert!(parse_review("{\"verdict\":\"maybe\"}").is_none());
     assert!(parse_review("{\"summary\":\"no verdict field\"}").is_none());
+}
+
+#[test]
+fn the_diff_lists_code_claims() {
+    let active = "## edge_thesis\nStructure first.\n";
+    let candidate = "## edge_thesis\nStructure first.\nThe code caps risk at 1% of equity.\n";
+    let diff = diff_playbooks(active, candidate);
+    assert_eq!(diff.code_claims.len(), 1);
+    assert!(diff.code_claims[0].contains("caps risk at 1%"));
+}
+
+#[test]
+fn a_false_code_claim_is_rejected_even_when_the_model_approves() {
+    let active = "## edge_thesis\none rule.\n";
+    let candidate = "## edge_thesis\none rule.\nA genuinely new second rule about exits.\n";
+    let diff = diff_playbooks(active, candidate);
+    let model = ModelVerdict {
+        verdict: ReviewVerdict::Approve,
+        fits_tape: true,
+        code_claims_match: false,
+    };
+    let (verdict, reason) = combine_verdict(&diff, Some(model));
+    assert_eq!(verdict, ReviewVerdict::Reject);
+    assert!(reason.contains("code behaviour"));
+}
+
+#[test]
+fn a_bad_tape_fit_is_rejected_even_when_the_model_approves() {
+    let active = "## edge_thesis\none rule.\n";
+    let candidate = "## edge_thesis\none rule.\nA genuinely new second rule about exits.\n";
+    let diff = diff_playbooks(active, candidate);
+    let model = ModelVerdict {
+        verdict: ReviewVerdict::Approve,
+        fits_tape: false,
+        code_claims_match: true,
+    };
+    let (verdict, reason) = combine_verdict(&diff, Some(model));
+    assert_eq!(verdict, ReviewVerdict::Reject);
+    assert!(reason.contains("unfit for the current tape"));
+}
+
+#[test]
+fn parse_review_requires_the_code_claim_verdict() {
+    let raw = r#"{"verdict":"approve","summary":"x","fits_tape":true,"coins":[],"findings":[]}"#;
+    assert!(parse_review(raw).is_none());
 }
 
 fn candle(low: i64, close: i64, volume: i64, open_time: i64) -> Candle {
@@ -313,7 +366,7 @@ async fn a_failed_completion_is_not_an_approval() {
 #[tokio::test]
 async fn an_analyzer_reply_is_normalized_and_redacted() {
     let service = worker(Arc::new(StaticTransport(Some(
-        r#"{"verdict":"APPROVE","summary":"API_KEY=secret looks fine","fits_tape":true,"coins":["BTCUSDT"],"findings":["ok"]}"#,
+        r#"{"verdict":"APPROVE","summary":"API_KEY=secret looks fine","fits_tape":true,"code_claims_match":true,"coins":["BTCUSDT"],"findings":["ok"]}"#,
     ))));
     let review = service.analyze(&request()).await.expect("a verdict");
     assert_eq!(review.model, "stub");
@@ -379,6 +432,7 @@ impl PlaybookAnalyzer for StubAnalyzer {
             verdict: self.verdict.into(),
             summary: self.summary.into(),
             fits_tape: true,
+            code_claims_match: true,
             coins: vec!["BTCUSDT".into()],
             findings: vec!["numbers were read".into()],
         })

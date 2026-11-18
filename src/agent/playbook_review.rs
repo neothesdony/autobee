@@ -42,6 +42,10 @@ pub struct PlaybookDiff {
     pub removed: Vec<String>,
     pub removed_guards: Vec<String>,
     pub duplicates: Vec<String>,
+    /// Candidate sentences that claim code behaviour. The reviewer checks
+    /// each against `CODE_CONTRACT`; this is the deterministic list, not the
+    /// verdict.
+    pub code_claims: Vec<String>,
     pub empty_change: bool,
 }
 
@@ -71,6 +75,15 @@ impl ReviewVerdict {
             _ => None,
         }
     }
+}
+
+/// The model's verdict plus the two checks the code requires it to answer.
+/// A missing check is not an approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelVerdict {
+    pub verdict: ReviewVerdict,
+    pub fits_tape: bool,
+    pub code_claims_match: bool,
 }
 
 /// Split a body into sentences while ignoring section headings.
@@ -194,11 +207,21 @@ pub fn diff_playbooks(active: &str, candidate: &str) -> PlaybookDiff {
         .collect();
 
     let empty_change = added.is_empty() && removed.is_empty();
+    let code_claims: Vec<String> = candidate_sentences
+        .iter()
+        .filter(|sentence| sentence.to_lowercase().contains("code"))
+        .fold(Vec::new(), |mut out, sentence| {
+            if !out.contains(sentence) {
+                out.push((*sentence).clone());
+            }
+            out
+        });
     PlaybookDiff {
         added,
         removed,
         removed_guards,
         duplicates,
+        code_claims,
         empty_change,
     }
 }
@@ -211,7 +234,7 @@ pub fn diff_playbooks(active: &str, candidate: &str) -> PlaybookDiff {
 #[must_use]
 pub fn combine_verdict(
     diff: &PlaybookDiff,
-    model: Option<ReviewVerdict>,
+    model: Option<ModelVerdict>,
 ) -> (ReviewVerdict, String) {
     if diff.empty_change {
         return (ReviewVerdict::Reject, "no material change".into());
@@ -228,13 +251,25 @@ pub fn combine_verdict(
             "new text duplicates existing clauses".into(),
         );
     }
-    match model {
-        Some(verdict) => (verdict, String::new()),
-        None => (
+    let Some(model) = model else {
+        return (
             ReviewVerdict::Uncertain,
             "no verdict from the analyzer".into(),
-        ),
+        );
+    };
+    if !model.code_claims_match {
+        return (
+            ReviewVerdict::Reject,
+            "proposal claims a code behaviour the code does not enforce".into(),
+        );
     }
+    if !model.fits_tape {
+        return (
+            ReviewVerdict::Reject,
+            "the analyzer judged the proposal unfit for the current tape".into(),
+        );
+    }
+    (model.verdict, String::new())
 }
 
 /// One row of the tape the analyzer reads. Every field that could not be
@@ -409,6 +444,7 @@ pub struct ModelReview {
     pub summary: String,
     #[serde(default)]
     pub fits_tape: bool,
+    pub code_claims_match: bool,
     #[serde(default)]
     pub coins: Vec<String>,
     #[serde(default)]
@@ -432,8 +468,20 @@ pub struct AnalyzedReview {
     pub verdict: String,
     pub summary: String,
     pub fits_tape: bool,
+    pub code_claims_match: bool,
     pub coins: Vec<String>,
     pub findings: Vec<String>,
+}
+
+impl AnalyzedReview {
+    #[must_use]
+    pub fn model_verdict(&self) -> Option<ModelVerdict> {
+        Some(ModelVerdict {
+            verdict: ReviewVerdict::parse(&self.verdict)?,
+            fits_tape: self.fits_tape,
+            code_claims_match: self.code_claims_match,
+        })
+    }
 }
 
 #[async_trait]
@@ -441,34 +489,72 @@ pub trait PlaybookAnalyzer: Send + Sync {
     async fn analyze(&self, request: &ReviewRequest) -> Option<AnalyzedReview>;
 }
 
+/// The code behaviour the reviewer must hold the candidate to. Keep this in
+/// lockstep with `validate.rs`, `sizing.rs`, `execute.rs`, and the universe
+/// filter. A sentence that contradicts this list is a reject, not a style
+/// note.
+pub const CODE_CONTRACT: &str = "\
+CODE CONTRACT (authoritative; the candidate must not contradict it)
+- Risk at the stop is the Queen's decision. The code does not cap the loss as a
+  percentage of equity. It requires a stop on the losing side and refuses a
+  stop whose round-trip cost exceeds the configured cost-ratio limit
+  (AGENT_COST_RATIO_MAX, default 0.35 of the stop distance).
+- Leverage is clamped to 20x; initial margin must fit free margin.
+- Quorum: two of flow (>= 2 coin-specific mentions whose sentiment matches the
+  side), structure-15m (confirmed reclaim: 2 higher lows, close above EMA20,
+  volume >= 1.5x the 20-bar baseline), and price-structure (washed-out setup
+  for a long, overbought setup for a short; a trend alone is not an entry).
+  Positioning, funding and open interest never vote.
+- A short below range_pos_1h 0.25 is refused unless the most recent completed
+  1h bar closed below the prior 20-bar low on >= 1.5x the volume baseline.
+  Missing range readings refuse shorts; require_range_reading=true refuses all
+  new risk without the code's 1h reading. A worker memo cannot supply it.
+- New entries are limited to COIN-underlying USDT perpetuals, status TRADING,
+  >= $100M 24h quote volume.
+- One position per coin.
+";
+
 const REVIEW_SYSTEM: &str = r#"You review a proposed edit to a trading playbook. You did not write it,
 you are not the Queen, and you cannot fetch data: the tape and diff below come
 from the engine. Judge only what is in front of you.
 
 Approve only when the change is material, improves the active text, and the
 triggers it names exist on this tape. Reject when a code-enforced guard is
-removed, when it only restates existing text, or when it contradicts the core
-rules below. Otherwise answer uncertain.
+removed, when it only restates existing text, or when it contradicts the code
+contract or the core rules below. Otherwise answer uncertain.
+
+Check every sentence in the candidate that mentions code against CODE
+CONTRACT. Set code_claims_match false if any claim is contradicted.
 
 CORE RULES 2-6
 2. The Queen owns the risk decision: the code does not cap the loss from entry
    to stop as a percentage of equity. Size from the stop, not a fixed percentage.
-3. Channel quorum: price structure, positioning, news flow. At least two must
-   agree. The count is conviction, not a size multiplier.
-4. A stop closer than about four times the round-trip cost is refused.
+3. Quorum: two of flow (>= 2 coin-specific mentions whose sentiment matches
+   the side), structure-15m (confirmed reclaim), and price-structure
+   (washed-out setup for a long, overbought setup for a short; a trend alone is
+   not an entry). Positioning, funding and open interest never vote. The count
+   is conviction, not a size multiplier.
+4. A stop whose round-trip cost exceeds the configured cost-ratio limit is
+   refused.
 5. An opposing channel is opposition, not a veto. A coin with two channels on
    each side is not tradeable.
 6. Do not open a coin already held on the opposite side. Close it first.
 
 Answer ONLY one JSON object:
 {"verdict":"approve|reject|uncertain","summary":"one sentence",
- "fits_tape":true,"coins":["BNBUSDT"],"findings":["...","..."]}"#;
+ "fits_tape":true,"code_claims_match":true,"coins":["BNBUSDT"],
+ "findings":["...","..."]}"#;
 
 fn review_prompt(request: &ReviewRequest) -> String {
     let diff = serde_json::to_string(&request.diff).unwrap_or_default();
+    let claims = if request.diff.code_claims.is_empty() {
+        "none".to_string()
+    } else {
+        request.diff.code_claims.join("\n- ")
+    };
     format!(
-        "PROPOSED VERSION: v{}\n\nACTIVE PLAYBOOK\n{}\n\nCANDIDATE PLAYBOOK\n{}\n\nDETERMINISTIC DIFF\n{}\n\nTAPE (fetched at review time; — means not available)\n{}",
-        request.version, request.active, request.candidate, diff, request.tape
+        "PROPOSED VERSION: v{}\n\n{CODE_CONTRACT}\n\nCODE CLAIMS TO VERIFY\n- {claims}\n\nACTIVE PLAYBOOK\n{}\n\nCANDIDATE PLAYBOOK\n{}\n\nDETERMINISTIC DIFF\n{diff}\n\nTAPE (fetched at review time; — means not available)\n{}",
+        request.version, request.active, request.candidate, request.tape
     )
 }
 
@@ -528,6 +614,7 @@ impl PlaybookAnalyzer for BrainWorkerService {
             verdict,
             summary: crate::redact::redact(&review.summary),
             fits_tape: review.fits_tape,
+            code_claims_match: review.code_claims_match,
             coins: review.coins,
             findings: review
                 .findings
@@ -541,9 +628,17 @@ impl PlaybookAnalyzer for BrainWorkerService {
 #[cfg(test)]
 mod tests {
     use super::{
-        ReviewVerdict, combine_verdict, diff_playbooks, first_object, parse_review, sentences,
-        tape_table,
+        ModelVerdict, ReviewVerdict, combine_verdict, diff_playbooks, first_object, parse_review,
+        sentences, tape_table,
     };
+
+    fn model(verdict: ReviewVerdict) -> Option<ModelVerdict> {
+        Some(ModelVerdict {
+            verdict,
+            fits_tape: true,
+            code_claims_match: true,
+        })
+    }
 
     #[test]
     fn a_fence_wrapped_object_is_found() {
@@ -555,7 +650,7 @@ mod tests {
 
     #[test]
     fn prose_around_the_object_is_ignored() {
-        let raw = "Here is my answer: {\"verdict\":\"reject\",\"summary\":\"x\"} thanks";
+        let raw = "Here is my answer: {\"verdict\":\"reject\",\"summary\":\"x\",\"code_claims_match\":true} thanks";
         assert_eq!(parse_review(raw).unwrap().verdict, "reject");
     }
 
@@ -576,9 +671,15 @@ mod tests {
         let candidate = "## edge_thesis\nSomething else entirely here.\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx\n";
         let diff = diff_playbooks(active, candidate);
         assert_eq!(diff.removed_guards.len(), 1);
-        let (verdict, reason) = combine_verdict(&diff, Some(ReviewVerdict::Approve));
+        let (verdict, reason) = combine_verdict(&diff, model(ReviewVerdict::Approve));
         assert_eq!(verdict, ReviewVerdict::Reject);
         assert!(reason.contains("removes code-enforced guard"));
+    }
+
+    #[test]
+    fn the_reviewer_no_longer_teaches_the_old_quorum() {
+        assert!(!super::REVIEW_SYSTEM.contains("positioning, news flow"));
+        assert!(super::CODE_CONTRACT.contains("never vote"));
     }
 
     #[test]

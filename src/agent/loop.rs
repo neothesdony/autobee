@@ -21,7 +21,7 @@ use crate::agent::metrics;
 use crate::agent::perception::{Judge, perceive, perceive_with};
 use crate::agent::perception_state;
 use crate::agent::playbook_review::{
-    PlaybookAnalyzer, PlaybookDiff, ReviewRequest, ReviewVerdict, build_tape, combine_verdict,
+    AnalyzedReview, PlaybookAnalyzer, PlaybookDiff, ReviewRequest, build_tape, combine_verdict,
     diff_playbooks, tape_table,
 };
 use crate::agent::protection::{VenueProtection, VenueProtectionSync};
@@ -1532,8 +1532,8 @@ impl QueenLoop {
             .as_ref()
             .is_some_and(|spend| spend.remaining() <= Decimal::ZERO)
         {
-            let (verdict, reason) = combine_verdict(&diff, Some(ReviewVerdict::Uncertain));
-            let summary = if reason.is_empty() {
+            let (verdict, reason) = combine_verdict(&diff, None);
+            let summary = if reason == "no verdict from the analyzer" {
                 "analysis skipped: daily spend cap".to_string()
             } else {
                 reason
@@ -1597,9 +1597,7 @@ impl QueenLoop {
         let timed_out = analysis.is_err();
         let analyzed = analysis.ok().flatten();
 
-        let model_verdict = analyzed
-            .as_ref()
-            .and_then(|review| ReviewVerdict::parse(&review.verdict));
+        let model_verdict = analyzed.as_ref().and_then(AnalyzedReview::model_verdict);
         let (verdict, reason) = combine_verdict(&diff, model_verdict);
         let reason = if timed_out && reason == "no verdict from the analyzer" {
             "analysis timed out".to_string()
