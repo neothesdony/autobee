@@ -532,8 +532,9 @@ impl Judge for HttpJudge {
 /// The `choice` criteria on the wire: every option carries its description.
 ///
 /// A bare label (`{"opportunity": null}`) gives the model nothing to
-/// distinguish the options, so the helper never produces one.
-fn choice_criteria(
+/// distinguish the options, so the helper never produces one. Exposed so the
+/// offline eval builds exactly the question the engine sends.
+pub fn choice_criteria(
     options: &[ChoiceOption<'_>],
 ) -> Vec<(String, Option<typesafe_sdk::JsonContent>)> {
     options
