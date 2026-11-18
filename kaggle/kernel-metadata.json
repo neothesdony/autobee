@@ -1,0 +1,15 @@
+{
+  "id": "neothesdony/autobees-perception-train",
+  "title": "autobees-perception-train",
+  "code_file": "train.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "keywords": [],
+  "dataset_sources": ["neothesdony/autobees-perception"],
+  "kernel_sources": [],
+  "competition_sources": []
+}

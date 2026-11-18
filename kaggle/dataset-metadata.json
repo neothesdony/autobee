@@ -1,0 +1,8 @@
+{
+  "title": "autobees perception",
+  "id": "neothesdony/autobees-perception",
+  "subtitle": "Perception-gate states labelled by the engine's own screen",
+  "description": "One row per gate tick: the exact PerceptionState string the judge read and the board screen's verdict, written by export_perception in AutoBees.",
+  "isPrivate": true,
+  "licenses": [{ "name": "other" }]
+}
