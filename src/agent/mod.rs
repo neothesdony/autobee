@@ -10,6 +10,7 @@ pub mod evolution;
 pub mod execute;
 pub mod flow;
 pub mod guard;
+pub mod labels;
 pub mod levels;
 pub mod r#loop;
 pub mod memory;
