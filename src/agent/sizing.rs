@@ -440,7 +440,7 @@ pub fn range_reading(coin: &str, memos: &[WorkerMemo]) -> Option<f64> {
 fn range_reading_from(memos: &[WorkerMemo], coin: &str, name: Option<&str>) -> Option<f64> {
     let mut reading: Option<f64> = None;
     for memo in memos {
-        if memo.coin != coin || name.is_none_or(|name| memo.name != name) {
+        if memo.coin != coin || name.is_some_and(|name| memo.name != name) {
             continue;
         }
         if let Some(value) = memo.numbers.get("range_pos_1h").copied() {
