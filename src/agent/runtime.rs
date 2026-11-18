@@ -251,7 +251,7 @@ selection.volume_ratio: <1..10>
 selection.require_range_reading: <true|false>
 ---
 Then: edge_thesis, risk_model, selection, invalidation, tool_preferences.
-Keep the prose under 400 words; the block does not count.
+Keep the prose under 500 words; the block does not count.
 The block is what the gate enforces from the next decision, so the selection
 prose must agree with it. Change only what the journal and calibration evidence
 supports.";

@@ -15,9 +15,9 @@ pub const REQUIRED_SECTIONS: [&str; 5] = [
     "tool_preferences",
 ];
 
-/// The body cap. A playbook that grows past this crowds the memory pack and
-/// stops being a summary.
-pub const MAX_WORDS: usize = 400;
+/// The body cap. 500 leaves room to state the code contract without turning
+/// the playbook into the code.
+pub const MAX_WORDS: usize = 500;
 
 /// Phrases that contradict core rules 3-5. Matched case-insensitively.
 const FORBIDDEN_PHRASES: [&str; 4] = [

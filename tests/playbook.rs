@@ -23,15 +23,35 @@ fn rejects_a_missing_section() {
 }
 
 #[test]
-fn rejects_more_than_400_words() {
+fn rejects_more_than_500_words() {
     let b = body(&[
-        ("edge_thesis", &"word ".repeat(401)),
+        ("edge_thesis", &"word ".repeat(487)),
         ("risk_model", "x"),
         ("selection", "x"),
         ("invalidation", "x"),
         ("tool_preferences", "x"),
     ]);
+    // 487 prose words + four one-word sections + ten heading tokens = 501.
     assert!(validate_playbook_body(&b).is_err());
+}
+
+#[test]
+fn accepts_a_body_at_the_new_cap() {
+    let b = body(&[
+        ("edge_thesis", &"word ".repeat(486)),
+        ("risk_model", "x"),
+        ("selection", "x"),
+        ("invalidation", "x"),
+        ("tool_preferences", "x"),
+    ]);
+    // 486 prose words + four one-word sections + ten heading tokens = 500.
+    assert!(validate_playbook_body(&b).is_ok());
+}
+
+#[test]
+fn the_active_v13_body_still_validates() {
+    let body = std::fs::read_to_string("docs/playbook/v13.md").unwrap();
+    assert!(validate_playbook_body(&body).is_ok());
 }
 
 #[test]
