@@ -483,6 +483,45 @@ async fn retries_once_after_invalid_json() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+#[tokio::test]
+async fn a_blank_hold_is_retried_instead_of_recorded() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
+    // The observed shape: a tool call written as prose, then the stub the
+    // parser lifts out of it. No action and no reason is not an answer.
+    let responses = Mutex::new(VecDeque::from(vec![
+        ChatResponse {
+            content: Some(
+                r#"{"action":"market","coin":"BTCUSDT","n":20,"tf":"15m"}{"actions":[],"rationale":""}"#
+                    .into(),
+            ),
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+        },
+        ChatResponse {
+            content: Some(final_json()),
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+        },
+    ]));
+    let transport = FakeTransport {
+        responses,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let calls = transport.calls.clone();
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session::default();
+
+    let decision = brain.run(&mut session, Budget { steps: 3 }, &ctx).await;
+
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "the blank hold is retried");
+    assert_eq!(decision.actions.len(), 1, "the retry's actions are kept");
+    assert_ne!(decision.rationale.trim(), "", "the reason is present");
+}
+
 type SeenRequests = Arc<Mutex<Vec<(Vec<ChatMessage>, Vec<serde_json::Value>)>>>;
 
 struct CapturingTransport {

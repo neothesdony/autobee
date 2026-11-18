@@ -721,14 +721,28 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                         "decision json repaired before it could be read"
                     );
                 }
+                if !blank_hold(&decision) {
+                    tracing::debug!(
+                        target: BRAIN_LOG_TARGET,
+                        model = %session.model,
+                        step,
+                        decision = %redacted_json(&serde_json::to_value(&decision).unwrap_or_default()),
+                        "brain decision parsed"
+                    );
+                    return decision;
+                }
+                // The model wrote a tool call as prose (`{"name":"market",…}`)
+                // and the parser lifted the trailing `{"actions":[]}` stub out
+                // of it. There is no action and no reason, which the prompt
+                // does not accept as an answer; ask once for the real one.
                 tracing::debug!(
                     target: BRAIN_LOG_TARGET,
                     model = %session.model,
                     step,
-                    decision = %redacted_json(&serde_json::to_value(&decision).unwrap_or_default()),
-                    "brain decision parsed"
+                    content = %crate::redact::redact(&content),
+                    "brain reply held with no actions and no rationale; asking again"
                 );
-                return decision;
+                return self.repair_decision(session).await;
             }
             tracing::debug!(
                 target: BRAIN_LOG_TARGET,
@@ -794,15 +808,22 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             content = response.content.as_deref().unwrap_or(""),
             "brain repair response"
         );
-        response
-            .content
-            .as_deref()
-            .and_then(parse_decision)
-            .map_or_else(
-                || QueenDecision::hold("parse failure"),
-                |(decision, _)| decision,
-            )
+        let repaired = response.content.as_deref().and_then(parse_decision);
+        match repaired {
+            Some((decision, _)) if !blank_hold(&decision) => decision,
+            // A second blank hold is not worth accepting either: the journal
+            // should say the reply failed to parse, not record an empty one.
+            _ => QueenDecision::hold("parse failure"),
+        }
     }
+}
+
+/// A decision with neither an action nor a reason is not an answer. Accepting
+/// it records a blank hold, silences the cycle, and hides the malformed reply
+/// that produced it. A decision that does carry actions keeps them: the reason
+/// is required, but the trade is not discarded over a missing sentence.
+fn blank_hold(decision: &QueenDecision) -> bool {
+    decision.actions.is_empty() && decision.rationale.trim().is_empty()
 }
 
 fn parse_decision(content: &str) -> Option<(QueenDecision, bool)> {
