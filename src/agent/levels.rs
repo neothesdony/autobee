@@ -54,6 +54,17 @@ impl Default for GateParams {
 /// The fence that opens and closes the parameter block.
 pub const GATE_BLOCK_FENCE: &str = "---";
 
+/// The state of the last completed 15m reclaim, with the numbers that made
+/// it pass or fail. The boolean is the gate; the fields let the prompt say
+/// which condition failed instead of showing a missing row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReclaimReading {
+    pub confirmed: bool,
+    pub higher_lows: usize,
+    pub volume_ratio: f64,
+    pub close_above_ema20: bool,
+}
+
 /// True when the last completed 15m bar confirms the v9 long entry: a
 /// trailing run of strictly rising lows, a close above the 15m EMA20, and
 /// volume at least `params.volume_ratio` times the baseline.
@@ -63,25 +74,50 @@ pub const GATE_BLOCK_FENCE: &str = "---";
 /// confirmation.
 #[must_use]
 pub fn reclaim_confirmed(candles: &[Candle], now_ms: i64, params: &GateParams) -> bool {
+    reclaim_reading(candles, now_ms, params).confirmed
+}
+
+/// The reclaim reading and the numbers behind it.
+#[must_use]
+pub fn reclaim_reading(candles: &[Candle], now_ms: i64, params: &GateParams) -> ReclaimReading {
     let completed = completed_bars_with(candles, now_ms, FIFTEEN_MIN_MS);
+    let higher_lows = crate::agent::playbook_review::higher_lows(completed);
     if completed.len() < RECLAIM_EMA_BARS + 1 || completed.len() < params.volume_bars + 1 {
-        return false;
+        return ReclaimReading {
+            confirmed: false,
+            higher_lows,
+            volume_ratio: 0.0,
+            close_above_ema20: false,
+        };
     }
     let Some(trigger) = completed.last() else {
-        return false;
+        return ReclaimReading {
+            confirmed: false,
+            higher_lows,
+            volume_ratio: 0.0,
+            close_above_ema20: false,
+        };
     };
     let closes: Vec<Decimal> = completed.iter().map(|c| c.close).collect();
     let Some(ema) = crate::market::indicators::ema(&closes, RECLAIM_EMA_BARS) else {
-        return false;
+        return ReclaimReading {
+            confirmed: false,
+            higher_lows,
+            volume_ratio: 0.0,
+            close_above_ema20: false,
+        };
     };
-    if trigger.close <= ema {
-        return false;
+    let close_above_ema20 = trigger.close > ema;
+    let volume_ratio =
+        crate::agent::playbook_review::volume_ratio_with(completed, params.volume_bars);
+    ReclaimReading {
+        confirmed: close_above_ema20
+            && higher_lows >= MIN_HIGHER_LOWS
+            && volume_ratio >= params.volume_ratio,
+        higher_lows,
+        volume_ratio,
+        close_above_ema20,
     }
-    if crate::agent::playbook_review::higher_lows(completed) < MIN_HIGHER_LOWS {
-        return false;
-    }
-    crate::agent::playbook_review::volume_ratio_with(completed, params.volume_bars)
-        >= params.volume_ratio
 }
 
 /// The lowest low in the `bars` immediately before the trigger bar.

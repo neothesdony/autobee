@@ -1,5 +1,5 @@
 use autobees::agent::levels::{
-    GateParams, breakdown_confirmed, parse_gate_params, reclaim_confirmed,
+    GateParams, breakdown_confirmed, parse_gate_params, reclaim_confirmed, reclaim_reading,
 };
 use autobees::agent::playbook_review::lower_lows;
 use autobees::exchange::types::Candle;
@@ -119,6 +119,29 @@ fn a_15m_reclaim_on_short_history_fails_closed() {
     let bars = reclaim_series(200, 139);
     // Ten completed bars is not enough to read a 20-bar EMA.
     assert!(!reclaim_confirmed(&bars[..10], now, &GateParams::default()));
+}
+
+#[test]
+fn a_reclaim_reading_names_the_failing_condition() {
+    let now = 40 * FIFTEEN_MIN_MS;
+    let bars = reclaim_series(120, 139);
+    let reading = reclaim_reading(&bars, now, &GateParams::default());
+
+    assert!(!reading.confirmed, "1.2x volume must not confirm");
+    assert!(reading.higher_lows >= 2);
+    assert!(reading.close_above_ema20);
+    assert!((reading.volume_ratio - 1.2).abs() < 1e-9);
+}
+
+#[test]
+fn a_short_series_reads_as_unconfirmed() {
+    let now = 40 * FIFTEEN_MIN_MS;
+    let bars = reclaim_series(200, 139);
+    let reading = reclaim_reading(&bars[..10], now, &GateParams::default());
+
+    assert!(!reading.confirmed);
+    assert_eq!(reading.volume_ratio, 0.0);
+    assert!(!reading.close_above_ema20);
 }
 
 #[test]
