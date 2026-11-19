@@ -11,7 +11,7 @@ fn the_system_prompt_states_core_rules_precedence() {
 fn the_prompt_has_one_sizing_rule() {
     // Uses the three-argument signature introduced in this task.
     let p = system_prompt(false);
-    assert!(p.contains("does not scale size by channel count"));
+    assert!(p.contains("does not scale size by reading count"));
     assert!(!p.contains("the code halves it"));
     assert!(p.contains("loss from entry to stop"));
 }
@@ -42,7 +42,7 @@ fn the_prompt_says_a_recommendation_is_advice() {
     let p = system_prompt(false);
     assert!(p.contains("advice, not an order"), "{p}");
     assert!(p.contains("hold against it"), "{p}");
-    assert!(p.contains("spawn a worker to check it"), "{p}");
+    assert!(p.contains("check it with a tool"), "{p}");
     assert!(
         p.contains("Nothing in a card refuses a trade"),
         "the card must not read as a veto: {p}"

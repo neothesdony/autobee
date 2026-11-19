@@ -524,9 +524,9 @@ pub trait PlaybookAnalyzer: Send + Sync {
 }
 
 /// The code behaviour the reviewer must hold the candidate to. Keep this in
-/// lockstep with `validate.rs`, `sizing.rs`, `execute.rs`, and the universe
-/// filter. A sentence that contradicts this list is a reject, not a style
-/// note.
+/// lockstep with `recommend.rs` (the card), `risk.rs`, `validate.rs`,
+/// `execute.rs`, the universe filter, and the news tool. A sentence that
+/// contradicts this list is a reject, not a style note.
 pub const CODE_CONTRACT: &str = "\
 CODE CONTRACT (authoritative; the candidate must not contradict it)
 - Risk at the stop is the Queen's decision. The code does not cap the loss as a
@@ -535,14 +535,24 @@ CODE CONTRACT (authoritative; the candidate must not contradict it)
   `COST_RATIO_FLOOR`). A cost ratio above AGENT_COST_RATIO_MAX (default 0.35) is
   a warning on the recommendation card, not a refusal.
 - Leverage is clamped to 20x; initial margin must fit free margin.
-- Recommendation cards are advice, not rules. The code counts the channel votes
-  (flow with >= 2 coin-specific mentions, structure-15m reclaim,
-  price-structure setup) and reports them on the card; a weak or opposing count
-  refuses nothing. Funding and open interest never vote.
-- The card reports the 1h range position, the 1h lower-low run, the breakdown
-  reading, the 15m reclaim and the short's place in the range. These are
-  readings the Queen sees before choosing; the execution path does not read a
-  card and refuses nothing on them.
+- Recommendation cards are advice, not rules. The code computes the canonical
+  readings once and prints one line per sensed coin: Laya's side for the next
+  hour (LONG/SHORT/HOLD; the probability is withheld until it is calibrated),
+  the 1h RSI, 50-bar range position, EMA20 slope and lower-low run, the 15m
+  RSI, higher-low count, volume ratio against the playbook's baseline, the
+  reclaim reading, the code's setup (+1 washed out / 0 / -1 extended), the
+  15m ATR, per-edge-class closed-trade stats, and a round-trip cost label. A
+  side card adds one `why:` line with its reasons. No vote count is computed
+  or printed; there is no weak or opposing count to size on or to refuse a
+  trade. Funding and open interest never vote.
+- The card's readings are evidence for the Queen. The execution path does not
+  read a card and refuses nothing on them. The flow side is what the news
+  tool reports for the coin: its sentiment and the number of recent separate
+  items naming it, which the Queen reads herself.
+- The engine has no worker staff and no second model. Every reading is on
+  the card or one tool call away; a candidate that asks the Queen to
+  commission a worker, spawn a sub-agent, or consult a memo describes a
+  capability that does not exist and is a reject.
 - New entries are limited to COIN-underlying USDT perpetuals, status TRADING,
   >= $100M 24h quote volume.
 - One position per coin.
@@ -568,9 +578,10 @@ CONTRACT. Set code_claims_match false if any claim is contradicted.
 CORE RULES 2-6
 2. The Queen owns the risk decision: the code does not cap the loss from entry
    to stop as a percentage of equity. Size from the stop, not a fixed percentage.
-3. Recommendation cards are advice. The code counts the channel votes and
-   reports them; a weak or opposing count is not a refusal. Funding and open
-   interest never vote. The count is conviction, not a size multiplier.
+3. Recommendation cards are advice. The card prints Laya's side and the
+   code's readings; it computes no vote count and refuses nothing. Funding
+   and open interest never vote. Agreement is conviction, not a size
+   multiplier.
 4. Only a stop the round trip cannot pay for (a cost ratio above 1.0) is
    refused. A cost above the configured 0.35 is a card warning, not a rule.
 5. An opposing channel is opposition, not a veto. Do not propose text that says
