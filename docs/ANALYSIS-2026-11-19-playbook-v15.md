@@ -210,19 +210,30 @@ the right doctrine for that.
 
 ## Status
 
-- **2026-11-19 — D1 drafted.** `docs/playbook/v16.md` (433 words, validator
-  `valid`): drops the worker reference, the phantom "channel count", and the
-  "wider stop" alternative; restores the mean-reversion veto with the -1.38
-  figure labeled as USDT; adds the reclaim-baseline sentence.
-- **2026-11-19 — D2 drafted.** `CODE_CONTRACT` in `playbook_review.rs` and
-  `REVIEW_SYSTEM` rule 3 now describe the actual card (fields listed; no
-  vote count computed or printed; no worker staff exists) instead of the
-  phantom channel-count contract. Two stale assertions in `tests/prompt.rs`
-  (which asserted the pre-refactor prompt text and failed on clean `main`)
-  were updated to the current prompt.
-- **Not done (owner-gated):** storing v16, model review of v16, activation,
-  image rebuild verification, change record (D3), and the calibration-clause
-  enforcement decision (D4). No database write has been made.
+- **2026-11-19 — D1 drafted and activated.** `docs/playbook/v16.md`
+  (441 words, validator `valid`): drops the worker reference, the phantom
+  "channel count", and the "wider stop" alternative; restores the
+  mean-reversion veto with the -1.38 figure labeled as USDT; adds the
+  reclaim-baseline and advisory-calibration sentences. v16 is **active**
+  (audit row 11, drift `match=true`); see
+  `docs/playbook/change-2026-11-19-v16.md` for the full record, including
+  the owner override of the stored `reject` review.
+- **2026-11-19 — D2 drafted; D2's review gate resolved by owner override.**
+  `CODE_CONTRACT` in `playbook_review.rs` and `REVIEW_SYSTEM` rule 3 describe
+  the actual card (fields listed; no vote count computed or printed; no
+  worker staff exists). The v16 review ran under the fixed image and read
+  `reject` deterministically (removed-guard veto on the two reworded
+  false-claim sentences); the owner activated anyway. The reworded-guard
+  exemption is designed, not implemented.
+- **D3 — done.** Engine image rebuilt from `373e182` (built 2026-11-19
+  20:21 +0700) and restarted before store/activation; venue reconciled
+  clean (0 positions). Change record exists; tracked copy hash verified
+  against the audit row.
+- **D4 — resolved as advisory.** The clause states it is not enforced;
+  attribution retirement was not wired.
+- **D5 — kept the veto.** Over the analyzer's recorded objection.
+- Commits: `373e182` (reviewer contract fix), `e60981d` (drafts),
+  later activation-record commit.
 
 ## Acceptance criteria
 
