@@ -137,8 +137,8 @@ evidence and holds no authority to act.
 _Avoid_: bee, sub-agent, helper, tool
 
 **Channel**:
-One of four fixed lines of sensing: price structure, positioning, flow, self-review. Fixed means the
-Queen does not invent new ones per cycle.
+One of two fixed lines of sensing: price structure and flow. Fixed means the Queen does not invent
+new ones per cycle.
 _Avoid_: sensor, feed, source
 
 **Memo**:

@@ -11,18 +11,14 @@ use crate::exchange::types::Side;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     PriceStructure,
-    Positioning,
     Flow,
-    SelfReview,
 }
 
 impl Channel {
     pub fn name(self) -> &'static str {
         match self {
             Self::PriceStructure => "price-structure",
-            Self::Positioning => "positioning",
             Self::Flow => "flow",
-            Self::SelfReview => "self-review",
         }
     }
 
@@ -40,14 +36,6 @@ impl Channel {
                  range_position on the requested timeframe. The readings \
                  differ: a falling price can still be a bullish setup."
             ),
-            Self::Positioning => format!(
-                "Assess {coin} positioning with funding and open_interest. \
-                 Telemetry only: it informs sizing and the rationale but does \
-                 not vote in the channel quorum. \
-                 Return {{\"actions\":[],\"rationale\":\"<numbers used>\",\
-                 \"metrics\":{{\"funding_sign\":1,\"oi_delta_sign\":1}}}}; each sign \
-                 is 1 positive/rising, 0 flat, -1 negative/falling."
-            ),
             Self::Flow => format!(
                 "Scan recent news for {coin}. Return \
                  {{\"actions\":[],\"rationale\":\"<headlines and numbers>\",\
@@ -59,24 +47,13 @@ impl Channel {
                  Do not recount them yourself and do not report zero when the tool \
                  reports a count."
             ),
-            Self::SelfReview => "Review the calibration record only. Return \
-                 {\"actions\":[],\"rationale\":\"<Brier, sample count, hit rate, \
-                 over/under-confidence>\",\"metrics\":{\"samples\":12.1,\"mean_brier\":0.278,\"calibration_ok\":1}}, \
-                 where calibration_ok is 1 when recent calls are well calibrated, \
-                 else 0. The record is the live one pooled with paper's weighted \
-                 prior; live-only figures sit beside it and buckets are split \
-                 live/paper. Do not restate trade rationales or journal \
-                 conclusions; report the calibration numbers only."
-                .to_string(),
         }
     }
 
     pub fn tools(self) -> Vec<ToolName> {
         match self {
             Self::PriceStructure => vec![ToolName::Market, ToolName::Indicators],
-            Self::Positioning => vec![ToolName::Funding, ToolName::OpenInterest],
             Self::Flow => vec![ToolName::News],
-            Self::SelfReview => vec![ToolName::Calibration],
         }
     }
 }
@@ -94,9 +71,10 @@ pub fn spec_for(channel: Channel, coin: &str) -> WorkerSpec {
     }
 }
 
-/// The per-coin shifts. `SelfReview` runs once per decision, not per symbol.
+/// The per-coin shifts. Funding, open interest and calibration stay tools the
+/// Queen can call; they are not standing shifts.
 pub fn coin_channels() -> Vec<Channel> {
-    vec![Channel::PriceStructure, Channel::Positioning, Channel::Flow]
+    vec![Channel::PriceStructure, Channel::Flow]
 }
 
 /// Run the shifts with bounded concurrency. Every spec is run (in chunks of at
@@ -196,8 +174,8 @@ fn verdict_label(verdict: Verdict) -> &'static str {
 }
 
 /// Prompt block with the code's own arithmetic for every coin in `memos`.
-/// The code gate still runs `verdict` itself; this is visibility, not a
-/// second gate.
+/// The tally is advisory: the recommendation cards carry it to the Queen and
+/// the execution path refuses nothing on it. Kept for the exporter and tests.
 #[allow(clippy::format_push_string)]
 #[must_use]
 pub fn evidence_block(memos: &[WorkerMemo]) -> String {

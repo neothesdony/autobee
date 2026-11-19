@@ -297,9 +297,9 @@ CORE RULES
    Size from the stop and the edge; the binding limits are the free margin and
    the leverage ceiling in rule 11. There is no fixed percentage of equity to
    copy.
-3. Quorum: price structure and flow. Both must agree with the side. Positioning
-   (funding and open interest) is telemetry: it informs sizing and the rationale
-   but does not vote. Agreement is conviction, not a mechanical size multiplier:
+3. Quorum: price structure and flow. Both must agree with the side. Funding and
+   open interest are telemetry: they inform the rationale but do not vote.
+   Agreement is conviction, not a mechanical size multiplier:
    the code does not scale size by channel count.
 4. Open only when both price structure and flow support the same side.
    A stop closer than one round-trip cost is refused: the loss at the stop is

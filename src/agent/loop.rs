@@ -2505,8 +2505,6 @@ fn fanout_specs(
             specs.push(channels::spec_for(channel, &coin));
         }
     }
-    // The self-review is an account-level question, not a coin's.
-    specs.push(channels::spec_for(channels::Channel::SelfReview, ""));
     specs
 }
 
@@ -2938,12 +2936,17 @@ mod tests {
         assert!(coins.contains(&"DOGEUSDT"), "{coins:?}");
         // The watchlist rotation is not used when a shortlist exists.
         assert!(!coins.contains(&"BTCUSDT"), "{coins:?}");
-        // The self-review spec is account-level and present in both branches.
-        assert!(
-            specs
-                .iter()
-                .any(|spec| spec.name == channels::Channel::SelfReview.name())
-        );
+        // Every sensed coin gets both standing shifts.
+        for coin in &coins {
+            for channel in channels::coin_channels() {
+                assert!(
+                    specs
+                        .iter()
+                        .any(|spec| spec.name == channel.name() && spec.coin == *coin),
+                    "missing {channel:?} for {coin}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3090,7 +3093,7 @@ mod tests {
 
         let specs = decision_specs(&decision, &std::collections::HashSet::new(), 2);
 
-        assert_eq!(specs.len(), 6, "two coins x three channels");
+        assert_eq!(specs.len(), 4, "two coins x two channels");
         assert!(
             specs
                 .iter()

@@ -539,7 +539,7 @@ CODE CONTRACT (authoritative; the candidate must not contradict it)
 - Recommendation cards are advice, not rules. The code counts the channel votes
   (flow with >= 2 coin-specific mentions, structure-15m reclaim,
   price-structure setup) and reports them on the card; a weak or opposing count
-  refuses nothing. Positioning, funding and open interest never vote.
+  refuses nothing. Funding and open interest never vote.
 - The card reports the 1h range position, the 1h lower-low run, the breakdown
   reading, the 15m reclaim and the short's place in the range. These are
   readings the Queen sees before choosing; the execution path does not read a
@@ -570,8 +570,8 @@ CORE RULES 2-6
 2. The Queen owns the risk decision: the code does not cap the loss from entry
    to stop as a percentage of equity. Size from the stop, not a fixed percentage.
 3. Recommendation cards are advice. The code counts the channel votes and
-   reports them; a weak or opposing count is not a refusal. Positioning, funding
-   and open interest never vote. The count is conviction, not a size multiplier.
+   reports them; a weak or opposing count is not a refusal. Funding and open
+   interest never vote. The count is conviction, not a size multiplier.
 4. Only a stop the round trip cannot pay for (a cost ratio above 1.0) is
    refused. A cost above the configured 0.35 is a card warning, not a rule.
 5. An opposing channel is opposition, not a veto. Do not propose text that says

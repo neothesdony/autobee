@@ -1766,14 +1766,12 @@ impl autobees::agent::workers::WorkerService for NeutralWorkers {
     }
 }
 
-/// price-structure supports a long (a washed-out setup), positioning supports a
-/// long (open interest rising), and the flow channel is bearish —
-/// `news_sentiment` is signed directly, so -1 is bearish and supports a
-/// SHORT, which is what opposes this long. Two channels agree, one opposes.
-struct TwoAgreeOneOpposes;
+/// price-structure supports a long (a washed-out setup) and the flow channel
+/// is bullish. Two channels agree; no channel opposes.
+struct TwoAgreeingChannels;
 
 #[async_trait]
-impl autobees::agent::workers::WorkerService for TwoAgreeOneOpposes {
+impl autobees::agent::workers::WorkerService for TwoAgreeingChannels {
     async fn spawn(
         &self,
         spec: autobees::agent::workers::WorkerSpec,
@@ -1802,11 +1800,10 @@ impl autobees::agent::workers::WorkerService for TwoAgreeOneOpposes {
     }
 }
 
-/// Two channels agreeing and one opposing must NOT be refused. This is the
-/// defect being fixed: under the signed sum the opposing channel destroyed
-/// one agreeing channel and the trade was refused as too weak.
+/// Two channels agreeing must not be refused. The execution path never reads
+/// the tally; the order stands at the Queen's size.
 #[tokio::test]
-async fn two_agreeing_channels_and_one_opposing_still_open() {
+async fn two_agreeing_channels_still_open() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -1823,7 +1820,7 @@ async fn two_agreeing_channels_and_one_opposing_still_open() {
         exec.clone(),
         true,
     )
-    .with_workers(Arc::new(TwoAgreeOneOpposes));
+    .with_workers(Arc::new(TwoAgreeingChannels));
 
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
@@ -1857,7 +1854,7 @@ async fn quorum_clamp_keeps_a_valid_order_at_the_venue_minimum() {
         exec.clone(),
         true,
     )
-    .with_workers(Arc::new(TwoAgreeOneOpposes));
+    .with_workers(Arc::new(TwoAgreeingChannels));
 
     queen
         .cycle(&MinNotionalVenue(Decimal::from(50)), Decimal::from(1_000))
@@ -2697,8 +2694,8 @@ async fn an_oversold_coin_in_a_downtrend_supports_the_long() {
         1,
         "an oversold coin in a downtrend must support the long"
     );
-    // price-structure (setup +1), positioning (funding -1 -> +1) and flow
-    // (+1) all support the long: three channels, so the Queen's full size.
+    // price-structure (setup +1) and flow (+1) both support the long: two
+    // channels, and the Queen's size is final.
     assert_eq!(orders[0].notional, Decimal::from(100));
 }
 

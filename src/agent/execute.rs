@@ -240,24 +240,10 @@ impl QueenLoop {
             };
 
             let intent = planned.clone();
-            // Quorum sizing: new risk follows channel agreement. Closes and
-            // trims are never clamped.
+            // The Queen's size is final: channel agreement is on her card and
+            // never clamps, scales, or refuses an order here. Closes and trims
+            // are no different.
             //
-            // The fan-out senses one coin per cycle, so a coin that was not
-            // sensed this cycle has no memos at all. "Uncovered" is not the
-            // same as "neutral": opening new risk on a coin with no evidence
-            // at all would size it at the Queen's full number, while the same
-            // coin on a sensed cycle is sized down. That makes the size of a
-            // trade depend on which coin happened to be rotated this cycle.
-            // New risk therefore requires evidence, and an unsensed coin is
-            // held rather than sized up.
-            //
-            // A coin that WAS sensed but whose every channel failed is also
-            // held: there is no evidence to size it on, and the Queen's full
-            // number is the largest size there is.
-            //
-            // With no worker service at all there is no sensing to speak of,
-            // so the quorum does not apply.
             // A live engine whose book has not been reconciled does not know
             // what it holds, so it cannot know what new risk it can carry. An
             // unreconciled book is not an opinion about the trade, and it is

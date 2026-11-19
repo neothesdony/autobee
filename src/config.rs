@@ -184,7 +184,7 @@ pub struct Config {
     /// Sense the whole watchlist every cycle instead of rotating one coin.
     pub agent_sense_watchlist: bool,
     /// Cap on sensed coins per cycle (watchlist ∪ holdings ∪ scan shortlist),
-    /// so a top-10 auto watchlist cannot fan out 30 workers.
+    /// so a top-10 auto watchlist cannot fan out 20 workers.
     pub agent_sense_coins: usize,
     /// How much of paper's calibration record a live decision keeps hearing,
     /// forever. Zero restores the old live-only behaviour exactly.

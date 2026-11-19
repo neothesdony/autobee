@@ -2,12 +2,7 @@ use autobees::agent::channels::{Channel, coin_channels, spec_for};
 
 #[test]
 fn every_channel_has_a_spec() {
-    for channel in [
-        Channel::PriceStructure,
-        Channel::Positioning,
-        Channel::Flow,
-        Channel::SelfReview,
-    ] {
+    for channel in [Channel::PriceStructure, Channel::Flow] {
         let spec = spec_for(channel, "BTCUSDT");
         assert_ne!(spec.name, "");
         assert_ne!(spec.question, "");
@@ -24,12 +19,7 @@ fn every_channel_has_a_spec() {
 
 #[test]
 fn channel_tools_are_read_only() {
-    for channel in [
-        Channel::PriceStructure,
-        Channel::Positioning,
-        Channel::Flow,
-        Channel::SelfReview,
-    ] {
+    for channel in [Channel::PriceStructure, Channel::Flow] {
         for tool in spec_for(channel, "BTCUSDT").tools {
             assert!(!tool.is_write(), "{channel:?} pulls a write tool");
         }
@@ -83,10 +73,11 @@ fn the_price_structure_channel_does_not_report_range_pos_1h() {
 }
 
 #[test]
-fn coin_channels_excludes_self_review() {
+fn coin_channels_are_price_structure_and_flow() {
     let channels = coin_channels();
-    assert_eq!(channels.len(), 3);
-    assert!(!channels.contains(&Channel::SelfReview));
+    assert_eq!(channels.len(), 2);
+    assert!(channels.contains(&Channel::PriceStructure));
+    assert!(channels.contains(&Channel::Flow));
 }
 
 use std::collections::HashMap;
@@ -168,8 +159,8 @@ async fn collect_runs_every_spec_with_bounded_concurrency() {
     let ctx = ctx_for(&memory, &ledger, &marks);
     let specs = vec![
         spec_for(Channel::PriceStructure, "BTCUSDT"),
-        spec_for(Channel::Positioning, "BTCUSDT"),
         spec_for(Channel::Flow, "BTCUSDT"),
+        spec_for(Channel::PriceStructure, "ETHUSDT"),
     ];
 
     let memos = collect(&FakeWorkers, &specs, 1, &ctx).await;
@@ -252,32 +243,6 @@ fn memo(name: &str, coin: &str, numbers: &[(&str, f64)]) -> WorkerMemo {
         confidence: 1.0,
         ..Default::default()
     }
-}
-
-#[test]
-fn self_review_reads_calibration_not_the_journal() {
-    let spec = spec_for(Channel::SelfReview, "");
-    assert!(spec.question.contains("calibration"), "{}", spec.question);
-    assert!(
-        spec.question.contains("Do not restate"),
-        "{}",
-        spec.question
-    );
-    assert!(
-        !spec.question.contains("perception"),
-        "the self-review must not summarize perception: {}",
-        spec.question
-    );
-    assert!(
-        spec.tools.iter().any(|tool| tool.as_str() == "calibration"),
-        "{:?}",
-        spec.tools
-    );
-    assert!(
-        !spec.tools.iter().any(|tool| tool.as_str() == "history"),
-        "the self-review must not read the journal: {:?}",
-        spec.tools
-    );
 }
 
 #[test]
