@@ -140,7 +140,9 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
             cost        TEXT NOT NULL DEFAULT '0',
             duration_ms INTEGER NOT NULL DEFAULT 0,
             actions     INTEGER NOT NULL DEFAULT 0,
-            outcome     TEXT NOT NULL DEFAULT ''
+            outcome     TEXT NOT NULL DEFAULT '',
+            cards       INTEGER NOT NULL DEFAULT 0,
+            coins_inspected INTEGER NOT NULL DEFAULT 0
         );",
     )?;
 
@@ -204,6 +206,18 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
     ] {
         add_column_if_missing(conn, table, column, definition)?;
     }
+
+    // A cycle row says how much of the board its turn read. `cards` is the
+    // board it was shown; `coins_inspected` is the distinct coins it asked a
+    // tool about. A row written before these columns existed has no coverage
+    // to report, so zero is the honest default rather than a later count.
+    add_column_if_missing(conn, "queen_cycles", "cards", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(
+        conn,
+        "queen_cycles",
+        "coins_inspected",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
 
     // A prior-cycle memo injected into the prompt must say which coin it is
     // about; without this column the block mixes coins with no attribution.
@@ -444,5 +458,40 @@ mod tests {
             )
             .unwrap();
         assert_eq!(coin, "");
+    }
+
+    #[test]
+    fn an_old_cycles_table_gains_the_coverage_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE queen_cycles (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                mode        TEXT NOT NULL DEFAULT 'paper',
+                ts          INTEGER NOT NULL,
+                tokens      INTEGER NOT NULL DEFAULT 0,
+                cost        TEXT NOT NULL DEFAULT '0',
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                actions     INTEGER NOT NULL DEFAULT 0,
+                outcome     TEXT NOT NULL DEFAULT ''
+            );
+            INSERT INTO queen_cycles (mode, ts, outcome) VALUES ('paper', 1, 'hold');",
+        )
+        .unwrap();
+
+        create_schema(&conn).unwrap();
+
+        assert!(column_exists(&conn, "queen_cycles", "cards").unwrap());
+        assert!(column_exists(&conn, "queen_cycles", "coins_inspected").unwrap());
+        // A row written before the columns existed has no coverage to report.
+        // Zero is the honest value, not the card count of a later cycle.
+        let (cards, coins): (i64, i64) = conn
+            .query_row(
+                "SELECT cards, coins_inspected FROM queen_cycles WHERE ts = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cards, 0);
+        assert_eq!(coins, 0);
     }
 }

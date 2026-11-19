@@ -29,7 +29,7 @@ use crate::agent::reconciler::{Reconciler, ReconcilerContext};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
-use crate::agent::types::{Action, QueenDecision, QueenIntent};
+use crate::agent::types::{Action, Coverage, QueenDecision, QueenIntent};
 use crate::agent::validate::{VenueView, partition_actions, partition_invalid};
 use crate::alerts;
 use crate::archive::Archive;
@@ -67,6 +67,14 @@ pub trait DecisionMaker: Send + Sync {
     /// ignores the override so non-LLM makers stay inert.
     async fn decide_under(&self, ctx: &ToolCtx<'_>, _playbook: &str) -> QueenDecision {
         self.decide(ctx).await
+    }
+
+    /// What the last `decide*` call examined. The default reports nothing,
+    /// which is honest for a maker that reads no tools. A maker that does
+    /// read tools reports the coins it asked about, so the cycle row can show
+    /// how much of the board the turn actually covered.
+    fn last_coverage(&self) -> Coverage {
+        Coverage::default()
     }
 
     /// Propose a new playbook body at evolution cadence. `None` disables
@@ -254,6 +262,10 @@ pub struct QueenLoop {
     pub market_updated_at: Arc<std::sync::atomic::AtomicI64>,
     /// Monotonic decision-cycle counter; drives the fan-out coin rotation.
     pub cycle_count: AtomicU64,
+    /// What the last cycle examined: the board it was shown and the coins it
+    /// read. Written by `cycle_with`, read by the runner for the cycle row,
+    /// and never a trade gate.
+    pub last_coverage: std::sync::Mutex<Coverage>,
     /// Owner pause. Stops new decisions; the exit guard keeps running.
     pub paused: Arc<AtomicBool>,
     /// Owner flatten request, consumed by the guard loop.
@@ -365,6 +377,7 @@ impl QueenLoop {
             last_scheduled_review_at: AtomicI64::new(now),
             market_updated_at: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             cycle_count: AtomicU64::new(0),
+            last_coverage: std::sync::Mutex::new(Coverage::default()),
             paused: Arc::new(AtomicBool::new(false)),
             flatten: Arc::new(tokio::sync::Notify::new()),
             reconcile_due: AtomicBool::new(false),
@@ -828,12 +841,28 @@ impl QueenLoop {
         self.cycle_with(venue, margin, false).await
     }
 
+    /// What the last completed cycle examined. Empty before the first cycle
+    /// and after an early return that never reached the model turn.
+    #[must_use]
+    pub fn last_coverage(&self) -> Coverage {
+        self.last_coverage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub async fn cycle_with(
         &self,
         venue: &dyn VenueView,
         margin: Decimal,
         scheduled_review: bool,
     ) -> QueenDecision {
+        // Every cycle starts with no coverage claimed. An early return must
+        // not leave the previous turn's board standing as this one's.
+        *self
+            .last_coverage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Coverage::default();
         if !self.cfg.agent_enabled {
             tracing::debug!("queen cycle skipped: agent disabled");
             return QueenDecision::hold("agent disabled");
@@ -1043,6 +1072,17 @@ impl QueenLoop {
             };
             self.maker.decide_with(&ctx, &cards).await
         };
+        // The board was shown; the coins are what the maker actually read.
+        // Recorded together so a turn that saw ten cards and read one is a
+        // number on the row, not an inference from its prose.
+        {
+            let mut coverage = self
+                .last_coverage
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            coverage.cards = cards.len();
+            coverage.coins = self.maker.last_coverage().coins;
+        }
         tracing::debug!(
             cycle = round,
             cards = cards.len(),
@@ -2161,6 +2201,7 @@ impl QueenLoop {
                             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                             decision.actions.len(),
                             outcome,
+                            &self.last_coverage(),
                         );
                     } else {
                         // Keep the board live between wakes: marks, funding,

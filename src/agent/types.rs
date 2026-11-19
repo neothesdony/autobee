@@ -82,6 +82,36 @@ impl QueenDecision {
     }
 }
 
+/// What one decision turn examined: the board it was shown and the coins it
+/// asked a tool about.
+///
+/// Telemetry only. It says how much of the board a turn actually read, so a
+/// cycle that saw ten cards and read one coin is visible instead of inferred
+/// from the rationale. Nothing in the execution path reads it, and a maker
+/// that does not track coverage reports the empty default honestly.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Coverage {
+    /// Recommendation cards the turn was shown.
+    pub cards: usize,
+    /// Distinct coins the turn asked a tool about, in first-seen order.
+    pub coins: Vec<String>,
+}
+
+impl Coverage {
+    /// Record one coin once, keeping the order it was first read in.
+    pub fn note(&mut self, coin: &str) {
+        if !coin.is_empty() && !self.coins.iter().any(|seen| seen == coin) {
+            self.coins.push(coin.to_string());
+        }
+    }
+
+    /// How many distinct coins the turn read.
+    #[must_use]
+    pub fn inspected(&self) -> usize {
+        self.coins.len()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueenIntent {
     pub action: Action,

@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::agent::tools::{ToolCtx, ToolName, call_named};
-use crate::agent::types::QueenDecision;
+use crate::agent::types::{Coverage, QueenDecision};
 use crate::archive::Archive;
 use crate::config::ReasoningEffort;
 
@@ -509,6 +509,10 @@ pub struct ChatToolBrain<T: ChatTransport> {
     used_cost: Mutex<Decimal>,
     /// A hard ceiling on `used_tokens`. `None` means no ceiling.
     token_budget: Option<u64>,
+    /// The distinct coins the last turn asked a tool about. Reset at the
+    /// start of every turn and read after it; the model never sets it. The
+    /// board count is the loop's, not the brain's.
+    coverage: Mutex<Coverage>,
 }
 
 impl<T: ChatTransport> ChatToolBrain<T> {
@@ -523,6 +527,7 @@ impl<T: ChatTransport> ChatToolBrain<T> {
             budget_stopped: AtomicBool::new(false),
             used_cost: Mutex::new(Decimal::ZERO),
             token_budget: None,
+            coverage: Mutex::new(Coverage::default()),
         }
     }
 
@@ -640,9 +645,45 @@ impl<T: ChatTransport> ChatToolBrain<T> {
         response.content
     }
 
+    /// The coins the last turn asked a tool about.
+    #[must_use]
+    pub fn last_coverage(&self) -> Coverage {
+        self.coverage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Note the coin a tool call is about. The argument is the only place a
+    /// coin is named, so the read is the request, not its success: a failed
+    /// fetch still means the turn tried to look at that coin.
+    fn note_coin(&self, arguments: &Value) {
+        let Some(coin) = arguments.get("coin").and_then(Value::as_str) else {
+            return;
+        };
+        self.coverage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .note(coin);
+    }
+
     /// Run until a final JSON decision or the step budget is exhausted.
     /// A model that never concludes holds; it never guesses a trade.
     pub async fn run(
+        &self,
+        session: &mut Session,
+        budget: Budget,
+        ctx: &ToolCtx<'_>,
+    ) -> QueenDecision {
+        // A fresh turn: last turn's coverage must not leak into this one.
+        *self
+            .coverage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Coverage::default();
+        self.run_tracked(session, budget, ctx).await
+    }
+
+    async fn run_tracked(
         &self,
         session: &mut Session,
         budget: Budget,
@@ -769,6 +810,7 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                         "brain tool call"
                     );
                     let result = if allowed {
+                        self.note_coin(&call.arguments);
                         match call_named(&call.name, call.arguments.clone(), ctx).await {
                             Ok(out) => out.0,
                             Err(err) => serde_json::json!({

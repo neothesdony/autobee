@@ -1717,6 +1717,10 @@ pub struct CycleRow {
     pub duration_ms: u64,
     pub actions: usize,
     pub outcome: String,
+    /// Recommendation cards the turn was shown.
+    pub cards: usize,
+    /// Distinct coins the turn asked a tool about.
+    pub coins_inspected: usize,
 }
 
 impl Memory {
@@ -1729,11 +1733,13 @@ impl Memory {
         duration_ms: u64,
         actions: usize,
         outcome: &str,
+        coverage: &crate::agent::types::Coverage,
     ) -> rusqlite::Result<i64> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_cycles (mode, ts, tokens, cost, duration_ms, actions, outcome)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO queen_cycles
+                (mode, ts, tokens, cost, duration_ms, actions, outcome, cards, coins_inspected)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 self.mode,
                 now(),
@@ -1742,6 +1748,8 @@ impl Memory {
                 i64::try_from(duration_ms).unwrap_or(i64::MAX),
                 i64::try_from(actions).unwrap_or(i64::MAX),
                 outcome,
+                i64::try_from(coverage.cards).unwrap_or(i64::MAX),
+                i64::try_from(coverage.inspected()).unwrap_or(i64::MAX),
             ],
         )?;
         let id = conn.last_insert_rowid();
@@ -1752,6 +1760,8 @@ impl Memory {
             duration_ms,
             actions,
             outcome,
+            cards = coverage.cards,
+            coins_inspected = coverage.inspected(),
             "cycle recorded"
         );
         Ok(id)
@@ -1760,7 +1770,7 @@ impl Memory {
     pub fn recent_cycles(&self, n: usize) -> rusqlite::Result<Vec<CycleRow>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT ts, tokens, cost, duration_ms, actions, outcome
+            "SELECT ts, tokens, cost, duration_ms, actions, outcome, cards, coins_inspected
              FROM queen_cycles WHERE mode = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(
@@ -1770,6 +1780,8 @@ impl Memory {
                 let cost: String = row.get(2)?;
                 let duration_ms: i64 = row.get(3)?;
                 let actions: i64 = row.get(4)?;
+                let cards: i64 = row.get(6)?;
+                let coins: i64 = row.get(7)?;
                 Ok(CycleRow {
                     ts: row.get(0)?,
                     tokens: u64::try_from(tokens).unwrap_or(0),
@@ -1777,6 +1789,8 @@ impl Memory {
                     duration_ms: u64::try_from(duration_ms).unwrap_or(0),
                     actions: usize::try_from(actions).unwrap_or(0),
                     outcome: row.get(5)?,
+                    cards: usize::try_from(cards).unwrap_or(0),
+                    coins_inspected: usize::try_from(coins).unwrap_or(0),
                 })
             },
         )?;
@@ -2069,7 +2083,16 @@ mod tests {
             .record_decision(&crate::agent::types::QueenDecision::hold("paper"))
             .unwrap();
         paper.bump_tool("klines", true).unwrap();
-        paper.record_cycle(10, Decimal::ZERO, 5, 1, "ok").unwrap();
+        paper
+            .record_cycle(
+                10,
+                Decimal::ZERO,
+                5,
+                1,
+                "ok",
+                &crate::agent::types::Coverage::default(),
+            )
+            .unwrap();
         paper.set_meta_mode("shadow-test", "paper").unwrap();
 
         assert_eq!(live.open_theses().unwrap().len(), 0);

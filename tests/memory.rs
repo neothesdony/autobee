@@ -1,4 +1,5 @@
 use autobees::agent::memory::{Memory, Playbook, PlaybookReview, Thesis};
+use autobees::agent::types::Coverage;
 use rust_decimal::Decimal;
 use tempfile::tempdir;
 
@@ -572,7 +573,17 @@ fn standing_thesis_is_the_newest_flat_tagged_thesis() {
 fn a_cycle_cost_row_round_trips() {
     let memory = Memory::in_memory().unwrap();
     memory
-        .record_cycle(1234, Decimal::new(42, 2), 900, 2, "act")
+        .record_cycle(
+            1234,
+            Decimal::new(42, 2),
+            900,
+            2,
+            "act",
+            &Coverage {
+                cards: 10,
+                coins: vec!["BTCUSDT".into()],
+            },
+        )
         .unwrap();
 
     let rows = memory.recent_cycles(1).unwrap();
@@ -583,6 +594,11 @@ fn a_cycle_cost_row_round_trips() {
     assert_eq!(rows[0].duration_ms, 900);
     assert_eq!(rows[0].actions, 2);
     assert_eq!(rows[0].outcome, "act");
+    // The board the turn was shown and how many coins it actually read. A
+    // cycle that saw ten rows and read one is the pattern this row exists to
+    // make visible.
+    assert_eq!(rows[0].cards, 10);
+    assert_eq!(rows[0].coins_inspected, 1);
 }
 
 #[test]

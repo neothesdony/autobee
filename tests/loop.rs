@@ -8,7 +8,7 @@ use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::{Memory, Playbook, Thesis};
 use autobees::agent::perception::{ChoiceOutcome, FakeJudge};
 use autobees::agent::tools::ToolCtx;
-use autobees::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
+use autobees::agent::types::{Action, Coverage, EdgeClass, QueenDecision, QueenIntent, Side};
 use autobees::agent::validate::VenueView;
 use autobees::exchange::types::{
     Candle, ExchangeError, Executor, Fill, Funding, Instrument, MarketApi, OrderReq, Ticker,
@@ -27,8 +27,24 @@ impl DecisionMaker for FakeMaker {
     }
 }
 
-struct QueueMaker(Mutex<VecDeque<QueenDecision>>);
+/// A maker that reports what it read, the way the real brain does.
+struct CoveredMaker {
+    decision: QueenDecision,
+    coverage: Coverage,
+}
 
+#[async_trait]
+impl DecisionMaker for CoveredMaker {
+    async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+        self.decision.clone()
+    }
+
+    fn last_coverage(&self) -> Coverage {
+        self.coverage.clone()
+    }
+}
+
+struct QueueMaker(Mutex<VecDeque<QueenDecision>>);
 #[async_trait]
 impl DecisionMaker for QueueMaker {
     async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
@@ -307,6 +323,34 @@ fn build(
     // mark with an age, and the age is only meaningful once the feed ticked.
     queen.note_marks_now();
     queen
+}
+
+#[tokio::test]
+async fn the_cycle_reports_its_board_and_the_coins_it_read() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let maker = CoveredMaker {
+        decision: QueenDecision::hold("no edge"),
+        // A maker cannot claim a board: the loop counts the cards it built.
+        // Its coins are what it actually read.
+        coverage: Coverage {
+            cards: 99,
+            coins: vec!["BTCUSDT".into(), "ETHUSDT".into()],
+        },
+    };
+    let queen = build(memory, Box::new(maker), Arc::new(NoopExec), true);
+
+    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+
+    let coverage = queen.last_coverage();
+    assert_eq!(
+        coverage.coins,
+        vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()],
+        "the coins the turn read reach the cycle"
+    );
+    assert_eq!(
+        coverage.cards, 0,
+        "the loop's board count wins over the maker's claim"
+    );
 }
 
 #[tokio::test]

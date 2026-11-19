@@ -13,7 +13,7 @@ use crate::agent::perception::HttpJudge;
 use crate::agent::playbook_review::{BrainAnalyzer, PlaybookAnalyzer};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::{ToolCtx, ToolName};
-use crate::agent::types::QueenDecision;
+use crate::agent::types::{Coverage, QueenDecision};
 use crate::agent::validate::VenueView;
 use crate::archive::Archive;
 use crate::config::Config;
@@ -140,6 +140,10 @@ impl DecisionMaker for BrainMaker {
             "brain prompt assembled"
         );
         self.run_with_system(ctx, system).await
+    }
+
+    fn last_coverage(&self) -> Coverage {
+        self.brain.last_coverage()
     }
 
     async fn propose_playbook(&self, ctx: &ToolCtx<'_>) -> Option<String> {
@@ -320,7 +324,9 @@ Your 15m read is one
 reading on the card, not a second opinion.
 6. Do not open a coin you already hold on the opposite side. Close it first.
 7. Scan the universe for edges beyond your holdings; do not concentrate in one
-   name when other coins offer a separate, stated edge.
+   name when other coins offer a separate, stated edge. A macro "no edge" hold
+   must name the board rows you inspected: a conclusion drawn from one coin is
+   not a reading of the book.
 8. Hold action: one hold with coin plus stop_px and/or take_profit_px, and no
    size_usd. A hold never opens a position. To change nothing, use empty actions.
 9. stop_px and take_profit_px are absolute prices, not percentages. On an open,
@@ -764,6 +770,19 @@ mod tests {
         assert!(system.contains("does not scale size by reading count"));
         assert!(system.contains("is a lean, not a screen"));
         assert!(system.contains("Confidence is recorded, never a veto"));
+    }
+
+    #[test]
+    fn the_system_prompt_demands_board_coverage_for_a_hold() {
+        let system = system_prompt(false);
+        assert!(
+            system.contains("must name the board rows you inspected"),
+            "a hold drawn from one coin must say so: {system}"
+        );
+        assert!(
+            system.contains("a conclusion drawn from one coin"),
+            "the prompt must say why one coin is not the book: {system}"
+        );
     }
 
     #[test]

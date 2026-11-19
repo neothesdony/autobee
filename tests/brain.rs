@@ -172,6 +172,59 @@ async fn tool_loop_runs_and_concludes() {
 }
 
 #[tokio::test]
+async fn the_turn_reports_the_coins_it_asked_about() {
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
+    let call = |id: &str, coin: &str| ToolCall {
+        id: id.into(),
+        name: "market".into(),
+        arguments: json!({"coin": coin, "tf": "15m", "n": 10}),
+    };
+    let transport = FakeTransport {
+        responses: Mutex::new(VecDeque::from(vec![
+            ChatResponse {
+                content: None,
+                tool_calls: vec![call("call-1", "BTCUSDT")],
+                usage: Usage::default(),
+            },
+            ChatResponse {
+                content: None,
+                tool_calls: vec![call("call-2", "ETHUSDT")],
+                usage: Usage::default(),
+            },
+            // A second read of the same coin is still one coin inspected.
+            ChatResponse {
+                content: None,
+                tool_calls: vec![call("call-3", "BTCUSDT")],
+                usage: Usage::default(),
+            },
+            ChatResponse {
+                content: Some(final_json()),
+                tool_calls: Vec::new(),
+                usage: Usage::default(),
+            },
+        ])),
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let brain = ChatToolBrain::new(transport, Vec::new());
+    let mut session = Session::default();
+
+    let decision = brain.run(&mut session, Budget { steps: 6 }, &ctx).await;
+
+    assert_eq!(decision.actions.len(), 1);
+    let coverage = brain.last_coverage();
+    assert_eq!(
+        coverage.coins,
+        vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()],
+        "first-seen order, deduplicated"
+    );
+    assert_eq!(coverage.inspected(), 2);
+}
+
+#[tokio::test]
 async fn step_limit_yields_hold() {
     let memory = Memory::in_memory().unwrap();
     let ledger = Ledger::default();
