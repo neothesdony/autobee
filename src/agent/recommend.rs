@@ -237,6 +237,17 @@ fn build_card(
             hundredths(volume_ratio_15m),
         ));
     }
+    // A confirmed reclaim is a LONG structure reading: higher lows, a close
+    // above the EMA20, and volume behind them. Against a short card it is
+    // opposition, and the card used to print `reclaim 1` on its own line
+    // while calling the readings unanimous.
+    if side == Some(Side::Short) && reclaim == Some(true) {
+        reasons.push(format!(
+            "reclaim confirmed against a short (hl={}, vol={})",
+            count(higher_lows_15m),
+            hundredths(volume_ratio_15m),
+        ));
+    }
     if code_setup == Some(-1.0) {
         reasons.push(format!("1h RSI {}", tenths(row.rsi_1h)));
     }
@@ -323,7 +334,7 @@ pub fn render(cards: &[RecommendationCard]) -> String {
         if card.side.is_some() {
             out.push_str("\n  why: ");
             if card.reasons.is_empty() {
-                out.push_str("all readings agree on this side");
+                out.push_str("no counter-reading printed");
             } else {
                 out.push_str(&card.reasons.join("; "));
             }

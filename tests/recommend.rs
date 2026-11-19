@@ -221,6 +221,52 @@ fn the_xrp_card_names_the_overbought_short_and_the_breakout() {
 }
 
 #[test]
+fn a_confirmed_reclaim_is_opposition_on_a_short_card() {
+    // The 2026-11-19 XRPUSDT shape: a SHORT card whose 15m reclaim confirmed
+    // (hl 2, vol 1.86). The card printed the confirmed reclaim and still said
+    // "all readings agree", which is the opposite of what the bar said.
+    let memos = vec![memo(
+        "structure-15m",
+        "XRPUSDT",
+        &[
+            ("reclaim", 1.0),
+            ("higher_lows", 2.0),
+            ("volume_ratio", 1.86),
+        ],
+    )];
+    let card = build_cards(
+        &[tape("XRPUSDT", 61.6, 0.59)],
+        &memos,
+        &[],
+        &[rec("XRPUSDT", Some(Side::Short), 0.88)],
+        0.35,
+    )
+    .remove(0);
+
+    assert_eq!(card.readings.reclaim, Some(true));
+    assert!(
+        card.reasons
+            .iter()
+            .any(|reason| reason.contains("reclaim confirmed against a short")),
+        "{:?}",
+        card.reasons
+    );
+    let line = render(std::slice::from_ref(&card));
+    assert!(!line.contains("all readings agree"), "{line}");
+    assert!(line.contains("reclaim confirmed against a short"), "{line}");
+}
+
+/// An empty `reasons` list means no counter-reading was computable. It is not
+/// the same as both channels agreeing, and the card must not say it is.
+#[test]
+fn a_side_without_a_counter_reading_does_not_claim_agreement() {
+    let card = card_with_side(Side::Short);
+    let line = render(std::slice::from_ref(&card));
+    assert!(!line.contains("all readings agree"), "{line}");
+    assert!(line.contains("why: no counter-reading printed"), "{line}");
+}
+
+#[test]
 fn a_missing_15m_reading_is_unknown_not_confirmed() {
     let card = card_without_15m();
     assert_eq!(card.readings.reclaim, None);
