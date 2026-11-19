@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -39,6 +39,12 @@ use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
 use crate::market::trend_cal::TrendCalCache;
 use crate::snapshot::Snapshot;
+
+/// How many new watched-coin headlines in one feed refresh count as a burst.
+///
+/// A single routine headline is not a reason to run a decision; a handful
+/// arriving together usually means an event the lead-title check cannot see.
+const NEWS_BURST: usize = 3;
 
 #[async_trait]
 pub trait DecisionMaker: Send + Sync {
@@ -1853,7 +1859,10 @@ impl QueenLoop {
         let mut last_marks: HashMap<String, Decimal> = HashMap::new();
         let mut last_funding: HashMap<String, Decimal> = HashMap::new();
         let mut last_candle: HashMap<String, i64> = HashMap::new();
-        let mut last_news_key: Option<String> = None;
+        // The titles in the previous feed refresh, not a key made from the
+        // feed's length: see the news trigger below. `None` seeds the set on
+        // the first tick after boot without firing.
+        let mut last_news_titles: Option<HashSet<String>> = None;
 
         loop {
             tokio::select! {
@@ -2046,27 +2055,52 @@ impl QueenLoop {
                     }
 
                     // Material news on a watched coin.
+                    //
+                    // The feed is a rolling snapshot, so "new" means a title
+                    // that was not in the previous snapshot — not a change in
+                    // the feed's length or lead title. With eleven feeds and
+                    // a 15-minute cache those change on every refresh, which
+                    // made this a refresh timer that happened to run a
+                    // decision. A new title must also name a watched coin and
+                    // either carry an event term or arrive in a burst; routine
+                    // commentary is left to the 15m close.
                     if let Some(news) = &self.news {
                         let items = news.headlines().await;
-                        if let Some(first) = items.first() {
-                            let key = format!("{}:{}", items.len(), first.title);
-                            let changed =
-                                last_news_key.as_ref().is_some_and(|prev| *prev != key);
-                            if changed
-                                && items.iter().any(|h| {
-                                    watched.iter().any(|coin| {
-                                        crate::market::rss_news::mentions(&h.title, coin)
+                        // A failed fetch returns an empty feed. Keeping the old
+                        // snapshot on an empty read means the next good refresh
+                        // does not see the whole feed as new.
+                        if !items.is_empty() {
+                            if let Some(previous) = &last_news_titles {
+                                let fresh: Vec<&str> = items
+                                    .iter()
+                                    .map(|headline| headline.title.as_str())
+                                    .filter(|title| !previous.contains(*title))
+                                    .filter(|title| {
+                                        watched.iter().any(|coin| {
+                                            crate::market::rss_news::mentions(title, coin)
+                                        })
                                     })
-                                })
-                            {
-                                tracing::debug!(
-                                    items = items.len(),
-                                    first = %crate::redact::redact(&first.title),
-                                    "trigger: material news"
-                                );
-                                due = true;
+                                    .collect();
+                                let material =
+                                    fresh.iter().filter(|t| triggers::material_headline(t)).count();
+                                if material > 0 || fresh.len() >= NEWS_BURST {
+                                    tracing::debug!(
+                                        new = fresh.len(),
+                                        material,
+                                        first = %crate::redact::redact(
+                                            fresh.first().copied().unwrap_or("")
+                                        ),
+                                        "trigger: material news"
+                                    );
+                                    due = true;
+                                }
                             }
-                            last_news_key = Some(key);
+                            last_news_titles = Some(
+                                items
+                                    .iter()
+                                    .map(|headline| headline.title.clone())
+                                    .collect(),
+                            );
                         }
                     }
 

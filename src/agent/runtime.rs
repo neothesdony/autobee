@@ -329,11 +329,12 @@ reading on the card, not a second opinion.
    it does not close at take_profit_px. Return a close or trim when the mark
    reaches your target.
 10. Confidence is recorded, never a veto. The card states Laya's direction
-    over the next hour, averaged over both option orders. Its probability is
-    withheld until it is calibrated against realised outcomes: on the record so
-    far a higher stated probability predicted a *lower* hit rate, so the label
-    is a direction, not a measured edge. A direction that disagrees with the
-    code's readings is a lean, not a screen.
+    over the next hour only when both option orders named it; when they
+    disagree or the lead is thin the card says HOLD. Its probability is
+    withheld until it is calibrated against realised outcomes: on the record
+    so far a higher stated probability predicted a *lower* hit rate, so the
+    label is a direction, not a measured edge. A direction that disagrees with
+    the code's readings is a lean, not a screen.
 11. {{LEVERAGE_RULE}}
 
 EVIDENCE

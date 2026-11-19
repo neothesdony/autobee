@@ -329,11 +329,13 @@ async fn gate_does_not_skip_a_scheduled_review() {
 }
 
 /// The confirm call is what makes a skip a reading rather than a coincidence.
-/// The same state, encoded the other way round, must also say `HOLD`.
+/// A `HOLD` named in both option orders is a candidate; the same state, with
+/// its lists and its options reversed, must also say `HOLD`.
 #[tokio::test]
 async fn a_skip_needs_both_encodings_to_agree() {
     let calls = Arc::new(AtomicUsize::new(0));
     let scripted = Arc::new(SeqJudge::new(vec![
+        Ok(choice("HOLD", 0.95)),
         Ok(choice("HOLD", 0.95)),
         Ok(choice("LONG", 0.75)),
     ]));
@@ -346,11 +348,12 @@ async fn a_skip_needs_both_encodings_to_agree() {
         1,
         "an unconfirmed hold must reach the deep loop"
     );
-    assert_eq!(scripted.asked(), 2, "the probe must have been asked");
+    assert_eq!(scripted.asked(), 3, "two per-coin orders, then one confirm");
     assert_eq!(
         scripted.seen(),
         vec![
             vec!["LONG".to_string(), "SHORT".to_string(), "HOLD".to_string()],
+            vec!["HOLD".to_string(), "SHORT".to_string(), "LONG".to_string()],
             vec!["HOLD".to_string(), "SHORT".to_string(), "LONG".to_string()],
         ],
         "the confirm asks the same question in the other option order"
@@ -363,6 +366,7 @@ async fn a_failed_confirm_call_does_not_skip() {
     let calls = Arc::new(AtomicUsize::new(0));
     let scripted = Arc::new(SeqJudge::new(vec![
         Ok(choice("HOLD", 0.95)),
+        Ok(choice("HOLD", 0.95)),
         Err("timeout".into()),
     ]));
     let queen = build(scripted.clone(), calls.clone());
@@ -370,6 +374,7 @@ async fn a_failed_confirm_call_does_not_skip() {
     let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
 
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(scripted.asked(), 3, "the confirm was asked and failed");
 }
 
 /// The guard costs one extra encoding, not a confirm: a board with a side is

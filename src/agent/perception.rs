@@ -12,10 +12,14 @@ use crate::agent::recommend::Recommendation;
 use crate::exchange::types::Side;
 use crate::market::rss_news::Headline;
 
-/// The window inside which a LONG/SHORT split is no direction. Small on
-/// purpose: it catches answers that disagree with themselves by rounding, not
-/// a genuine 60/40 lean.
-const DIRECTION_SPLIT: f64 = 0.02;
+/// How far a side must lead the other before it counts as a direction.
+///
+/// The judge is deterministic per (state, option order) — replaying one state
+/// twice returns byte-identical probabilities — so repetition cannot average
+/// noise away. What moves the answer is the presentation: the same state in
+/// the other option order can name the other side. A side is accepted only
+/// when both orders name it and it leads by this much.
+const DIRECTION_MARGIN: f64 = 0.10;
 
 /// One calibrated yes/no judgment.
 #[derive(Debug, Clone, Copy, Default)]
@@ -277,16 +281,18 @@ pub async fn perceive_coin(
     perceive_coin_averaged(judge, &coin, &state.to_json()).await
 }
 
-/// The direction reading for one coin, averaged over both option orders.
+/// The direction reading for one coin, asked in both option orders.
 ///
 /// The guide is explicit that option order moves the answer on every published
-/// checkpoint, so one reading is one sample of a position effect as much as of
-/// the market. Asking both orders and averaging the probability map is the
-/// cheapest countermeasure: two local calls, one forecast.
+/// checkpoint, and replaying a state here showed it can move it all the way to
+/// the other side. The judge is deterministic, so asking the same order again
+/// returns the same answer: the second call is a second *encoding*, not a
+/// second sample.
 ///
-/// Both calls must answer. A single reading averaged with a failure would be
-/// the one order that happened to answer, which is exactly the bias this is
-/// meant to remove; a failed pair is no judgement.
+/// A side therefore survives only when both orders name it (see
+/// [`recommendation_from_pair`]); anything else is `HOLD`. Both calls must
+/// answer: one encoding alone is exactly the presentation effect this is meant
+/// to remove, so a failed pair is no judgement.
 pub async fn perceive_coin_averaged(
     judge: &dyn Judge,
     coin: &str,
@@ -362,19 +368,28 @@ pub async fn perceive_coin_with(
     }
 }
 
-/// Reduce an order-averaged pair of `choice` answers to one recommendation.
+/// Reduce a pair of option-order encodings to one recommendation.
 ///
-/// The probabilities are averaged label by label; the winner is the label with
-/// the highest mean. A label neither answer offered, or a winner whose mean
-/// probability is missing, is no judgement.
+/// The two answers are two encodings of the same question. The judge is
+/// deterministic — the same state in the same order always returns the same
+/// probabilities — so averaging cannot remove run-to-run noise; there is none.
+/// What it can remove is the presentation effect, and only when the two
+/// presentations agree.
+///
+/// So a side is read only when **both orders name the same side** and that
+/// side leads the other by [`DIRECTION_MARGIN`]. Anything else is `HOLD`: a
+/// side in one order and the other side (or `HOLD`) in the other is an answer
+/// that moved with the wording, which is not a reading of price. The
+/// probabilities are still averaged for the `conviction` number the gate and
+/// the archive read, but the label is never chosen from that average alone.
 fn recommendation_from_pair(
     coin: &str,
     first: &ChoiceOutcome,
     second: &ChoiceOutcome,
 ) -> Option<Recommendation> {
     // Both answers must name labels this question offered.
-    RecommendationLabel::from_choice_label(&first.label)?;
-    RecommendationLabel::from_choice_label(&second.label)?;
+    let forward = RecommendationLabel::from_choice_label(&first.label)?;
+    let reverse = RecommendationLabel::from_choice_label(&second.label)?;
     let mut means: HashMap<&str, f64> = HashMap::new();
     for option in &RECOMMENDATION_OPTIONS {
         let a = first
@@ -389,20 +404,24 @@ fn recommendation_from_pair(
             .unwrap_or(0.0);
         means.insert(option.label, f64::midpoint(a, b));
     }
-    // A split between the two sides is not a direction. The tie window is
-    // deliberately small: it only catches answers that disagree with
-    // themselves by less than a rounding error, not a genuine 60/40 lean.
     let long = means.get("LONG").copied().unwrap_or(0.0);
     let short = means.get("SHORT").copied().unwrap_or(0.0);
     let hold = means.get("HOLD").copied().unwrap_or(0.0);
-    let label = if (long - short).abs() < DIRECTION_SPLIT {
-        RecommendationLabel::Hold
-    } else if long > short && long > hold {
-        RecommendationLabel::Long
-    } else if short > long && short > hold {
-        RecommendationLabel::Short
-    } else {
-        RecommendationLabel::Hold
+    let label = match (forward, reverse) {
+        (RecommendationLabel::Long, RecommendationLabel::Long)
+            if long > hold && long - short >= DIRECTION_MARGIN =>
+        {
+            RecommendationLabel::Long
+        }
+        (RecommendationLabel::Short, RecommendationLabel::Short)
+            if short > hold && short - long >= DIRECTION_MARGIN =>
+        {
+            RecommendationLabel::Short
+        }
+        // Both orders named a side but the averaged margin is thin, or they
+        // named different sides, or only one named a side. A split is not a
+        // direction, and neither is an answer the wording moved.
+        _ => RecommendationLabel::Hold,
     };
     let conviction = means.get(label.as_str()).copied().unwrap_or(0.0);
     Some(Recommendation {
@@ -769,6 +788,55 @@ mod tests {
         assert_eq!(reading.label, "HOLD");
         assert_eq!(reading.side, None);
         assert!(!reading.is_hold(0.7), "a split is not a confirmed hold");
+    }
+
+    /// The presentation, not the price, decided the side. Two orders that name
+    /// opposite sides are not an average: they are no direction at all.
+    #[test]
+    fn opposite_sides_in_the_two_orders_are_a_hold() {
+        let first = choice(
+            "LONG",
+            0.8,
+            &[("LONG", 0.66), ("SHORT", 0.33), ("HOLD", 0.01)],
+        );
+        let second = choice(
+            "SHORT",
+            0.8,
+            &[("LONG", 0.16), ("SHORT", 0.84), ("HOLD", 0.00)],
+        );
+        let reading = recommendation_from_pair("BTCUSDT", &first, &second).expect("a reading");
+        assert_eq!(reading.label, "HOLD");
+        assert_eq!(reading.side, None);
+    }
+
+    /// One order names a side and the other names `HOLD`. That is the answer
+    /// moving with the wording, so the side does not survive.
+    #[test]
+    fn a_side_in_one_order_and_a_hold_in_the_other_is_a_hold() {
+        let first = choice("LONG", 0.7, &[("LONG", 0.6), ("SHORT", 0.2), ("HOLD", 0.2)]);
+        let second = choice("HOLD", 0.5, &[("LONG", 0.4), ("SHORT", 0.2), ("HOLD", 0.4)]);
+        let reading = recommendation_from_pair("BTCUSDT", &first, &second).expect("a reading");
+        assert_eq!(reading.label, "HOLD");
+        assert_eq!(reading.side, None);
+    }
+
+    /// Both orders name the same side, but the averaged lead is inside the
+    /// margin. A 0.42/0.38 pair is not a direction.
+    #[test]
+    fn a_thin_lead_is_a_hold_even_when_both_orders_agree() {
+        let first = choice(
+            "LONG",
+            0.6,
+            &[("LONG", 0.45), ("SHORT", 0.40), ("HOLD", 0.15)],
+        );
+        let second = choice(
+            "LONG",
+            0.6,
+            &[("LONG", 0.45), ("SHORT", 0.40), ("HOLD", 0.15)],
+        );
+        let reading = recommendation_from_pair("BTCUSDT", &first, &second).expect("a reading");
+        assert_eq!(reading.label, "HOLD");
+        assert_eq!(reading.side, None);
     }
 
     #[tokio::test]

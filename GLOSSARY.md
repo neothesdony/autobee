@@ -153,7 +153,9 @@ _Avoid_: signal, event, wake
 **Perception**:
 One direction forecast per sensed coin: will the close be above the mark over the next 60 minutes?
 Asked over a structured snapshot of marks, structure, funding and headlines — never the book, which
-would anchor the answer toward the side already held — and averaged over both option orders.
+would anchor the answer toward the side already held. The direction is read only when both option
+orders name the same side and it leads by a margin; otherwise it is `HOLD`. The judge returns the
+same answer for the same order, so the second order is a second encoding, not a second sample.
 _Avoid_: sensing, screening, sentiment
 
 **Perception gate**:
