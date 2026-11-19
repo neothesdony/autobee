@@ -307,8 +307,7 @@ function WakeCard({ snapshot }: { snapshot: Snapshot | null }) {
         items={[
           ["last wake", ago(s?.last_cycle_at)],
           ["decisions", `${s?.decisions ?? 0}`],
-          ["tool calls", `${s?.tool_calls ?? 0}`],
-          ["workers", `${s?.workers ?? 0}`]
+          ["tool calls", `${s?.tool_calls ?? 0}`]
         ]}
       />
     </Card>

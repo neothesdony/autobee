@@ -75,6 +75,22 @@ pub trait ChatTransport: Send + Sync {
     ) -> Result<ChatResponse, String>;
 }
 
+/// A `ChatTransport` behind an `Arc`, so one model client serves the Queen and
+/// the playbook reviewer without cloning the HTTP client.
+pub struct SharedChat(pub Arc<dyn ChatTransport>);
+
+#[async_trait]
+impl ChatTransport for SharedChat {
+    async fn complete(
+        &self,
+        model: &str,
+        messages: &[ChatMessage],
+        tools: &[Value],
+    ) -> Result<ChatResponse, String> {
+        self.0.complete(model, messages, tools).await
+    }
+}
+
 /// OpenAI-compatible chat client (Ollama, OpenRouter, OpenCode, local).
 pub struct HttpChat {
     client: reqwest::Client,
@@ -421,8 +437,8 @@ const COMPACT_PREVIEW_CHARS: usize = 400;
 /// assistant/tool pairing. Every message keeps its order and every
 /// `tool_call_id` keeps its result; only the body of a result older than the
 /// last [`KEEP_TOOL_BATCHES`] batches becomes a short preview. The full
-/// result stays on `session.messages`, so parsing and worker number
-/// collection still read it.
+/// result stays on `session.messages`, so parsing and metric extraction still
+/// read it.
 fn compact_tool_history(messages: &[ChatMessage], keep_batches: usize) -> Vec<ChatMessage> {
     let mut cutoff = 0usize;
     let mut seen = 0usize;

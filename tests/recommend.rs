@@ -3,20 +3,19 @@
 
 use autobees::agent::metrics::ClassStat;
 use autobees::agent::playbook_review::TapeRow;
+use autobees::agent::readings::Reading;
 use autobees::agent::recommend::{Recommendation, RecommendationCard, build_cards, render};
-use autobees::agent::workers::WorkerMemo;
 use autobees::exchange::types::Side;
 use rust_decimal::Decimal;
 
-fn memo(name: &str, coin: &str, numbers: &[(&str, f64)]) -> WorkerMemo {
-    WorkerMemo {
+fn memo(name: &str, coin: &str, numbers: &[(&str, f64)]) -> Reading {
+    Reading {
         name: name.into(),
         coin: coin.into(),
         numbers: numbers
             .iter()
             .map(|(key, value)| ((*key).to_string(), *value))
             .collect(),
-        confidence: 1.0,
         ..Default::default()
     }
 }
@@ -69,7 +68,7 @@ fn rec(coin: &str, side: Option<Side>, conviction: f64) -> Recommendation {
 /// The 2026-11-18 SOLUSDT shape: the worker said setup +1 (lower half of a
 /// 200-bar range), the 50-bar range says 0.83, and the 15m reclaim never
 /// confirmed.
-fn sol_memos() -> Vec<WorkerMemo> {
+fn sol_memos() -> Vec<Reading> {
     vec![
         memo(
             "price-structure",
@@ -104,7 +103,7 @@ fn sol_memos() -> Vec<WorkerMemo> {
 
 /// The 2026-11-18 XRPUSDT shape: overbought on the 1h, expanding volume on a
 /// 15m breakout, two channels for a short.
-fn xrp_memos() -> Vec<WorkerMemo> {
+fn xrp_memos() -> Vec<Reading> {
     vec![
         memo(
             "price-structure",
@@ -160,7 +159,7 @@ fn xrp_card() -> RecommendationCard {
 }
 
 fn card_without_15m() -> RecommendationCard {
-    let memos: Vec<WorkerMemo> = sol_memos()
+    let memos: Vec<Reading> = sol_memos()
         .into_iter()
         .filter(|memo| memo.name != "structure-15m")
         .collect();
@@ -169,39 +168,6 @@ fn card_without_15m() -> RecommendationCard {
 
 fn card_with_no_class_stats() -> RecommendationCard {
     build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &[], &[], &[], 0.35).remove(0)
-}
-
-/// The 2026-11-18 BLESSUSDT shape: a card exists because the code read the
-/// tape, but the paid fan-out never ran for the coin. `0/2` must not read as
-/// "two channels looked and abstained".
-#[test]
-fn a_card_names_the_workers_that_did_not_run() {
-    let cards = build_cards(
-        &[tape("BLESSUSDT", 61.7, 0.145)],
-        &[],
-        &[],
-        &[rec("BLESSUSDT", Some(Side::Long), 0.95)],
-        0.35,
-    );
-    let block = render(&cards);
-
-    assert!(block.contains("not run: flow, price-structure"), "{block}");
-    assert!(
-        block.contains("flow and price-structure did not run for this coin"),
-        "{block}"
-    );
-}
-
-#[test]
-fn a_sensed_card_does_not_carry_the_not_run_note() {
-    let card = sol_card();
-
-    assert!(
-        card.missing_workers.is_empty(),
-        "{:?}",
-        card.missing_workers
-    );
-    assert!(!render(std::slice::from_ref(&card)).contains("not run:"));
 }
 
 fn card_with_side(side: Side) -> RecommendationCard {
@@ -221,19 +187,10 @@ fn card_with_side(side: Side) -> RecommendationCard {
 }
 
 #[test]
-fn the_sol_card_exposes_the_unsupported_setup_vote_and_the_rejected_reclaim() {
+fn the_sol_card_states_the_code_setup_and_the_rejected_reclaim() {
     let card = sol_card();
     assert_eq!(card.side, None);
-    assert_eq!(card.votes.long, vec!["flow", "price-structure"]);
     assert_eq!(card.readings.setup_code, Some(0.0));
-    assert_eq!(card.readings.setup_worker, Some(1.0));
-    assert!(
-        card.reasons
-            .iter()
-            .any(|r| r.contains("worker setup +1 not supported by the code")),
-        "{:?}",
-        card.reasons
-    );
     assert!(
         card.reasons
             .iter()
@@ -242,17 +199,16 @@ fn the_sol_card_exposes_the_unsupported_setup_vote_and_the_rejected_reclaim() {
         card.reasons
     );
     let line = render(std::slice::from_ref(&card));
-    assert!(line.contains("Laya HOLD 0.51"), "{line}");
+    assert!(line.contains("Laya HOLD (1h)"), "{line}");
     assert!(line.contains("range 0.83"), "{line}");
     assert!(line.contains("reclaim 0"), "{line}");
-    assert!(line.contains("setup w1/c0"), "{line}");
+    assert!(line.contains("setup 0"), "{line}");
 }
 
 #[test]
 fn the_xrp_card_names_the_overbought_short_and_the_breakout() {
     let card = xrp_card();
     assert_eq!(card.side, Some(Side::Short));
-    assert_eq!(card.votes.short, vec!["flow", "price-structure"]);
     assert_eq!(card.readings.setup_code, Some(-1.0));
     assert!(
         card.reasons.iter().any(|r| r.contains("1h RSI 77.9")),
@@ -402,11 +358,6 @@ fn a_number_from_another_coins_memo_does_not_reach_the_card() {
 fn the_card_prints_the_signed_numbers_the_queen_decides_on() {
     let card = sol_card();
     let line = render(std::slice::from_ref(&card));
-    assert!(
-        line.contains("votes long=[flow, price-structure] 2/2"),
-        "{line}"
-    );
-    assert!(line.contains("flow +1/3"), "{line}");
     assert!(line.contains("trend n=12 w=4 avgR -0.40"), "{line}");
     assert!(line.contains("atr 0.45%"), "{line}");
 }
@@ -414,7 +365,7 @@ fn the_card_prints_the_signed_numbers_the_queen_decides_on() {
 #[test]
 fn a_coin_with_no_reading_is_not_rendered_as_a_hold() {
     let line = render(std::slice::from_ref(&card_with_no_class_stats()));
-    assert!(line.contains("Laya —"), "{line}");
+    assert!(line.contains("Laya — (1h)"), "{line}");
     assert!(!line.contains("Laya HOLD"), "{line}");
 }
 
@@ -430,7 +381,7 @@ fn the_hold_card_is_the_whole_board_line() {
     .remove(0);
     let line = render(std::slice::from_ref(&card));
     assert_eq!(line.lines().count(), 1);
-    assert!(line.contains("Laya HOLD 0.62"), "{line}");
+    assert!(line.contains("Laya HOLD (1h)"), "{line}");
     assert!(line.contains("no closed"), "{line}");
     assert!(!line.contains("why:"), "{line}");
 }

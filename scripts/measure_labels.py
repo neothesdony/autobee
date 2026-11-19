@@ -12,10 +12,20 @@ long-only label can look flat while the market fell. Both numbers are printed
 because the next decision -- keep the side, fix its one-sidedness, drop it --
 depends on which one is positive.
 
+Two blocks diagnose the number the card shows:
+
+- **calibration** buckets P(label) by its predicted value and prints the
+  realised hit rate and Brier score in each bucket. A useful confidence rises
+  with the bucket; a flat or falling one is the inversion measured on
+  2026-11-19, and the card withholds that number until it is fixed.
+- **--by-regime** splits every horizon by BTC's prior 4h direction, so a
+  falling-market beta and a bad coin selection are not read as the same thing.
+
 Usage:
     python3 scripts/measure_labels.py                 # demo venue, 30-cycle gate
     python3 scripts/measure_labels.py --base mainnet
     python3 scripts/measure_labels.py --gate 40 --btc BTCUSDT
+    python3 scripts/measure_labels.py --by-regime
 """
 from __future__ import annotations
 
@@ -40,7 +50,11 @@ BASES = {
 BAR_MS = 300_000
 HORIZONS = [(900, "15m"), (3600, "1h"), (14400, "4h")]
 LABELS = ("LONG", "SHORT")
-CONFIDENT = 0.80
+CONVICT = 0.80
+# The number the card prints is P(label), the `conviction` field. The
+# `confidence` field is the Choice's own entropy concentration and is a
+# different quantity; the card does not show it.
+BUCKETS = [(0.50, 0.60), (0.60, 0.70), (0.70, 0.80), (0.80, 0.90), (0.90, 1.01)]
 
 ANSWER = re.compile(
     r"recommendation=(LONG|SHORT|HOLD) conviction=([0-9.]+) confidence=([0-9.]+)"
@@ -52,7 +66,7 @@ class Answer:
     ts: int
     coin: str
     label: str
-    confidence: float
+    conviction: float
 
 
 @dataclass(frozen=True)
@@ -63,7 +77,7 @@ class Sample:
     excess: float | None
     cycle: int
     label: str
-    confidence: float
+    conviction: float
 
 
 def resolve_base(value: str) -> str:
@@ -88,7 +102,7 @@ def load_answers(db: str) -> list[Answer]:
         match = ANSWER.search(text or "")
         if match:
             answers.append(
-                Answer(int(ts), coin, match.group(1), float(match.group(3)))
+                Answer(int(ts), coin, match.group(1), float(match.group(2)))
             )
     return answers
 
@@ -163,6 +177,27 @@ def block(title: str, samples: list[Sample]) -> None:
     print(f"{title} {summarize(samples)}")
 
 
+def calibration_block(name: str, samples: list[Sample]) -> None:
+    """Predicted P(label) against realised hit rate, per bucket.
+
+    A monotone rising hit rate is the signal a confidence number is worth
+    showing. A flat or falling one is the inversion measured on 2026-11-19:
+    the card was showing a probability that did not predict its own outcome.
+    """
+    print(f"{name} calibration (P(label) -> hit):")
+    for low, high in BUCKETS:
+        bucket = [s for s in samples if low <= s.conviction < high]
+        if not bucket:
+            continue
+        hits = sum(1 for s in bucket if s.signed > 0) / len(bucket)
+        mean_p = sum(s.conviction for s in bucket) / len(bucket)
+        brier = sum((s.conviction - (1.0 if s.signed > 0 else 0.0)) ** 2 for s in bucket) / len(bucket)
+        print(
+            f"  {low:.2f}-{min(high, 1.0):.2f}: n={len(bucket):4d} "
+            f"hit={pct(hits):>4} mean_p={mean_p:.2f} brier={brier:.3f}"
+        )
+
+
 def measure(answers: list[Answer], cache: dict[str, list[tuple[int, float]]], btc: list[tuple[int, float]]):
     """Group every answer's complete-window returns by horizon."""
     measured: dict[str, list[Sample]] = {name: [] for _, name in HORIZONS}
@@ -194,9 +229,18 @@ def measure(answers: list[Answer], cache: dict[str, list[tuple[int, float]]], bt
                 if btc_exit is not None:
                     excess = signed_ret - sign * (btc_exit / btc_entry - 1.0)
             measured[name].append(
-                Sample(signed_ret, excess, answer.ts, answer.label, answer.confidence)
+                Sample(signed_ret, excess, answer.ts, answer.label, answer.conviction)
             )
     return measured
+
+
+def btc_regime(btc: list[tuple[int, float]], ts: int) -> str | None:
+    """`up`/`down` for BTC's 4h return ending at `ts`, or None if unreadable."""
+    now = price_at(btc, ts * 1000)
+    prior = price_at(btc, (ts - 14_400) * 1000)
+    if now is None or prior is None or prior <= 0:
+        return None
+    return "up" if now >= prior else "down"
 
 
 def main() -> int:
@@ -207,6 +251,11 @@ def main() -> int:
     )
     parser.add_argument("--btc", default="BTCUSDT", help="benchmark symbol")
     parser.add_argument("--gate", type=int, default=30, help="1h cycles needed")
+    parser.add_argument(
+        "--by-regime",
+        action="store_true",
+        help="split each horizon by BTC's prior 4h direction",
+    )
     args = parser.parse_args()
 
     db = os.path.abspath(args.db)
@@ -239,13 +288,29 @@ def main() -> int:
         for label in LABELS:
             block(f"  {name} {label}", [s for s in samples if s.label == label])
         block(
-            f"{name} confidence>={CONFIDENT:.2f}",
-            [s for s in samples if s.confidence >= CONFIDENT],
+            f"{name} conviction>={CONVICT:.2f}",
+            [s for s in samples if s.conviction >= CONVICT],
         )
         block(
-            f"{name} confidence<{CONFIDENT:.2f}",
-            [s for s in samples if s.confidence < CONFIDENT],
+            f"{name} conviction<{CONVICT:.2f}",
+            [s for s in samples if s.conviction < CONVICT],
         )
+        calibration_block(name, samples)
+        print()
+
+    if args.by_regime:
+        for _secs, name in HORIZONS:
+            if name not in ("1h", "4h"):
+                continue
+            for regime in ("up", "down"):
+                block(
+                    f"{name} btc-4h-{regime}",
+                    [
+                        s
+                        for s in measured[name]
+                        if btc_regime(btc, s.cycle) == regime
+                    ],
+                )
         print()
 
     ready = len({s.cycle for s in measured["1h"]})

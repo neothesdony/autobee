@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -9,7 +8,6 @@ use crate::agent::levels::{GateParams, RECLAIM_EMA_BARS, breakdown_confirmed, re
 use crate::agent::memory::Memory;
 use crate::agent::perception::{Judge, NoulAsk};
 use crate::agent::playbook_review::{higher_lows, lower_lows, volume_ratio_with};
-use crate::agent::workers::{WorkerService, WorkerSpec, announce_spawn, record_memo};
 use crate::archive::Archive;
 use crate::events::EventBus;
 use crate::exchange::types::{Candle, Executor, MarketApi};
@@ -36,7 +34,6 @@ pub enum ToolName {
     JournalWrite,
     LessonWrite,
     PlaybookWrite,
-    SpawnWorker,
     Order,
 }
 
@@ -57,7 +54,6 @@ impl ToolName {
             "journal_write" => Self::JournalWrite,
             "lesson_write" => Self::LessonWrite,
             "playbook_write" => Self::PlaybookWrite,
-            "spawn_worker" => Self::SpawnWorker,
             "order" => Self::Order,
             _ => return None,
         })
@@ -79,20 +75,8 @@ impl ToolName {
             Self::JournalWrite => "journal_write",
             Self::LessonWrite => "lesson_write",
             Self::PlaybookWrite => "playbook_write",
-            Self::SpawnWorker => "spawn_worker",
             Self::Order => "order",
         }
-    }
-
-    pub fn is_write(self) -> bool {
-        matches!(
-            self,
-            Self::JournalWrite
-                | Self::LessonWrite
-                | Self::PlaybookWrite
-                | Self::SpawnWorker
-                | Self::Order
-        )
     }
 
     pub fn description(self) -> &'static str {
@@ -110,7 +94,6 @@ impl ToolName {
             Self::JournalWrite => "Write one thought to the journal.",
             Self::LessonWrite => "Write one lesson to the journal.",
             Self::PlaybookWrite => "Propose a new inactive playbook version.",
-            Self::SpawnWorker => "Commission one read-only worker for a bounded research question.",
             Self::Order => "Place a market order. This is a write and commits real or paper risk.",
         }
     }
@@ -172,24 +155,6 @@ impl ToolName {
                 },
                 "required": ["body"]
             }),
-            Self::SpawnWorker => json!({
-                "type": "object",
-                "properties": {
-                    "name": { "type": "string" },
-                    "question": { "type": "string" },
-                    "tools": {
-                        "type": "array",
-                        "items": { "type": "string", "enum": [
-                            "market", "indicators", "funding", "open_interest", "news",
-                            "universe", "positions", "equity", "history", "calibration",
-                            "journal_read"
-                        ] }
-                    },
-                    "budgetTokens": { "type": "integer", "minimum": 1 },
-                    "deadlineMs": { "type": "integer", "minimum": 1 }
-                },
-                "required": ["name", "question"]
-            }),
             Self::Order => json!({
                 "type": "object",
                 "properties": {
@@ -205,22 +170,6 @@ impl ToolName {
             }),
         }
     }
-}
-
-/// The read-only research set a worker gets when the Queen omits `tools`.
-pub fn worker_default_tools() -> Vec<ToolName> {
-    vec![
-        ToolName::Market,
-        ToolName::Indicators,
-        ToolName::Funding,
-        ToolName::OpenInterest,
-        ToolName::News,
-        ToolName::Universe,
-        ToolName::Positions,
-        ToolName::Equity,
-        ToolName::History,
-        ToolName::Calibration,
-    ]
 }
 
 /// OpenAI-compatible function definitions for the selected tools.
@@ -245,9 +194,7 @@ pub enum ToolErrorCode {
     UnknownTool,
     NoExecutor,
     NotAvailable,
-    ReadOnly,
     BadArgs,
-    WorkerCap,
     Internal,
 }
 
@@ -300,12 +247,8 @@ pub struct ToolCtx<'a> {
     pub executor: Option<&'a dyn Executor>,
     pub ledger: &'a Ledger,
     pub marks: &'a HashMap<String, Decimal>,
-    pub worker: bool,
-    pub workers: Option<&'a dyn WorkerService>,
     pub news: Option<&'a dyn NewsApi>,
     pub archive: Option<&'a Archive>,
-    pub spawned: Option<&'a AtomicUsize>,
-    pub max_workers: usize,
     /// Cap on instruments returned by `universe`; `0` = no cap.
     pub universe_max: usize,
     pub bus: Option<&'a EventBus>,
@@ -318,33 +261,6 @@ pub struct ToolCtx<'a> {
     /// The cycle's clock. The gate, the structure memos and the candle tool's
     /// completed-bar stats all read the same boundary.
     pub now_ms: i64,
-}
-
-impl ToolCtx<'_> {
-    /// Same tools, read-only: write tools are refused.
-    #[must_use]
-    pub fn as_worker(&self) -> Self {
-        Self {
-            memory: self.memory,
-            trend_cal: self.trend_cal,
-            market: self.market,
-            executor: self.executor,
-            ledger: self.ledger,
-            marks: self.marks,
-            worker: true,
-            workers: None,
-            news: self.news,
-            archive: self.archive,
-            spawned: self.spawned,
-            max_workers: self.max_workers,
-            universe_max: self.universe_max,
-            bus: self.bus,
-            judge: self.judge,
-            playbook_auto_approve: self.playbook_auto_approve,
-            gate: self.gate,
-            now_ms: self.now_ms,
-        }
-    }
 }
 
 pub async fn call_named(
@@ -438,7 +354,6 @@ pub async fn call(name: ToolName, args: Value, ctx: &ToolCtx<'_>) -> Result<Tool
     tracing::debug!(
         target: crate::agent::brain::BRAIN_LOG_TARGET,
         tool = name.as_str(),
-        worker = ctx.worker,
         arguments = %crate::redact::redact(&args.to_string()),
         "tool call"
     );
@@ -592,13 +507,6 @@ async fn call_inner(
     args: Value,
     ctx: &ToolCtx<'_>,
 ) -> Result<ToolOutput, ToolError> {
-    if ctx.worker && name.is_write() {
-        return Err(ToolError::new(
-            ToolErrorCode::ReadOnly,
-            format!("worker may not call {name:?}"),
-        ));
-    }
-
     match name {
         ToolName::Market => {
             let market = ctx
@@ -889,8 +797,8 @@ async fn call_inner(
         }
         ToolName::Calibration => {
             // The record the Queen is judged on is live plus paper's weighted
-            // prior. Reporting the live rows alone told the self-review worker
-            // "n=4" while every decision was being scored on 12.1.
+            // prior. Reporting the live rows alone read "n=4" while every
+            // decision was being scored on 12.1.
             let pool = ctx
                 .memory
                 .pooled_calibration()
@@ -920,66 +828,6 @@ async fn call_inner(
                 "buckets": buckets,
                 "paper_buckets": paper_buckets,
             })))
-        }
-        ToolName::SpawnWorker => {
-            let service = ctx
-                .workers
-                .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no worker service"))?;
-            if let Some(counter) = ctx.spawned {
-                // `try_update` on newer compilers; `fetch_update` is the 1.85 name.
-                #[allow(deprecated)]
-                let admitted = counter
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                        (n < ctx.max_workers).then_some(n + 1)
-                    })
-                    .is_ok();
-                if !admitted {
-                    return Err(ToolError::new(
-                        ToolErrorCode::WorkerCap,
-                        "worker_cap: per-decision worker budget exhausted",
-                    ));
-                }
-            }
-            let requested: Vec<ToolName> = args
-                .get("tools")
-                .and_then(Value::as_array)
-                .map(|tools| {
-                    tools
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .filter_map(ToolName::parse)
-                        .filter(|tool| !tool.is_write())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mut tools: Vec<ToolName> = Vec::new();
-            for tool in requested {
-                if !tools.contains(&tool) {
-                    tools.push(tool);
-                }
-            }
-            if tools.is_empty() {
-                tools = worker_default_tools();
-            }
-            let spec = WorkerSpec {
-                name: str_arg(&args, "name")?,
-                question: str_arg(&args, "question")?,
-                tools,
-                budget_tokens: args
-                    .get("budgetTokens")
-                    .and_then(Value::as_u64)
-                    .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
-                deadline_ms: args.get("deadlineMs").and_then(Value::as_u64).unwrap_or(0),
-                coin: args
-                    .get("coin")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            };
-            announce_spawn(ctx, &spec);
-            let memo = service.spawn(spec.clone(), ctx).await;
-            let memo_id = record_memo(ctx, &spec, &memo);
-            Ok(ToolOutput(json!({ "memo": memo, "memo_id": memo_id })))
         }
         ToolName::Order => {
             // Orders are not a model tool. The Queen returns `actions` and the
@@ -1253,12 +1101,8 @@ mod tests {
             executor: None,
             ledger: &ledger,
             marks: &marks,
-            worker: false,
-            workers: None,
             news: None,
             archive: None,
-            spawned: None,
-            max_workers: 0,
             universe_max: 0,
             bus: None,
             judge: None,
@@ -1273,8 +1117,8 @@ mod tests {
         assert!(out.0["rsi14"].is_string());
     }
 
-    /// The self-review worker reads this tool. Reporting the live rows alone
-    /// made it say "n=4" while every decision was scored on the pooled 12.1.
+    /// Reporting the live rows alone read "n=4" while every decision was
+    /// scored on the pooled 12.1.
     #[tokio::test]
     async fn the_calibration_tool_reports_the_pooled_record() {
         let dir = tempfile::tempdir().unwrap();
@@ -1298,12 +1142,8 @@ mod tests {
             executor: None,
             ledger: &ledger,
             marks: &marks,
-            worker: false,
-            workers: None,
             news: None,
             archive: None,
-            spawned: None,
-            max_workers: 0,
             universe_max: 0,
             bus: None,
             judge: None,
@@ -1414,12 +1254,8 @@ mod tests {
             executor: None,
             ledger,
             marks,
-            worker: false,
-            workers: None,
             news: None,
             archive: None,
-            spawned: None,
-            max_workers: 0,
             universe_max: 0,
             bus: None,
             judge: None,

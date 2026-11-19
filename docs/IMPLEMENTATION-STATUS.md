@@ -1,5 +1,9 @@
 # Implementation status
 
+> 2026-11-19: the worker subsystem was removed. The Queen reads the board and
+> calls the tools herself; any row below that describes `spawn_worker`,
+> `BrainWorkerService`, a worker memo or a channel shift is historical.
+
 Audit of the plan (`docs/superpowers/plans/2026-10-18-autonomous-agent.md`)
 against the code. Updated after the gap-fix pass.
 

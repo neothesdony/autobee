@@ -368,13 +368,13 @@ fn context_pack_includes_memory_and_respects_budget() {
     m.append_journal("thought", Some("BTCUSDT"), "looked at funding", "", None)
         .unwrap();
 
-    let pack = m.context_pack(Some("BTCUSDT"), 1000, 0).unwrap();
+    let pack = m.context_pack(Some("BTCUSDT"), 1000).unwrap();
     assert!(pack.contains("PLAYBOOK v1"));
     assert!(pack.contains("OPEN THESES"));
     assert!(pack.contains("RECENT JOURNAL"));
     assert!(pack.contains("CALIBRATION"));
 
-    let tiny = m.context_pack(None, 4, 0).unwrap();
+    let tiny = m.context_pack(None, 4).unwrap();
     assert!(tiny.chars().count() <= 16);
 }
 
@@ -548,115 +548,6 @@ fn boot_ledger_restores_only_matching_paper_snapshot() {
     assert_eq!(live.cash, Decimal::from(500));
 }
 
-use autobees::agent::memory::WorkerRecord;
-
-#[test]
-fn recent_memos_returns_latest() {
-    let m = mem();
-    let first = m
-        .record_worker(&WorkerRecord {
-            name: "price-structure".into(),
-            question: "q1".into(),
-            tokens: 10,
-            cost: "0".into(),
-            outcome: "ok".into(),
-            memo_id: None,
-            coin: "SOLUSDT".into(),
-        })
-        .unwrap();
-    m.put_memo(first, "text1", "trend=1", 0.8).unwrap();
-
-    let second = m
-        .record_worker(&WorkerRecord {
-            name: "flow".into(),
-            question: "q2".into(),
-            tokens: 20,
-            cost: "0".into(),
-            outcome: "ok".into(),
-            memo_id: None,
-            coin: "ETHUSDT".into(),
-        })
-        .unwrap();
-    m.put_memo(second, "text2", "news neutral", 0.5).unwrap();
-
-    let memos = m.recent_memos(1).unwrap();
-    assert_eq!(memos.len(), 1);
-    assert_eq!(memos[0].name, "flow");
-    assert_eq!(memos[0].coin, "ETHUSDT", "the newest memo keeps its coin");
-    assert_eq!(memos[0].findings, "news neutral");
-}
-
-#[test]
-fn context_pack_includes_memos() {
-    let m = mem();
-    let id = m
-        .record_worker(&WorkerRecord {
-            name: "price-structure".into(),
-            question: "q".into(),
-            tokens: 10,
-            cost: "0".into(),
-            outcome: "ok".into(),
-            memo_id: None,
-            coin: String::new(),
-        })
-        .unwrap();
-    m.put_memo(id, "t", "trend=1 ema20=82000", 0.8).unwrap();
-
-    let pack = m.context_pack(None, 4000, 0).unwrap();
-    assert!(pack.contains("trend=1 ema20=82000"));
-}
-
-#[test]
-fn context_pack_keeps_calibration_and_memos_ahead_of_a_long_journal() {
-    let m = mem();
-    m.save_playbook_version(&Playbook {
-        version: 1,
-        body: book("funding flips"),
-        reason: "start".into(),
-        created: 0,
-        active: true,
-    })
-    .unwrap();
-    m.append_calibration(0.6, 0.0, 0.36).unwrap();
-    let id = m
-        .record_worker(&WorkerRecord {
-            name: "price-structure".into(),
-            question: "q".into(),
-            tokens: 10,
-            cost: "0".into(),
-            outcome: "ok".into(),
-            memo_id: None,
-            coin: String::new(),
-        })
-        .unwrap();
-    m.put_memo(id, "t", "trend=1 ema20=82000", 0.8).unwrap();
-    for i in 0..40 {
-        m.append_journal(
-            "hold",
-            None,
-            &format!("old hold {i}: no two-channel agreement anywhere in the universe"),
-            "",
-            None,
-        )
-        .unwrap();
-    }
-
-    let pack = m.context_pack(None, 1000, 0).unwrap();
-    let calibration = pack.find("CALIBRATION").expect("calibration survives");
-    let memos = pack.find("RECENT WORKER MEMOS").expect("memos survive");
-    let journal = pack.find("RECENT JOURNAL").expect("journal survives");
-    assert!(calibration < memos);
-    assert!(memos < journal);
-    assert!(pack.contains("trend=1 ema20=82000"));
-    assert!(pack.contains("older entries omitted"));
-    assert!(
-        pack.chars().count() <= 4000,
-        "the pack respects the 1000-token budget"
-    );
-}
-
-/// A standing thesis is a journal row, not a position: it has no coin and
-/// never closes. The snapshot reads the newest one for the Live thesis card.
 #[test]
 fn standing_thesis_is_the_newest_flat_tagged_thesis() {
     let m = mem();
@@ -677,61 +568,6 @@ fn standing_thesis_is_the_newest_flat_tagged_thesis() {
     assert_eq!(thesis.kind, "thesis");
 }
 
-fn record(memory: &Memory, name: &str) {
-    let worker = memory
-        .record_worker(&autobees::agent::memory::WorkerRecord {
-            name: name.into(),
-            question: "q".into(),
-            tokens: 0,
-            cost: "0".into(),
-            outcome: "ok".into(),
-            memo_id: None,
-            coin: String::new(),
-        })
-        .unwrap();
-    memory.put_memo(worker, name, name, 0.5).unwrap();
-}
-
-/// The current cycle's memos are already in the `MEMOS:` block. Rendering
-/// them a second time in `RECENT WORKER MEMOS` doubles their weight in the
-/// prompt and pays for the same tokens twice.
-#[test]
-fn context_pack_can_skip_the_current_cycles_memos() {
-    let memory = Memory::in_memory().unwrap();
-    for name in [
-        "old-0", "old-1", "old-2", "old-3", "new-0", "new-1", "new-2", "new-3",
-    ] {
-        record(&memory, name);
-    }
-
-    let pack = memory.context_pack(None, 4000, 4).unwrap();
-
-    assert!(
-        pack.contains("old-0"),
-        "the older memos must survive: {pack}"
-    );
-    assert!(
-        !pack.contains("new-0"),
-        "the newest four must be skipped: {pack}"
-    );
-}
-
-/// A fan-out that produced no memos, or timed out entirely, must not hide
-/// the previous cycle's evidence: skip count larger than the stored set is
-/// an empty section, not a panic and not a dropped line.
-#[test]
-fn skipping_more_memos_than_exist_is_not_a_panic() {
-    let memory = Memory::in_memory().unwrap();
-    record(&memory, "one");
-
-    let pack = memory.context_pack(None, 4000, 10).unwrap();
-
-    assert!(!pack.contains("RECENT WORKER MEMOS"));
-}
-
-/// Every cycle has a price. Without a per-cycle row, a spend curve can only
-/// be reconstructed from worker rows, which do not include the Queen's own
-/// turn or the time the cycle took.
 #[test]
 fn a_cycle_cost_row_round_trips() {
     let memory = Memory::in_memory().unwrap();
@@ -757,7 +593,7 @@ fn context_pack_includes_edge_attribution() {
     m.record_trade("BTCUSDT", "funding", rust_decimal::Decimal::from(-10), None)
         .unwrap();
 
-    let pack = m.context_pack(None, 2000, 0).unwrap();
+    let pack = m.context_pack(None, 2000).unwrap();
     assert!(pack.contains("EDGE ATTRIBUTION"), "{pack}");
     assert!(
         pack.contains("trend: 1 trades, net +25.00, 100% win"),
@@ -770,43 +606,8 @@ fn context_pack_includes_edge_attribution() {
 
     // A pack with no realised trades must not grow a dangling header.
     let empty = mem();
-    let pack = empty.context_pack(None, 2000, 0).unwrap();
+    let pack = empty.context_pack(None, 2000).unwrap();
     assert!(!pack.contains("EDGE ATTRIBUTION"), "{pack}");
-}
-
-#[test]
-fn attribution_does_not_evict_the_current_memos() {
-    use autobees::agent::memory::WorkerRecord;
-    let m = mem();
-    let worker = m
-        .record_worker(&WorkerRecord {
-            name: "funding".into(),
-            question: "is funding flipping?".into(),
-            tokens: 10,
-            cost: "0.01".into(),
-            outcome: "ok".into(),
-            memo_id: None,
-            coin: String::new(),
-        })
-        .unwrap();
-    m.put_memo(
-        worker,
-        "funding is flipping",
-        "funding flipped negative",
-        0.8,
-    )
-    .unwrap();
-    // Realised history is what makes the attribution block render.
-    m.record_trade("BTCUSDT", "trend", rust_decimal::Decimal::from(25), None)
-        .unwrap();
-    m.record_trade("BTCUSDT", "funding", rust_decimal::Decimal::from(-10), None)
-        .unwrap();
-
-    // A budget this tight fits calibration and the memos, but not the
-    // attribution block as well. This cycle's evidence outranks history.
-    let pack = m.context_pack(None, 40, 0).unwrap();
-    assert!(pack.contains("RECENT WORKER MEMOS"), "{pack}");
-    assert!(pack.contains("funding flipped negative"), "{pack}");
 }
 
 #[test]
@@ -820,7 +621,7 @@ fn context_pack_labels_the_playbook_as_subordinate() {
         active: true,
     })
     .unwrap();
-    let pack = m.context_pack(None, 4000, 0).unwrap();
+    let pack = m.context_pack(None, 4000).unwrap();
     assert!(pack.contains("PLAYBOOK v1 (subordinate to CORE RULES):"));
 }
 

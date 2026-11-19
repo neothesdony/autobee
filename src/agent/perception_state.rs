@@ -43,7 +43,11 @@ pub struct HeldPosition {
 /// tape says about structure, flow and funding for the sampled coins.
 #[derive(Debug, Clone, Serialize)]
 pub struct PerceptionState {
-    pub account: AccountState,
+    /// The book. Omitted from the direction question: a snapshot that shows
+    /// an open long is an anchor toward answering `LONG`, and the question is
+    /// about the price, not about the position.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountState>,
     /// Mark price per symbol. `BTreeMap` sorts the keys, so the encoding is
     /// the same whatever order the caller inserted them in.
     pub marks: BTreeMap<String, String>,
@@ -78,12 +82,22 @@ impl PerceptionState {
     }
 
     /// The same account and news, with the marks and the tape reduced to one
-    /// coin: the input one per-coin recommendation call reads.
+    /// coin: the input a book-aware per-coin call reads.
     #[must_use]
     pub fn for_coin(&self, coin: &str) -> Self {
         let mut out = self.clone();
         out.marks.retain(|symbol, _| symbol == coin);
         out.tape.retain(|row| row.coin == coin);
+        out
+    }
+
+    /// The direction question's input: one coin's marks and tape, the feed,
+    /// and **no book**. Equity, free margin and open positions are omitted so
+    /// the answer cannot be pulled toward the side already held.
+    #[must_use]
+    pub fn for_direction(&self, coin: &str) -> Self {
+        let mut out = self.for_coin(coin);
+        out.account = None;
         out
     }
 }
@@ -133,11 +147,11 @@ pub fn build_state(
         .collect();
 
     PerceptionState {
-        account: AccountState {
+        account: Some(AccountState {
             equity: format!("{equity}"),
             free_margin: format!("{free_margin}"),
             positions: held,
-        },
+        }),
         marks: marks
             .into_iter()
             .map(|(symbol, mark)| (symbol, format!("{mark}")))
@@ -302,11 +316,39 @@ mod tests {
             &[],
             10,
         );
-        let held = &state.account.positions[0];
+        let held = &state
+            .account
+            .as_ref()
+            .expect("the book is present")
+            .positions[0];
         assert_eq!(held.side, "short");
         assert_eq!(held.entry, "100");
         assert_eq!(held.stop_px.as_deref(), Some("110"));
         assert!(state.marks.is_empty(), "a missing mark is absent, not zero");
+    }
+
+    #[test]
+    fn the_direction_snapshot_omits_the_book() {
+        let state = build_state(
+            Decimal::from(2800),
+            Decimal::from(2700),
+            &[],
+            &HashMap::from([("BTCUSDT".to_string(), Decimal::from(100))]),
+            Vec::new(),
+            &[],
+            10,
+        );
+        let direction = state.for_direction("BTCUSDT");
+        assert!(
+            direction.account.is_none(),
+            "the book is not in the question"
+        );
+        let json: Value = serde_json::from_str(&direction.to_json()).unwrap();
+        assert!(
+            json.get("account").is_none(),
+            "no account key on the wire: {json}"
+        );
+        assert_eq!(json["marks"]["BTCUSDT"], "100");
     }
 
     #[test]

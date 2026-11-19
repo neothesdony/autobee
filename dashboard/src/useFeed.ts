@@ -51,14 +51,6 @@ export interface Headline {
   ts: number;
 }
 
-export interface WorkerRow {
-  name: string;
-  question: string;
-  tokens: number;
-  cost: string;
-  outcome: string;
-  created: number;
-}
 
 export interface Thesis {
   id: number;
@@ -150,7 +142,6 @@ export interface Snapshot {
   shadow_max: number;
   decisions: number;
   tool_calls: number;
-  workers: number;
   review_min: number;
   next_review_at: number | null;
   last_cycle_at: number | null;
@@ -173,7 +164,6 @@ export interface Snapshot {
   recent_rejects: JournalEntry[];
   /** Faults the engine keeps repeating, diagnosed from its own vetoes. */
   engine_defects: JournalEntry[];
-  workers_recent: WorkerRow[];
   tool_stats: ToolStat[];
   calibration_rows: CalibrationRow[];
   recent_trades: ClosedTrade[];
@@ -195,8 +185,6 @@ const KINDS = [
   "thought",
   "thesis",
   "tool_call",
-  "worker_spawned",
-  "worker_memo",
   "playbook_change",
   "playbook_review",
   "code_veto",

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -10,7 +10,6 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::book::Book;
-use crate::agent::channels;
 use crate::agent::diagnose;
 use crate::agent::evolution;
 use crate::agent::execute::ExecEnv;
@@ -25,13 +24,13 @@ use crate::agent::playbook_review::{
     diff_playbooks, tape_table,
 };
 use crate::agent::protection::{VenueProtection, VenueProtectionSync};
+use crate::agent::readings::Reading;
 use crate::agent::reconciler::{Reconciler, ReconcilerContext};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
 use crate::agent::types::{Action, QueenDecision, QueenIntent};
 use crate::agent::validate::{VenueView, partition_actions, partition_invalid};
-use crate::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
 use crate::alerts;
 use crate::archive::Archive;
 use crate::events::EventBus;
@@ -45,15 +44,14 @@ use crate::snapshot::Snapshot;
 pub trait DecisionMaker: Send + Sync {
     async fn decide(&self, ctx: &ToolCtx<'_>) -> QueenDecision;
 
-    /// Decide with this cycle's worker memos and the per-coin recommendation
-    /// cards. The default ignores them so non-LLM makers stay inert.
+    /// Decide with the per-coin recommendation cards. The default ignores
+    /// them so non-LLM makers stay inert.
     ///
     /// `cards` is advisory: a maker may hold against a card, and nothing in
     /// the execution path reads one.
     async fn decide_with(
         &self,
         ctx: &ToolCtx<'_>,
-        _memos: &[WorkerMemo],
         _cards: &[crate::agent::recommend::RecommendationCard],
     ) -> QueenDecision {
         self.decide(ctx).await
@@ -105,9 +103,6 @@ pub struct LoopConfig {
     pub protection_max_mark_age_secs: u64,
     /// The playbook says never widen. This is the owner's explicit bypass.
     pub allow_protection_widen: bool,
-    /// How many coins one decision may add to the post-decision evidence
-    /// sweep. Each coin costs three worker calls; `0` disables the sweep.
-    pub decision_max_coins: usize,
     pub evolve_trades: usize,
     pub shadow_trades: usize,
     pub supersede_brier: f64,
@@ -123,14 +118,6 @@ pub struct LoopConfig {
     /// Hours after which the floor stops applying, so a stale thesis can
     /// leave. `0` disables the escape.
     pub stale_bars: u64,
-    /// Rank the universe in Rust and sense the top N, instead of rotating one
-    /// watchlist coin per cycle.
-    pub scan_enabled: bool,
-    pub scan_coins: usize,
-    /// Sense the whole watchlist every cycle instead of rotating one coin.
-    pub sense_watchlist: bool,
-    /// Cap on sensed coins per cycle (watchlist ∪ holdings ∪ scan shortlist).
-    pub sense_coins: usize,
     /// Kept for compatibility. Queen proposals always shadow; this flag does
     /// not permit activating one without the A/B window.
     pub playbook_auto_approve: bool,
@@ -142,7 +129,6 @@ pub struct LoopConfig {
     /// A review that outlives this deadline is `uncertain`, not a hanging
     /// cycle.
     pub playbook_review_deadline_ms: u64,
-    pub workers_per_decision: usize,
     pub watchlist: Vec<String>,
     pub universe_max: usize,
     pub mode: String,
@@ -189,7 +175,6 @@ impl Default for LoopConfig {
             stop_proximity_atr: 0.3,
             protection_max_mark_age_secs: 120,
             allow_protection_widen: false,
-            decision_max_coins: 2,
             evolve_trades: 50,
             shadow_trades: 25,
             supersede_brier: 0.35,
@@ -197,15 +182,10 @@ impl Default for LoopConfig {
             supersede_min_samples: 5,
             min_profit_r: 0.0,
             stale_bars: 8,
-            scan_enabled: false,
-            scan_coins: 3,
-            sense_watchlist: true,
-            sense_coins: 6,
             playbook_auto_approve: false,
             playbook_review: true,
             playbook_review_coins: 10,
-            playbook_review_deadline_ms: crate::config::WORKER_DEADLINE_MS,
-            workers_per_decision: 4,
+            playbook_review_deadline_ms: crate::config::PLAYBOOK_REVIEW_DEADLINE_MS,
             watchlist: vec!["BTCUSDT".into(), "ETHUSDT".into()],
             universe_max: 0,
             mode: "paper".into(),
@@ -233,7 +213,6 @@ pub struct QueenLoop {
     /// Per-symbol trend calibrations shared by every tool call.
     pub trend_cal: Option<Arc<TrendCalCache>>,
     pub venue: Option<Arc<dyn VenueView>>,
-    pub workers: Option<Arc<dyn WorkerService>>,
     pub guard: Option<Guard>,
     pub judge: Option<Arc<dyn Judge>>,
     pub news: Option<Arc<dyn NewsApi>>,
@@ -321,15 +300,6 @@ impl QueenLoop {
         let ledger = Arc::new(RwLock::new(Ledger::default()));
         let marks = Arc::new(RwLock::new(HashMap::new()));
         let bus = EventBus::default();
-        let unsensed = unsensed_cards(cfg.perception_coins, cfg.sense_coins, cfg.sense_watchlist);
-        if unsensed > 0 {
-            tracing::warn!(
-                perception = cfg.perception_coins,
-                sense = cfg.sense_coins,
-                unsensed,
-                "the board carries more cards than the fan-out senses; the surplus cards have no worker evidence"
-            );
-        }
         // The protection seam: venue orders in live, nothing in paper. Book
         // holds it so exit booking can push protection without knowing which
         // adapter is answering.
@@ -366,7 +336,6 @@ impl QueenLoop {
             market: None,
             trend_cal: None,
             venue: None,
-            workers: None,
             guard: None,
             judge: None,
             news: None,
@@ -445,12 +414,6 @@ impl QueenLoop {
     #[must_use]
     pub fn with_spend(mut self, spend: Arc<SpendTracker>) -> Self {
         self.spend = Some(spend);
-        self
-    }
-
-    #[must_use]
-    pub fn with_workers(mut self, workers: Arc<dyn WorkerService>) -> Self {
-        self.workers = Some(workers);
         self
     }
 
@@ -548,22 +511,22 @@ impl QueenLoop {
         }
     }
 
-    /// Code-computed structure memos for `coins`.
+    /// Code-computed structure readings for `coins`.
     ///
-    /// The v9 long entry is a 15m reading the workers do not produce: a
-    /// rising low sequence, a reclaim above the 15m EMA20, and expanding
-    /// volume. Computing it here, deterministically and from completed bars,
-    /// is what lets the quorum see the setup the playbook describes.
+    /// The v9 long entry is a 15m reading: a rising low sequence, a reclaim
+    /// above the 15m EMA20, and expanding volume. Computing it here,
+    /// deterministically and from completed bars, is what lets the card state
+    /// the setup the playbook describes.
     ///
     /// A coin whose 1h structure is still making lower lows gets the veto
-    /// memo instead of the reclaim, because the playbook refuses a new long
+    /// reading instead of the reclaim, because the playbook refuses a new long
     /// against that structure even when the 15m tape looks good.
-    pub(crate) async fn structure_memos(
+    pub(crate) async fn structure_readings(
         &self,
         coins: &[String],
         gate: &levels::GateParams,
         now: i64,
-    ) -> Vec<WorkerMemo> {
+    ) -> Vec<Reading> {
         let Some(market) = self.market.as_deref() else {
             return Vec::new();
         };
@@ -583,7 +546,7 @@ impl QueenLoop {
                         %err,
                         "structure: 1h fetch failed; refusing new longs"
                     );
-                    out.push(WorkerMemo {
+                    out.push(Reading {
                         name: "structure-1h".into(),
                         findings: format!("1h structure unreadable: {err}"),
                         numbers: HashMap::from([
@@ -591,9 +554,7 @@ impl QueenLoop {
                             ("unknown".to_string(), 1.0),
                             ("breakdown_confirmed".to_string(), 0.0),
                         ]),
-                        confidence: 1.0,
                         coin: coin.clone(),
-                        ..Default::default()
                     });
                     continue;
                 }
@@ -602,9 +563,9 @@ impl QueenLoop {
             if crate::market::indicators::dead_window(crate::market::indicators::range_window(
                 hourly,
             )) {
-                // A frozen book has no structure to report. A memo here would
-                // put a coin the board dropped back into the prompt.
-                tracing::debug!(coin = %coin, "structure: dead window; no memo");
+                // A frozen book has no structure to report. A reading here
+                // would put a coin the board dropped back into the prompt.
+                tracing::debug!(coin = %coin, "structure: dead window; no reading");
                 continue;
             }
             let range_pos = crate::market::indicators::range_position(
@@ -623,7 +584,7 @@ impl QueenLoop {
             if let Some(range_pos) = range_pos {
                 one_hour.insert("range_pos_1h".to_string(), range_pos);
             }
-            out.push(WorkerMemo {
+            out.push(Reading {
                 name: "structure-1h".into(),
                 findings: if lower >= levels::MIN_LOWER_LOWS_1H {
                     format!("1h lower lows: {lower}")
@@ -631,9 +592,7 @@ impl QueenLoop {
                     "1h structure read".to_string()
                 },
                 numbers: one_hour,
-                confidence: 1.0,
                 coin: coin.clone(),
-                ..Default::default()
             });
             if lower >= levels::MIN_LOWER_LOWS_1H {
                 continue;
@@ -649,13 +608,11 @@ impl QueenLoop {
                         %err,
                         "structure: 15m fetch failed; reclaim unreadable"
                     );
-                    out.push(WorkerMemo {
+                    out.push(Reading {
                         name: "structure-15m".into(),
                         findings: format!("15m structure unreadable: {err}"),
                         numbers: HashMap::from([("reclaim".to_string(), 0.0)]),
-                        confidence: 1.0,
                         coin: coin.clone(),
-                        ..Default::default()
                     });
                     continue;
                 }
@@ -673,7 +630,7 @@ impl QueenLoop {
                     reading.higher_lows, reading.volume_ratio, reading.close_above_ema20
                 )
             };
-            out.push(WorkerMemo {
+            out.push(Reading {
                 name: "structure-15m".into(),
                 findings,
                 numbers: HashMap::from([
@@ -684,12 +641,10 @@ impl QueenLoop {
                     ("higher_lows".to_string(), reading.higher_lows as f64),
                     ("volume_ratio".to_string(), reading.volume_ratio),
                     // The card prints the ratio with its denominator; the
-                    // memo's baseline is the gate's, not the tape's ten bars.
+                    // reading's baseline is the gate's, not the tape's ten bars.
                     ("volume_bars".to_string(), gate.volume_bars as f64),
                 ]),
-                confidence: 1.0,
                 coin: coin.clone(),
-                ..Default::default()
             });
         }
         out
@@ -909,9 +864,8 @@ impl QueenLoop {
             "queen cycle start"
         );
 
-        // One clock for the whole cycle: the gate, the pre-decision structure
-        // memos and the candle tool's stats read the same completed-bar
-        // boundary. A later clock in the model turn would let the tool count a
+        // One clock for the whole cycle: the gate, the structure readings and
+        // the candle tool's stats read the same completed-bar boundary. A later clock in the model turn would let the tool count a
         // bar the gate had already refused as forming.
         let now_ms = chrono::Utc::now().timestamp_millis();
         // The gate numbers ride the active playbook. Read them once here so
@@ -924,8 +878,7 @@ impl QueenLoop {
         // Queen the numbers.
         let state = self.perceive_state(&marks).await;
         // Laya is local, so the whole sensed board gets a recommendation: one
-        // `LONG`/`SHORT`/`HOLD` per coin. The paid worker fan-out stays capped
-        // by `AGENT_SCAN_COINS`; this cap is the sensing set, not the spend.
+        // `LONG`/`SHORT`/`HOLD` per coin, capped by `AGENT_PERCEPTION_COINS`.
         let recommendations = match &self.judge {
             Some(judge) => self.recommend_board(judge.as_ref(), &state).await,
             None => Vec::new(),
@@ -936,8 +889,12 @@ impl QueenLoop {
                 "perception",
                 Some(&reading.coin),
                 &format!(
-                    "recommendation={} conviction={:.2} confidence={:.2} flags={:?}",
-                    reading.label, reading.conviction, reading.confidence, reading.flags
+                    "recommendation={} conviction={:.2} confidence={:.2} horizon={} flags={:?}",
+                    reading.label,
+                    reading.conviction,
+                    reading.confidence,
+                    crate::agent::labels::DIRECTION_HORIZON_MINUTES,
+                    reading.flags
                 ),
                 "",
                 None,
@@ -999,8 +956,6 @@ impl QueenLoop {
             self.archive_metrics().await;
             return QueenDecision::hold(reason);
         }
-
-        let spawned = AtomicUsize::new(0);
         tracing::debug!(
             recommendations = recommendations.len(),
             long = recommendations
@@ -1016,100 +971,17 @@ impl QueenLoop {
             scheduled_review,
             "perception gate passed"
         );
-        // The ledger is cloned so no lock is held across the worker awaits.
+        // The ledger is cloned so no lock is held across the model turn.
         let ledger_snapshot = self.ledger.read().await.clone();
         let round = self
             .cycle_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        // Distributed sensing: the rotating coin is sensed before the Queen
-        // thinks, so its memos reach the Queen's prompt.
-        let mut memos = if let Some(workers) = &self.workers {
-            let ctx = ToolCtx {
-                memory: &self.memory,
-                market: self.market.as_deref(),
-                trend_cal: self.trend_cal.as_deref(),
-                executor: Some(&*self.exec),
-                ledger: &ledger_snapshot,
-                marks: &marks,
-                worker: false,
-                workers: self.workers.as_deref(),
-                news: self.news.as_deref(),
-                archive: self.archive.as_deref(),
-                spawned: Some(&spawned),
-                max_workers: self.cfg.workers_per_decision,
-                universe_max: self.cfg.universe_max,
-                bus: Some(&self.bus),
-                judge: self.judge.as_deref(),
-                playbook_auto_approve: self.cfg.playbook_auto_approve,
-                gate,
-                now_ms,
-            };
-            let shortlist = if self.cfg.scan_enabled {
-                match &self.market {
-                    Some(market) => {
-                        // The scan is over a universe, not over the rotation:
-                        // the watchlist and the book always qualify, and
-                        // `AGENT_UNIVERSE_MAX` widens it to the most-traded
-                        // names so a shortlist can be larger than the
-                        // watchlist. Zero keeps the universe closed.
-                        let held: Vec<String> = ledger_snapshot
-                            .positions
-                            .values()
-                            .map(|p| p.symbol.clone())
-                            .collect();
-                        let ranked: Vec<(String, Decimal)> = if self.cfg.universe_max > 0 {
-                            match market.quote_volumes().await {
-                                Ok(volumes) => volumes
-                                    .into_iter()
-                                    .filter(|(symbol, _)| symbol.ends_with("USDT"))
-                                    .collect(),
-                                Err(err) => {
-                                    tracing::warn!(%err, "scan: quote volumes failed");
-                                    Vec::new()
-                                }
-                            }
-                        } else {
-                            Vec::new()
-                        };
-                        let universe = crate::agent::scan::universe(
-                            &self.cfg.watchlist,
-                            &held,
-                            &ranked,
-                            self.cfg.universe_max,
-                        );
-                        let rows = crate::agent::scan::scan(market.as_ref(), &universe).await;
-                        Some(crate::agent::scan::shortlist(&rows, self.cfg.scan_coins))
-                    }
-                    None => None,
-                }
-            } else {
-                None
-            };
-            let specs = fanout_specs(
-                &ledger_snapshot,
-                &self.cfg.watchlist,
-                round as usize,
-                shortlist.as_deref(),
-                self.cfg.sense_watchlist,
-                self.cfg.sense_coins,
-            );
-            tracing::debug!(
-                cycle = round,
-                specs = specs.len(),
-                coins = ?specs.iter().map(|spec| spec.coin.as_str()).collect::<Vec<_>>(),
-                "fan-out planned"
-            );
-            channels::collect(
-                workers.as_ref(),
-                &specs,
-                self.cfg.workers_per_decision,
-                &ctx,
-            )
-            .await
-        } else {
-            Vec::new()
-        };
+        // The only readings the engine produces itself. No model runs them;
+        // they are the code's arithmetic over completed bars, and the card
+        // states them so the Queen can see the 1h lower-low run, the 15m
+        // reclaim and the gate's volume baseline without a tool call.
+        let mut readings: Vec<Reading> = Vec::new();
 
         // The gate numbers ride the active playbook. Read them once here so
         // the pre-decision sensing and the execution gate agree, and so an
@@ -1124,29 +996,17 @@ impl QueenLoop {
                     coins.push(pos.symbol.clone());
                 }
             }
-            memos.extend(self.structure_memos(&coins, &gate, now_ms).await);
-        }
-
-        // The screen the gate is trying to predict, recorded every cycle the
-        // deep loop reached. One row per sensed coin, and whether any side had
-        // the two agreeing channels the playbook requires. It costs one pass of
-        // arithmetic over memos the cycle already collected, and it is the
-        // dense label a gate fine-tune needs.
-        if let Some(archive) = &self.archive {
-            archive.append_market(
-                "screen",
-                &crate::agent::sizing::board_screen(&memos, now_ms),
-            );
+            readings.extend(self.structure_readings(&coins, &gate, now_ms).await);
         }
 
         // The card is the whole board the Queen reads: one per sensed coin,
-        // built from the tape Laya read and the memos the workers wrote. It
+        // built from the tape Laya read and the code's structure readings. It
         // places nothing. `build_cards` is pure arithmetic over what the cycle
         // already collected, so it costs one pass and no model call.
         let class_stats = self.memory.class_stats().unwrap_or_default();
         let cards = crate::agent::recommend::build_cards(
             &state.tape,
-            &memos,
+            &readings,
             &class_stats,
             &recommendations,
             self.cfg.cost_ratio_max.to_f64().unwrap_or(0.35),
@@ -1166,12 +1026,8 @@ impl QueenLoop {
                 executor: Some(&*self.exec),
                 ledger: &ledger_snapshot,
                 marks: &marks,
-                worker: false,
-                workers: self.workers.as_deref(),
                 news: self.news.as_deref(),
                 archive: self.archive.as_deref(),
-                spawned: Some(&spawned),
-                max_workers: self.cfg.workers_per_decision,
                 universe_max: self.cfg.universe_max,
                 bus: Some(&self.bus),
                 judge: self.judge.as_deref(),
@@ -1179,11 +1035,11 @@ impl QueenLoop {
                 gate,
                 now_ms,
             };
-            self.maker.decide_with(&ctx, &memos, &cards).await
+            self.maker.decide_with(&ctx, &cards).await
         };
         tracing::debug!(
             cycle = round,
-            memos = memos.len(),
+            cards = cards.len(),
             actions = decision.actions.len(),
             rationale = %crate::redact::redact(&decision.rationale),
             "queen decision"
@@ -1209,60 +1065,9 @@ impl QueenLoop {
             return decision;
         }
 
-        // The Queen may open any coin in the universe, so the coins it
-        // actually named are sensed now, after the decision, to give the
-        // sizing gate evidence for them. A coin that was not sensed carries
-        // no evidence, which is a different condition from a coin whose
-        // workers all failed.
-        //
-        // Only the coins the first pass did not already cover are sensed, so
-        // the rotation coin is not paid for twice.
-        if let Some(workers) = &self.workers {
-            // Synthetic structure memos are code readings, not a worker pass.
-            // They must not stop the post-decision fan-out from sensing a
-            // named coin, which is what supplies its flow evidence.
-            let covered: std::collections::HashSet<&str> = memos
-                .iter()
-                .filter(|m| m.name != "structure-15m" && m.name != "structure-1h")
-                .map(|m| m.coin.as_str())
-                .collect();
-            let specs = decision_specs(&decision, &covered, self.cfg.decision_max_coins);
-            if !specs.is_empty() {
-                tracing::debug!(
-                    cycle = round,
-                    specs = specs.len(),
-                    coins = ?specs.iter().map(|spec| spec.coin.as_str()).collect::<Vec<_>>(),
-                    "post-decision fan-out planned"
-                );
-                let extra = channels::collect(
-                    workers.as_ref(),
-                    &specs,
-                    self.cfg.workers_per_decision,
-                    &ToolCtx {
-                        memory: &self.memory,
-                        market: self.market.as_deref(),
-                        trend_cal: self.trend_cal.as_deref(),
-                        executor: Some(&*self.exec),
-                        ledger: &ledger_snapshot,
-                        marks: &marks,
-                        worker: false,
-                        workers: self.workers.as_deref(),
-                        news: self.news.as_deref(),
-                        archive: self.archive.as_deref(),
-                        spawned: Some(&spawned),
-                        max_workers: self.cfg.workers_per_decision,
-                        universe_max: self.cfg.universe_max,
-                        bus: Some(&self.bus),
-                        judge: self.judge.as_deref(),
-                        playbook_auto_approve: self.cfg.playbook_auto_approve,
-                        gate,
-                        now_ms,
-                    },
-                )
-                .await;
-                memos.extend(extra);
-            }
-        }
+        // The Queen may open any coin in the universe. No worker runs after
+        // her turn: evidence is something she gathers before she decides, in
+        // the same turn, with the tools she was given.
 
         // The edge class is the Queen's to declare. A judge call that
         // re-derived it from the thesis was measured and rejected: the
@@ -1495,7 +1300,6 @@ impl QueenLoop {
         // A clone, not a read guard: the guard would be held across the model
         // turn and block every writer for its whole duration.
         let ledger = self.ledger.read().await.clone();
-        let spawned = AtomicUsize::new(0);
         let gate = self.active_gate();
         let now_ms = chrono::Utc::now().timestamp_millis();
         let ctx = ToolCtx {
@@ -1505,12 +1309,8 @@ impl QueenLoop {
             executor: Some(&*self.exec),
             ledger: &ledger,
             marks,
-            worker: false,
-            workers: self.workers.as_deref(),
             news: self.news.as_deref(),
             archive: self.archive.as_deref(),
-            spawned: Some(&spawned),
-            max_workers: self.cfg.workers_per_decision,
             universe_max: self.cfg.universe_max,
             bus: Some(&self.bus),
             judge: self.judge.as_deref(),
@@ -1535,7 +1335,6 @@ impl QueenLoop {
         // See `propose_playbook`: never hold the ledger read guard across the
         // model turn.
         let ledger = self.ledger.read().await.clone();
-        let spawned = AtomicUsize::new(0);
         let gate = crate::agent::levels::parse_gate_params(playbook)
             .ok()
             .flatten()
@@ -1548,12 +1347,8 @@ impl QueenLoop {
             executor: Some(&*self.exec),
             ledger: &ledger,
             marks,
-            worker: false,
-            workers: self.workers.as_deref(),
             news: self.news.as_deref(),
             archive: self.archive.as_deref(),
-            spawned: Some(&spawned),
-            max_workers: self.cfg.workers_per_decision,
             universe_max: self.cfg.universe_max,
             bus: Some(&self.bus),
             judge: self.judge.as_deref(),
@@ -1650,7 +1445,7 @@ impl QueenLoop {
         };
 
         let deadline_ms = if self.cfg.playbook_review_deadline_ms == 0 {
-            crate::config::WORKER_DEADLINE_MS
+            crate::config::PLAYBOOK_REVIEW_DEADLINE_MS
         } else {
             self.cfg.playbook_review_deadline_ms
         };
@@ -1896,8 +1691,12 @@ impl QueenLoop {
     ) -> Vec<crate::agent::recommend::Recommendation> {
         let mut out = Vec::with_capacity(state.tape.len());
         for row in &state.tape {
-            if let Some(reading) =
-                perceive_coin(judge, &state.for_coin(&row.coin), self.cfg.perception_gate).await
+            if let Some(reading) = perceive_coin(
+                judge,
+                &state.for_direction(&row.coin),
+                self.cfg.perception_gate,
+            )
+            .await
             {
                 out.push(reading);
             }
@@ -1923,7 +1722,7 @@ impl QueenLoop {
             crate::agent::labels::RECOMMENDATION_OPTIONS[0],
         ];
         for reading in recommendations {
-            let single = state.for_coin(&reading.coin);
+            let single = state.for_direction(&reading.coin);
             let second = perceive_coin_with(
                 judge,
                 &reading.coin,
@@ -2294,7 +2093,7 @@ impl QueenLoop {
                         let margin = self.ledger.read().await.free_margin(&marks);
                         // One row per cycle: what it cost and how long it
                         // took. Reconstructed from the spend counter's delta,
-                        // so it covers the Queen's turn and every worker.
+                        // so it covers the Queen's turn.
                         let tokens_before = self.spend.as_ref().map_or(0, |s| s.tokens());
                         let spent_before =
                             self.spend.as_ref().map_or(Decimal::ZERO, |s| s.spent());
@@ -2436,78 +2235,6 @@ fn cycle_cost(
     })
 }
 
-/// How many cards the board will carry beyond the coins the paid fan-out
-/// senses. With `sense_watchlist` false the fan-out rotates through the
-/// watchlist one coin per cycle, so there is no board to compare and this
-/// returns 0.
-pub(crate) fn unsensed_cards(
-    perception_coins: usize,
-    sense_coins: usize,
-    sense_watchlist: bool,
-) -> usize {
-    if sense_watchlist {
-        perception_coins.saturating_sub(sense_coins)
-    } else {
-        0
-    }
-}
-
-/// A coin with no memos is uncovered, not neutral. The stop-breach guard
-/// protects every held position each tick, independent of this rotation.
-fn fanout_specs(
-    ledger: &Ledger,
-    watchlist: &[String],
-    round: usize,
-    shortlist: Option<&[String]>,
-    sense_watchlist: bool,
-    sense_coins: usize,
-) -> Vec<WorkerSpec> {
-    // Watchlist order first, then held coins not already listed.
-    let mut rotation: Vec<String> = watchlist.to_vec();
-    for pos in ledger.positions.values() {
-        if !rotation.contains(&pos.symbol) {
-            rotation.push(pos.symbol.clone());
-        }
-    }
-
-    let coins: Vec<String> = if sense_watchlist {
-        // Sense the tradeable board every cycle: watchlist, then holdings,
-        // then the scan shortlist, deduped and capped so a top-10 auto
-        // watchlist cannot fan out 30 workers.
-        let mut coins = rotation.clone();
-        if let Some(list) = shortlist {
-            for coin in list {
-                if !coins.contains(coin) {
-                    coins.push(coin.clone());
-                }
-            }
-        }
-        coins.truncate(sense_coins);
-        coins
-    } else {
-        // No board sense keeps the one-coin rotation exactly as before, and
-        // the scan shortlist still replaces the rotation when it exists.
-        match shortlist {
-            Some(list) if !list.is_empty() => list.to_vec(),
-            _ => {
-                if rotation.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![rotation[round % rotation.len()].clone()]
-                }
-            }
-        }
-    };
-
-    let mut specs = Vec::new();
-    for coin in coins {
-        for channel in channels::coin_channels() {
-            specs.push(channels::spec_for(channel, &coin));
-        }
-    }
-    specs
-}
-
 /// The edge and confidence a position is scored against when it is reduced or
 /// closed. The thesis recorded at entry is the only honest label: the exit
 /// action's `edge_class` is a re-declaration by the same model, and the entry
@@ -2525,13 +2252,6 @@ fn engine_hold(decision: &QueenDecision) -> Option<&'static str> {
     }
 }
 
-/// The channels to run for the coins a decision names that the first pass
-/// did not already cover.
-///
-/// The Queen is told to scan the whole universe and may open any coin. The
-/// evidence must cover the trade being sized, so a coin the Queen names is
-/// sensed before the sizing gate reads it. A coin already covered is skipped
-/// so it is not paid for twice.
 /// True when the watchlist sweep may write a coin's mark.
 ///
 /// A held coin is the guard's to mark while the guard runs: it reads the
@@ -2540,31 +2260,6 @@ fn engine_hold(decision: &QueenDecision) -> Option<&'static str> {
 /// the sweep so the paper path and the ATR trigger have a price.
 fn watch_mark_insert(is_position: bool, guard_running: bool) -> bool {
     !is_position || !guard_running
-}
-
-fn decision_specs(
-    decision: &QueenDecision,
-    covered: &std::collections::HashSet<&str>,
-    max_coins: usize,
-) -> Vec<WorkerSpec> {
-    let mut specs = Vec::new();
-    let mut coins: Vec<&str> = Vec::new();
-    for intent in &decision.actions {
-        let Some(coin) = intent.coin.as_deref() else {
-            continue;
-        };
-        if coin.is_empty() || covered.contains(coin) || coins.contains(&coin) {
-            continue;
-        }
-        if coins.len() >= max_coins {
-            break;
-        }
-        coins.push(coin);
-        for channel in channels::coin_channels() {
-            specs.push(channels::spec_for(channel, coin));
-        }
-    }
-    specs
 }
 
 /// Build the venue order for a validated intent.
@@ -2732,16 +2427,6 @@ mod tests {
 
         assert_eq!(engine_hold(&QueenDecision::hold("no edge")), None);
     }
-
-    fn sensed_coin(specs: &[WorkerSpec]) -> String {
-        let spec = &specs[0];
-        let coin = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT"]
-            .iter()
-            .find(|c| spec.question.contains(**c))
-            .expect("spec question names a known coin");
-        (*coin).to_string()
-    }
-
     /// Event-driven cycles must not move the review timer. If they do, a
     /// market that wakes the Queen every 15 minutes can starve the one review
     /// the perception gate is not allowed to veto.
@@ -2879,178 +2564,6 @@ mod tests {
     }
 
     #[test]
-    fn fanout_rotates_across_the_watchlist() {
-        let ledger = Ledger::default();
-        let watchlist = vec![
-            "BTCUSDT".to_string(),
-            "ETHUSDT".to_string(),
-            "XRPUSDT".to_string(),
-        ];
-        let specs = fanout_specs(&ledger, &watchlist, 0, None, false, 6);
-        assert_eq!(sensed_coin(&specs), "BTCUSDT");
-
-        let specs = fanout_specs(&ledger, &watchlist, 1, None, false, 6);
-        assert_eq!(sensed_coin(&specs), "ETHUSDT");
-
-        let specs = fanout_specs(&ledger, &watchlist, 2, None, false, 6);
-        assert_eq!(sensed_coin(&specs), "XRPUSDT");
-
-        // Wraps around rather than pinning to the first symbol.
-        let specs = fanout_specs(&ledger, &watchlist, 3, None, false, 6);
-        assert_eq!(sensed_coin(&specs), "BTCUSDT");
-    }
-
-    #[test]
-    fn fanout_rotates_when_the_shortlist_is_empty() {
-        // Round 0 selects index 0.
-        let specs = fanout_specs(
-            &Ledger::default(),
-            &["BTCUSDT".into(), "ETHUSDT".into()],
-            0,
-            None,
-            false,
-            6,
-        );
-        assert_eq!(sensed_coin(&specs), "BTCUSDT");
-    }
-
-    #[test]
-    fn fanout_senses_every_shortlisted_coin() {
-        let shortlist = vec!["XRPUSDT".to_string(), "DOGEUSDT".to_string()];
-        let specs = fanout_specs(
-            &Ledger::default(),
-            &["BTCUSDT".into()],
-            0,
-            Some(&shortlist),
-            false,
-            6,
-        );
-        let mut coins: Vec<&str> = Vec::new();
-        for spec in &specs {
-            let coin = spec.coin.as_str();
-            if !coin.is_empty() && !coins.contains(&coin) {
-                coins.push(coin);
-            }
-        }
-        assert!(coins.contains(&"XRPUSDT"), "{coins:?}");
-        assert!(coins.contains(&"DOGEUSDT"), "{coins:?}");
-        // The watchlist rotation is not used when a shortlist exists.
-        assert!(!coins.contains(&"BTCUSDT"), "{coins:?}");
-        // Every sensed coin gets both standing shifts.
-        for coin in &coins {
-            for channel in channels::coin_channels() {
-                assert!(
-                    specs
-                        .iter()
-                        .any(|spec| spec.name == channel.name() && spec.coin == *coin),
-                    "missing {channel:?} for {coin}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn fanout_includes_a_held_coin_not_in_the_watchlist() {
-        let mut ledger = Ledger::default();
-        ledger.positions.insert(
-            "SOLUSDT".into(),
-            crate::ledger::Position {
-                symbol: "SOLUSDT".into(),
-                side: crate::agent::types::Side::Long,
-                qty: Decimal::ONE,
-                entry: Decimal::from(100),
-                leverage: 1.0,
-                stop_px: None,
-                take_profit_px: None,
-            },
-        );
-        let watchlist = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
-        // The held coin is appended to the rotation, so it is sensed in turn.
-        let specs = fanout_specs(&ledger, &watchlist, 2, None, false, 6);
-        assert_eq!(sensed_coin(&specs), "SOLUSDT");
-    }
-
-    #[test]
-    fn fanout_senses_the_full_watchlist_when_enabled() {
-        let watchlist = vec![
-            "BTCUSDT".to_string(),
-            "ETHUSDT".to_string(),
-            "XRPUSDT".to_string(),
-        ];
-        let specs = fanout_specs(&Ledger::default(), &watchlist, 0, None, true, 6);
-        let mut coins: Vec<&str> = Vec::new();
-        for spec in &specs {
-            let coin = spec.coin.as_str();
-            if !coin.is_empty() && !coins.contains(&coin) {
-                coins.push(coin);
-            }
-        }
-        for coin in ["BTCUSDT", "ETHUSDT", "XRPUSDT"] {
-            assert!(coins.contains(&coin), "{coins:?}");
-        }
-        // Three coins, each sensed once — not one rotation coin.
-        assert_eq!(coins.len(), 3, "{coins:?}");
-    }
-
-    #[test]
-    fn fanout_caps_the_sensed_watchlist() {
-        let watchlist = vec![
-            "BTCUSDT".to_string(),
-            "ETHUSDT".to_string(),
-            "XRPUSDT".to_string(),
-            "SOLUSDT".to_string(),
-        ];
-        let specs = fanout_specs(&Ledger::default(), &watchlist, 0, None, true, 2);
-        let mut coins: Vec<&str> = Vec::new();
-        for spec in &specs {
-            let coin = spec.coin.as_str();
-            if !coin.is_empty() && !coins.contains(&coin) {
-                coins.push(coin);
-            }
-        }
-        assert_eq!(
-            coins,
-            vec!["BTCUSDT", "ETHUSDT"],
-            "cap keeps watchlist order"
-        );
-    }
-
-    #[test]
-    fn fanout_unions_holdings_and_shortlist_after_the_watchlist() {
-        let mut ledger = Ledger::default();
-        ledger.positions.insert(
-            "SOLUSDT".into(),
-            crate::ledger::Position {
-                symbol: "SOLUSDT".into(),
-                side: crate::agent::types::Side::Long,
-                qty: Decimal::ONE,
-                entry: Decimal::from(100),
-                leverage: 1.0,
-                stop_px: None,
-                take_profit_px: None,
-            },
-        );
-        let watchlist = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
-        let shortlist = vec!["XRPUSDT".to_string()];
-        let specs = fanout_specs(&ledger, &watchlist, 0, Some(&shortlist), true, 6);
-        let mut coins: Vec<&str> = Vec::new();
-        for spec in &specs {
-            let coin = spec.coin.as_str();
-            if !coin.is_empty() && !coins.contains(&coin) {
-                coins.push(coin);
-            }
-        }
-        assert_eq!(
-            coins,
-            vec!["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"],
-            "watchlist, then holdings, then shortlist"
-        );
-    }
-
-    /// The Queen is told to scan the whole universe and may open any coin.
-    /// The coin it actually names must be sensed, or its trade can never be
-    /// sized on evidence.
-    #[test]
     fn cycle_cost_is_the_delta_between_readings() {
         let spend = SpendTracker::new(Decimal::from(10), Decimal::ONE, Decimal::ONE);
         let tokens_before = spend.tokens();
@@ -3070,135 +2583,9 @@ mod tests {
     }
 
     #[test]
-    fn decision_specs_stops_after_the_configured_coin_cap() {
-        let decision = QueenDecision {
-            actions: (0..5)
-                .map(|i| QueenIntent {
-                    action: Action::Open,
-                    coin: Some(format!("C{i}USDT")),
-                    side: Some(Side::Long),
-                    size_usd: Some(Decimal::from(100)),
-                    leverage: Some(1.0),
-                    stop_px: None,
-                    take_profit_px: None,
-                    edge_class: EdgeClass::Trend,
-                    thesis: "t".into(),
-                    invalidation: String::new(),
-                    confidence: 0.6,
-                    evidence: Vec::new(),
-                })
-                .collect(),
-            rationale: "five names".into(),
-        };
-
-        let specs = decision_specs(&decision, &std::collections::HashSet::new(), 2);
-
-        assert_eq!(specs.len(), 4, "two coins x two channels");
-        assert!(
-            specs
-                .iter()
-                .all(|s| s.coin == "C0USDT" || s.coin == "C1USDT")
-        );
-    }
-
-    #[test]
     fn a_held_coin_mark_is_not_overwritten_by_the_watchlist() {
         assert!(!watch_mark_insert(true, true));
         assert!(watch_mark_insert(true, false));
         assert!(watch_mark_insert(false, true));
-    }
-
-    #[test]
-    fn decision_specs_can_be_disabled() {
-        let decision = QueenDecision {
-            actions: vec![QueenIntent {
-                action: Action::Open,
-                coin: Some("DOGEUSDT".into()),
-                side: Some(Side::Long),
-                size_usd: Some(Decimal::from(100)),
-                leverage: Some(1.0),
-                stop_px: None,
-                take_profit_px: None,
-                edge_class: EdgeClass::Trend,
-                thesis: "t".into(),
-                invalidation: String::new(),
-                confidence: 0.6,
-                evidence: Vec::new(),
-            }],
-            rationale: "open".into(),
-        };
-
-        assert!(decision_specs(&decision, &std::collections::HashSet::new(), 0).is_empty());
-    }
-
-    #[test]
-    fn decision_specs_sense_the_coin_the_queen_names() {
-        let decision = QueenDecision {
-            actions: vec![crate::agent::types::QueenIntent {
-                action: crate::agent::types::Action::Open,
-                coin: Some("DOGEUSDT".into()),
-                side: Some(crate::agent::types::Side::Long),
-                size_usd: Some(Decimal::from(100)),
-                leverage: Some(1.0),
-                stop_px: None,
-                take_profit_px: None,
-                edge_class: EdgeClass::Trend,
-                thesis: "t".into(),
-                invalidation: String::new(),
-                confidence: 0.6,
-                evidence: Vec::new(),
-            }],
-            rationale: "open".into(),
-        };
-
-        let covered = std::collections::HashSet::new();
-        let specs = decision_specs(&decision, &covered, 4);
-
-        assert!(
-            specs.iter().any(|s| s.coin == "DOGEUSDT"),
-            "the coin the Queen wants to trade must be sensed"
-        );
-    }
-
-    /// A coin the first pass already sensed is not paid for twice.
-    #[test]
-    fn decision_specs_skip_an_already_covered_coin() {
-        let decision = QueenDecision {
-            actions: vec![crate::agent::types::QueenIntent {
-                action: crate::agent::types::Action::Open,
-                coin: Some("BTCUSDT".into()),
-                side: Some(crate::agent::types::Side::Long),
-                size_usd: Some(Decimal::from(100)),
-                leverage: Some(1.0),
-                stop_px: None,
-                take_profit_px: None,
-                edge_class: EdgeClass::Trend,
-                thesis: "t".into(),
-                invalidation: String::new(),
-                confidence: 0.6,
-                evidence: Vec::new(),
-            }],
-            rationale: "open".into(),
-        };
-
-        let covered = std::collections::HashSet::from(["BTCUSDT"]);
-        let specs = decision_specs(&decision, &covered, 4);
-
-        assert!(
-            specs.is_empty(),
-            "a coin already sensed must not be sensed again"
-        );
-    }
-
-    #[test]
-    fn the_board_reports_the_cards_the_fanout_cannot_reach() {
-        assert_eq!(unsensed_cards(10, 6, true), 4);
-        assert_eq!(unsensed_cards(6, 6, true), 0);
-        assert_eq!(
-            unsensed_cards(3, 6, true),
-            0,
-            "a small board is not a mismatch"
-        );
-        assert_eq!(unsensed_cards(10, 1, false), 0, "rotation has no board");
     }
 }

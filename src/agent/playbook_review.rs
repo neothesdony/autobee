@@ -16,7 +16,6 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::workers::BrainWorkerService;
 use crate::exchange::types::{Candle, MarketApi};
 use crate::market::indicators::{atr, ema, range_position, range_window, rsi};
 
@@ -639,8 +638,38 @@ pub fn parse_review(raw: &str) -> Option<ModelReview> {
     Some(review)
 }
 
+/// The model half of the playbook review: one plain completion with no tools,
+/// charged to the engine's spend tracker. It needs a judgement, not a tool
+/// transcript; giving it tools would let it fetch a market the code did not
+/// measure.
+pub struct BrainAnalyzer {
+    pub chat: std::sync::Arc<dyn crate::agent::brain::ChatTransport>,
+    pub model: String,
+    pub spend: Option<std::sync::Arc<crate::agent::spend::SpendTracker>>,
+}
+
+impl BrainAnalyzer {
+    pub async fn complete(&self, system: &str, user: &str) -> Option<String> {
+        use crate::agent::brain::{ChatMessage, ChatToolBrain, Session, SharedChat};
+        let mut brain = ChatToolBrain::new(SharedChat(self.chat.clone()), Vec::new());
+        if let Some(spend) = self.spend.clone() {
+            brain = brain.with_spend(spend);
+        }
+        let session = Session {
+            model: self.model.clone(),
+            system: system.to_string(),
+            messages: vec![ChatMessage {
+                role: "user".into(),
+                content: Some(user.to_string()),
+                ..Default::default()
+            }],
+        };
+        brain.complete(&session).await
+    }
+}
+
 #[async_trait]
-impl PlaybookAnalyzer for BrainWorkerService {
+impl PlaybookAnalyzer for BrainAnalyzer {
     async fn analyze(&self, request: &ReviewRequest) -> Option<AnalyzedReview> {
         let raw = self
             .complete(REVIEW_SYSTEM, &review_prompt(request))

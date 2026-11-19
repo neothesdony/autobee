@@ -3,9 +3,7 @@ use std::collections::HashMap;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::memory::{
-    CalibrationPool, CalibrationRow, JournalEntry, Thesis, ToolStat, WorkerRow,
-};
+use crate::agent::memory::{CalibrationPool, CalibrationRow, JournalEntry, Thesis, ToolStat};
 use crate::agent::metrics::ClosedTrade;
 use crate::ledger::Position;
 use crate::market::rss_news::Headline;
@@ -135,7 +133,6 @@ pub struct Snapshot {
     pub shadow_max: usize,
     pub decisions: i64,
     pub tool_calls: i64,
-    pub workers: i64,
     pub review_min: u64,
     pub next_review_at: Option<i64>,
     pub last_cycle_at: Option<i64>,
@@ -165,7 +162,6 @@ pub struct Snapshot {
     /// Empty until a fault crosses the reporting threshold.
     #[serde(default)]
     pub engine_defects: Vec<JournalEntry>,
-    pub workers_recent: Vec<WorkerRow>,
     pub tool_stats: Vec<ToolStat>,
     pub calibration_rows: Vec<CalibrationRow>,
     pub recent_trades: Vec<ClosedTrade>,

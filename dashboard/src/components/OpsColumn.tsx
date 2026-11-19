@@ -44,7 +44,6 @@ function ReadinessCard({ snapshot }: { snapshot: Snapshot | null }) {
           ["shadow", s?.shadow || "—"],
           ["decisions", `${s?.decisions ?? 0}`],
           ["tool calls", `${s?.tool_calls ?? 0}`],
-          ["workers", `${s?.workers ?? 0}`],
           ["margin used", plainPct((num(s?.margin_used) / Math.max(num(s?.equity), 1)) * 100)]
         ]}
       />

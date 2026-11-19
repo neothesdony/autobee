@@ -7,7 +7,6 @@
 //! 3. The stated confidence survives the round trip through the thesis, so a
 //!    guard exit can be scored against what the Queen said.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -438,8 +437,7 @@ async fn an_advisory_card_is_not_a_code_veto() {
             max_positions: 10,
             ..LoopConfig::default()
         },
-    )
-    .with_workers(Arc::new(NeutralVetoWorkers));
+    );
 
     // An order is sized at a price. The live engine refreshes marks from the
     // feed; the test supplies the one the feed would have.
@@ -623,27 +621,6 @@ async fn a_code_veto_is_published_to_the_live_feed() {
         }
     }
     assert!(found, "a code veto must be published to the live feed");
-}
-
-/// Workers that report nothing usable: the quorum refuses the trade.
-struct NeutralVetoWorkers;
-
-#[async_trait]
-impl autobees::agent::workers::WorkerService for NeutralVetoWorkers {
-    async fn spawn(
-        &self,
-        spec: autobees::agent::workers::WorkerSpec,
-        _ctx: &autobees::agent::tools::ToolCtx<'_>,
-    ) -> autobees::agent::workers::WorkerMemo {
-        autobees::agent::workers::WorkerMemo {
-            name: spec.name,
-            findings: "neutral".into(),
-            numbers: HashMap::from([("trend".to_string(), 0.0)]),
-            confidence: 0.8,
-            coin: spec.coin,
-            ..Default::default()
-        }
-    }
 }
 
 /// A refusal must be triageable from the archive alone. `bad_intent` on its

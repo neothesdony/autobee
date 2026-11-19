@@ -372,20 +372,23 @@ async fn a_failed_confirm_call_does_not_skip() {
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
-/// The guard costs nothing on the common path: a board with a side is not
-/// confirmed.
+/// The guard costs one extra encoding, not a confirm: a board with a side is
+/// asked in both option orders and not confirmed.
 #[tokio::test]
-async fn a_board_with_a_side_asks_the_judge_once() {
+async fn a_board_with_a_side_asks_both_orders_and_not_the_confirm() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let scripted = Arc::new(SeqJudge::new(vec![Ok(choice("LONG", 0.8))]));
+    let scripted = Arc::new(SeqJudge::new(vec![
+        Ok(choice("LONG", 0.8)),
+        Ok(choice("LONG", 0.8)),
+    ]));
     let queen = build(scripted.clone(), calls.clone());
 
     let _ = queen.cycle(&NoVenue, Decimal::from(10_000)).await;
 
     assert_eq!(
         scripted.asked(),
-        1,
-        "a pass must not pay for a confirm call"
+        2,
+        "two option orders, and no confirm call"
     );
 }
 
@@ -421,8 +424,8 @@ async fn a_coin_with_no_reading_keeps_the_board_in_the_deep_loop() {
     );
     assert_eq!(
         scripted.asked(),
-        2,
-        "one ask per sensed coin, and no confirm for an incomplete board"
+        3,
+        "two orders for the first coin, one failed ask for the second; no confirm"
     );
 }
 
@@ -431,6 +434,7 @@ async fn a_coin_with_no_reading_keeps_the_board_in_the_deep_loop() {
 async fn a_confirmed_hold_board_skips_the_deep_loop() {
     let calls = Arc::new(AtomicUsize::new(0));
     let scripted = Arc::new(SeqJudge::new(vec![
+        Ok(choice("HOLD", 0.95)),
         Ok(choice("HOLD", 0.95)),
         Ok(choice("HOLD", 0.90)),
     ]));

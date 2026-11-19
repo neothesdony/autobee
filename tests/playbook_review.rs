@@ -6,7 +6,6 @@ use autobees::agent::playbook_review::{
     CODE_CONTRACT, ModelVerdict, PlaybookAnalyzer, ReviewRequest, ReviewVerdict, TapeRow,
     build_tape, combine_verdict, diff_playbooks, parse_review, tape_table,
 };
-use autobees::agent::workers::{BrainWorkerService, WorkerPool};
 use autobees::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketApi, Ticker};
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -341,15 +340,11 @@ impl ChatTransport for StaticTransport {
     }
 }
 
-fn worker(chat: Arc<dyn ChatTransport>) -> Arc<BrainWorkerService> {
-    Arc::new(BrainWorkerService {
-        pool: Arc::new(WorkerPool::new(1)),
+fn worker(chat: Arc<dyn ChatTransport>) -> Arc<autobees::agent::playbook_review::BrainAnalyzer> {
+    Arc::new(autobees::agent::playbook_review::BrainAnalyzer {
         chat,
         model: "stub".into(),
-        max_tokens: 512,
-        deadline_ms: 1_000,
         spend: None,
-        judge: None,
     })
 }
 

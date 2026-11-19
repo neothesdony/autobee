@@ -15,10 +15,9 @@ use crate::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketA
 
 /// How long a single exchange request may take before it is abandoned.
 ///
-/// The market client is called from inside a worker, and a worker has a
-/// deadline. A request with no timeout can outlive that deadline: the worker
-/// is killed mid-call and returns a `missing` memo, which is a silent hole
-/// in the evidence rather than a refusal the journal can show.
+/// The market client is called from inside the model turn. A request with no
+/// timeout can outlive the cycle and leave a tool result the engine never
+/// records: a silent hole rather than a refusal the journal can show.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long the instrument list is cached before refetching.

@@ -5,15 +5,16 @@ use async_trait::async_trait;
 use rust_decimal::Decimal;
 use tokio::sync::Mutex;
 
+use crate::agent::brain::SharedChat;
 use crate::agent::brain::{Budget, ChatToolBrain, ChatTransport, HttpChat, Session};
 use crate::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use crate::agent::memory::Memory;
 use crate::agent::perception::HttpJudge;
+use crate::agent::playbook_review::{BrainAnalyzer, PlaybookAnalyzer};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::{ToolCtx, ToolName};
 use crate::agent::types::QueenDecision;
 use crate::agent::validate::VenueView;
-use crate::agent::workers::{BrainWorkerService, SharedChat, WorkerMemo, WorkerPool};
 use crate::archive::Archive;
 use crate::config::Config;
 use crate::exchange::types::{Executor, Instrument, MarketApi};
@@ -79,7 +80,7 @@ struct BrainMaker {
 #[async_trait]
 impl DecisionMaker for BrainMaker {
     async fn decide(&self, ctx: &ToolCtx<'_>) -> QueenDecision {
-        let pack = self.pack(ctx, 0);
+        let pack = self.pack(ctx);
         let base = self.system_for(ctx);
         let system = if pack.is_empty() {
             base
@@ -97,7 +98,7 @@ impl DecisionMaker for BrainMaker {
     }
 
     async fn decide_under(&self, ctx: &ToolCtx<'_>, playbook: &str) -> QueenDecision {
-        let pack = self.pack(ctx, 0);
+        let pack = self.pack(ctx);
         let base = self.system_for(ctx);
         let system = format!(
             "{base}\n\nMEMORY:\n{pack}\n\nCANDIDATE PLAYBOOK (follow this instead of the active one):\n{playbook}"
@@ -116,19 +117,14 @@ impl DecisionMaker for BrainMaker {
     async fn decide_with(
         &self,
         ctx: &ToolCtx<'_>,
-        memos: &[WorkerMemo],
         cards: &[crate::agent::recommend::RecommendationCard],
     ) -> QueenDecision {
-        let pack = self.pack(ctx, memos.len());
-        let block = crate::agent::channels::memo_block(memos);
+        let pack = self.pack(ctx);
         let cards_block = cards_block(cards);
         let base = self.system_for(ctx);
         let mut sections = vec![base];
         if !pack.is_empty() {
             sections.push(format!("MEMORY:\n{pack}"));
-        }
-        if !block.is_empty() {
-            sections.push(format!("MEMOS:\n{block}"));
         }
         if !cards_block.is_empty() {
             sections.push(cards_block.clone());
@@ -137,10 +133,8 @@ impl DecisionMaker for BrainMaker {
         tracing::debug!(
             target: crate::agent::brain::BRAIN_LOG_TARGET,
             prompt_kind = "decide_with",
-            memos = memos.len(),
             cards = cards.len(),
             pack_chars = pack.chars().count(),
-            memo_chars = block.chars().count(),
             card_chars = cards_block.chars().count(),
             system_chars = system.chars().count(),
             "brain prompt assembled"
@@ -156,7 +150,7 @@ impl DecisionMaker for BrainMaker {
             );
             return None;
         }
-        let pack = self.pack(ctx, 0);
+        let pack = self.pack(ctx);
         let mut session = self.session.lock().await;
         session.system = format!("{PROPOSE_SYSTEM}\n\nMEMORY:\n{pack}");
         session.messages.clear();
@@ -193,15 +187,12 @@ impl BrainMaker {
         system_prompt(self.live)
     }
 
-    /// The pack, minus the memos already rendered in this turn's `MEMOS:`
-    /// block. Passing the current fan-out size keeps each memo in the prompt
-    /// exactly once: `RECENT WORKER MEMOS` then holds the previous cycle's
-    /// evidence, which is what the section was for.
-    ///
+    /// The memory pack. The budget is what the whole request leaves after the
+    /// base prompt, tool schemas, and a message allowance.
     /// The budget is what the whole request leaves after the base prompt,
     /// tool schemas, and a message allowance. Without `ctx` the pack could
     /// overflow the model context no matter how small `context_tokens` was.
-    fn pack(&self, ctx: &ToolCtx<'_>, skip: usize) -> String {
+    fn pack(&self, ctx: &ToolCtx<'_>) -> String {
         let base = self.system_for(ctx);
         let budget = pack_budget(
             self.request_tokens,
@@ -209,9 +200,7 @@ impl BrainMaker {
             self.brain.tool_tokens(),
         )
         .min(self.context_tokens);
-        self.memory
-            .context_pack(None, budget, skip)
-            .unwrap_or_default()
+        self.memory.context_pack(None, budget).unwrap_or_default()
     }
 
     async fn run_with_system(&self, ctx: &ToolCtx<'_>, system: String) -> QueenDecision {
@@ -277,7 +266,7 @@ SCHEMA
 {"actions":[{"action":"open|add|trim|close|hold","coin":"BTCUSDT","side":"long|short",
 "size_usd":"<notional>","leverage":5,"stop_px":"90","take_profit_px":null,
 "edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
-"thesis":"one sentence naming the agreeing channels and the price-structure reading",
+"thesis":"one sentence naming the structure reading and the flow reading",
 "invalidation":"one sentence","confidence":0.6,"evidence":[]}],"rationale":"..."}
 
 PRECEDENCE
@@ -297,10 +286,13 @@ CORE RULES
    Size from the stop and the edge; the binding limits are the free margin and
    the leverage ceiling in rule 11. There is no fixed percentage of equity to
    copy.
-3. Quorum: price structure and flow. Both must agree with the side. Funding and
-   open interest are telemetry: they inform the rationale but do not vote.
-   Agreement is conviction, not a mechanical size multiplier:
-   the code does not scale size by channel count.
+3. Quorum: price structure and flow, read by you. Price structure is on the
+   card: trend, setup, reclaim, lower lows, range position, all computed by the
+   code on completed bars. Flow is the `news` tool: the coin's sentiment and
+   how many separate recent items name it. Both must agree with the side.
+   Funding and open interest are telemetry: they inform the rationale but do
+   not vote. Agreement is conviction, not a mechanical size multiplier: the
+   code does not scale size by reading count.
 4. Open only when both price structure and flow support the same side.
    A stop closer than one round-trip cost is refused: the loss at the stop is
    smaller than the fees, so pick a wider stop. A stop that is merely expensive
@@ -309,21 +301,22 @@ CORE RULES
      oversold or capitulating.
    - Price structure short: falling with intact lower highs, OR overbought or
      distributing.
-   Name the agreeing channels and the exact price-structure reading you trade on
-   in the thesis. The card's `reclaim 0` and its volume ratio are the code's
-   reading at its own baseline, not an entry threshold: no volume multiple is
-   required and nothing refuses a trade for a low one.
-5. An opposing channel is opposition, not a veto: report it, never subtract it
-   from an agreement. With two voting channels a split is not a quorum, so it
-   reads as too weak, not as a refusal.
+   Name the structure reading and the flow reading you trade on in the thesis.
+   The card's `reclaim 0` and its volume ratio are the code's reading at its
+   own baseline, not an entry threshold: no volume multiple is required and
+   nothing refuses a trade for a low one.
+5. An opposing reading is opposition, not a veto: report it, never subtract it
+   from an agreement. A split is not a quorum, so it reads as too weak, not as
+   a refusal.
 
 RECOMMENDATION RULE
 A RECOMMENDATION card is advice, not an order: accept it, hold against it, or
-spawn a worker to check it. No order exists unless you return one. The cards are
-the whole sensed board: a coin with no card was not sensed this cycle. A HOLD
-card is a coin the code and Laya would pass on — you may still open it, and you
-must say why in the thesis. Nothing in a card refuses a trade; if you choose it,
-it goes, and only the order-integrity checks can refuse it. Your 15m read is one
+check it with a tool before you decide. No order exists unless you return one.
+The cards are the whole sensed board: a coin with no card was not sensed this
+cycle. A HOLD card is a coin the code and Laya would pass on — you may still
+open it, and you must say why in the thesis. Nothing in a card refuses a trade;
+if you choose it, it goes, and only the order-integrity checks can refuse it.
+Your 15m read is one
 reading on the card, not a second opinion.
 6. Do not open a coin you already hold on the opposite side. Close it first.
 7. Scan the universe for edges beyond your holdings; do not concentrate in one
@@ -335,15 +328,21 @@ reading on the card, not a second opinion.
    the profit side protects nothing and is refused. The guard enforces stop_px;
    it does not close at take_profit_px. Return a close or trim when the mark
    reaches your target.
-10. Confidence is recorded, never a veto. The card states Laya's side and its
-    conviction; a reading below the confidence gate is a lean, not a screen.
+10. Confidence is recorded, never a veto. The card states Laya's direction
+    over the next hour, averaged over both option orders. Its probability is
+    withheld until it is calibrated against realised outcomes: on the record so
+    far a higher stated probability predicted a *lower* hit rate, so the label
+    is a direction, not a measured edge. A direction that disagrees with the
+    code's readings is a lean, not a screen.
 11. {{LEVERAGE_RULE}}
 
-WORKER BEES
-Call spawn_worker to commission one read-only worker for one narrow question
-(news on a coin, funding across the watchlist, OI trend). Pass tools and a single
-narrow question, then read the memo before deciding. Do not spawn workers you
-don't need."#;
+EVIDENCE
+There is no staff to commission and no second model to ask. Every reading is
+either on the card or one tool call away: candles and indicators, funding, open
+interest, news, the universe, the book, the journal and the calibration record.
+If you need a number the card does not carry, fetch it yourself before you
+decide. A question you cannot answer from the data is a reason to hold, not a
+reason to guess."#;
 
 // The owner's leverage ceiling lives in `validate`: the venue bracket can
 // allow more, but the engine never asks the Queen to reason about that
@@ -526,8 +525,6 @@ pub fn init(
         max_steps = cfg.agent_max_steps,
         context_tokens = cfg.agent_context_tokens,
         max_positions = cfg.agent_max_positions,
-        workers_max = cfg.agent_workers_max,
-        workers_per_decision = cfg.agent_workers_per_decision,
         watchlist = ?watchlist,
         "agent runtime configuration"
     );
@@ -582,7 +579,6 @@ pub fn init(
             ToolName::JournalWrite,
             ToolName::LessonWrite,
             ToolName::PlaybookWrite,
-            ToolName::SpawnWorker,
             // Orders are deliberately not a model tool. The Queen's actions
             // go through check_decision + physical_validate before execution;
             // a direct order tool would bypass that gate.
@@ -607,17 +603,15 @@ pub fn init(
         })
     };
 
-    // Built before the worker pool so a worker can score its own memo.
+    // Built before the reviewer so the review and the gate read one judge.
     let judge = build_judge(cfg);
 
-    let workers = Arc::new(BrainWorkerService {
-        pool: Arc::new(WorkerPool::new(cfg.agent_workers_max)),
-        chat,
+    // The model half of the playbook review. It is not a decision-maker: it
+    // reads a proposal against the tape and never places or refuses a trade.
+    let reviewer: Arc<dyn PlaybookAnalyzer> = Arc::new(BrainAnalyzer {
+        chat: chat.clone(),
         model: cfg.agent_deep_model.clone(),
-        max_tokens: cfg.agent_worker_tokens,
-        deadline_ms: cfg.agent_worker_deadline_ms,
         spend: Some(spend.clone()),
-        judge: judge.clone(),
     });
 
     if cfg.agent_playbook_auto_approve {
@@ -649,7 +643,6 @@ pub fn init(
             stop_proximity_atr: cfg.agent_stop_proximity_atr,
             protection_max_mark_age_secs: cfg.agent_protection_max_mark_age_secs,
             allow_protection_widen: cfg.agent_allow_protection_widen,
-            decision_max_coins: cfg.agent_decision_max_coins,
             evolve_trades: cfg.agent_evolve_trades,
             shadow_trades: cfg.agent_shadow_trades,
             supersede_brier: cfg.agent_supersede_brier,
@@ -657,15 +650,10 @@ pub fn init(
             supersede_min_samples: cfg.agent_supersede_min_samples,
             min_profit_r: cfg.agent_min_profit_r,
             stale_bars: cfg.agent_stale_bars,
-            scan_enabled: cfg.agent_scan_enabled,
-            scan_coins: cfg.agent_scan_coins,
-            sense_watchlist: cfg.agent_sense_watchlist,
-            sense_coins: cfg.agent_sense_coins,
             playbook_auto_approve: cfg.agent_playbook_auto_approve,
             playbook_review: cfg.agent_playbook_review,
             playbook_review_coins: cfg.agent_playbook_review_coins,
-            playbook_review_deadline_ms: cfg.agent_worker_deadline_ms,
-            workers_per_decision: cfg.agent_workers_per_decision,
+            playbook_review_deadline_ms: cfg.agent_playbook_review_deadline_ms,
             watchlist,
             universe_max: cfg.agent_universe_max,
             mode: cfg.mode.clone(),
@@ -687,8 +675,7 @@ pub fn init(
             reconcile_secs: cfg.agent_reconcile_secs,
         },
     )
-    .with_workers(workers.clone())
-    .with_reviewer(workers)
+    .with_reviewer(reviewer)
     .with_spend(spend.clone())
     .with_trend_cal(trend_cal);
 
@@ -726,15 +713,15 @@ pub fn init(
 #[cfg(test)]
 mod tests {
     use super::{BrainMaker, MAX_LEVERAGE, cards_block, system_prompt, top_by_volume};
+    use crate::agent::brain::SharedChat;
     use crate::agent::brain::{
         Budget, ChatMessage, ChatResponse, ChatToolBrain, ChatTransport, Session,
     };
     use crate::agent::r#loop::DecisionMaker;
-    use crate::agent::memory::{Memory, WorkerRecord};
-    use crate::agent::recommend::{FlowReading, Readings, RecommendationCard, Votes};
+    use crate::agent::memory::Memory;
+    use crate::agent::recommend::{Readings, RecommendationCard};
     use crate::agent::spend::SpendTracker;
     use crate::agent::tools::ToolCtx;
-    use crate::agent::workers::{SharedChat, WorkerMemo};
     use crate::exchange::types::{Instrument, Side};
     use crate::ledger::Ledger;
     use rust_decimal::Decimal;
@@ -755,11 +742,11 @@ mod tests {
     }
 
     #[test]
-    fn system_prompt_mentions_workers() {
+    fn system_prompt_says_there_is_no_staff() {
         let system = system_prompt(false);
-        assert!(system.contains("spawn_worker"));
-        assert!(system.contains("read-only"));
-        assert!(system.contains("Pass tools"));
+        assert!(system.contains("no staff to commission"));
+        assert!(!system.contains("spawn_worker"));
+        assert!(system.contains("fetch it yourself"));
     }
 
     #[test]
@@ -773,8 +760,8 @@ mod tests {
         );
         assert!(system.contains("opposition, not a veto"));
         assert!(system.contains("telemetry"));
-        assert!(system.contains("does not scale size by channel count"));
-        assert!(system.contains("a reading below the confidence gate is a lean"));
+        assert!(system.contains("does not scale size by reading count"));
+        assert!(system.contains("is a lean, not a screen"));
         assert!(system.contains("Confidence is recorded, never a veto"));
     }
 
@@ -969,12 +956,8 @@ mod tests {
             executor: None,
             ledger: &ledger,
             marks: &marks,
-            worker: false,
-            workers: None,
             news: None,
             archive: None,
-            spawned: None,
-            max_workers: 0,
             universe_max: 0,
             bus: None,
             judge: None,
@@ -988,141 +971,6 @@ mod tests {
         assert!(decision.actions.is_empty());
         let systems = transport.systems.lock().unwrap();
         assert!(systems.iter().any(|s| s.contains("CANDIDATE BODY")));
-    }
-
-    #[tokio::test]
-    async fn decide_with_injects_memos() {
-        let transport = Arc::new(CaptureTransport {
-            systems: std::sync::Mutex::new(Vec::new()),
-        });
-        let maker = maker(transport.clone());
-        let memory = maker.memory.clone();
-        let ledger = Ledger::default();
-        let marks = HashMap::new();
-        let ctx = ToolCtx {
-            memory: &memory,
-            market: None,
-            trend_cal: None,
-            executor: None,
-            ledger: &ledger,
-            marks: &marks,
-            worker: false,
-            workers: None,
-            news: None,
-            archive: None,
-            spawned: None,
-            max_workers: 0,
-            universe_max: 0,
-            bus: None,
-            judge: None,
-            playbook_auto_approve: false,
-            gate: crate::agent::levels::GateParams::default(),
-            now_ms: 0,
-        };
-        let memos = vec![
-            WorkerMemo {
-                name: "price-structure".into(),
-                coin: "ETHUSDT".into(),
-                numbers: HashMap::from([("trend".into(), 1.0), ("setup".into(), 1.0)]),
-                ..Default::default()
-            },
-            WorkerMemo {
-                name: "positioning".into(),
-                coin: "ETHUSDT".into(),
-                numbers: HashMap::from([
-                    ("funding_sign".into(), 1.0),
-                    ("oi_delta_sign".into(), 0.0),
-                ]),
-                ..Default::default()
-            },
-            WorkerMemo {
-                name: "flow".into(),
-                coin: "ETHUSDT".into(),
-                numbers: HashMap::from([("news_sentiment".into(), 1.0), ("mentions".into(), 3.0)]),
-                ..Default::default()
-            },
-        ];
-
-        let decision = maker.decide_with(&ctx, &memos, &[]).await;
-
-        assert!(decision.actions.is_empty());
-        let systems = transport.systems.lock().unwrap();
-        assert!(systems.iter().any(|s| s.contains("MEMOS:")));
-        assert!(systems.iter().any(|s| s.contains("price-structure")));
-        assert!(
-            systems
-                .iter()
-                .all(|s| !s.contains("EVIDENCE (code arithmetic")),
-            "the tally now lives on the cards, not in a second block"
-        );
-        assert!(
-            systems
-                .iter()
-                .all(|s| !s.contains("RECOMMENDATION (code + Laya")),
-            "no card, no block"
-        );
-    }
-
-    #[tokio::test]
-    async fn decide_with_renders_the_current_memos_once() {
-        let transport = Arc::new(CaptureTransport {
-            systems: std::sync::Mutex::new(Vec::new()),
-        });
-        let maker = maker(transport.clone());
-        let memory = maker.memory.clone();
-        let marker = "UNIQUE_MEMO_MARKER_9f3";
-        let worker = memory
-            .record_worker(&WorkerRecord {
-                name: "flow".into(),
-                question: "q".into(),
-                tokens: 0,
-                cost: "0".into(),
-                outcome: "ok".into(),
-                memo_id: None,
-                coin: "BTCUSDT".into(),
-            })
-            .unwrap();
-        memory.put_memo(worker, "flow", marker, 0.5).unwrap();
-
-        let ledger = Ledger::default();
-        let marks = HashMap::new();
-        let ctx = ToolCtx {
-            memory: &memory,
-            market: None,
-            trend_cal: None,
-            executor: None,
-            ledger: &ledger,
-            marks: &marks,
-            worker: false,
-            workers: None,
-            news: None,
-            archive: None,
-            spawned: None,
-            max_workers: 0,
-            universe_max: 0,
-            bus: None,
-            judge: None,
-            playbook_auto_approve: false,
-            gate: crate::agent::levels::GateParams::default(),
-            now_ms: 0,
-        };
-        let memos = vec![WorkerMemo {
-            name: "flow".into(),
-            coin: "ETHUSDT".into(),
-            findings: marker.into(),
-            confidence: 0.5,
-            ..Default::default()
-        }];
-
-        maker.decide_with(&ctx, &memos, &[]).await;
-
-        let systems = transport.systems.lock().unwrap();
-        let text = systems.last().expect("one model call").clone();
-        assert_eq!(
-            text.matches(marker).count(),
-            1,
-            "the current memo must appear once: {text}"
-        );
     }
 
     #[tokio::test]
@@ -1141,12 +989,8 @@ mod tests {
             executor: None,
             ledger: &ledger,
             marks: &marks,
-            worker: false,
-            workers: None,
             news: None,
             archive: None,
-            spawned: None,
-            max_workers: 0,
             universe_max: 0,
             bus: None,
             judge: None,
@@ -1159,26 +1003,18 @@ mod tests {
             side: None,
             label: Some("HOLD".into()),
             conviction: 0.51,
-            votes: Votes {
-                long: vec!["flow".into(), "price-structure".into()],
-                short: Vec::new(),
-                long_verdict: None,
-                short_verdict: None,
-            },
             readings: Readings {
                 range_pos_1h: Some(0.83),
                 reclaim: Some(false),
                 ..Default::default()
             },
-            flow: FlowReading::default(),
             class_stats: Vec::new(),
             cost_ratio: None,
             cost_warn: 0.35,
-            missing_workers: Vec::new(),
             reasons: vec!["reclaim not confirmed (hl=1, vol=0.99)".into()],
         };
 
-        maker.decide_with(&ctx, &[], &[card]).await;
+        maker.decide_with(&ctx, &[card]).await;
 
         let systems = transport.systems.lock().unwrap();
         let text = systems.last().expect("one model call").clone();
@@ -1202,13 +1038,10 @@ mod tests {
             side: Some(Side::Short),
             label: Some("SHORT".into()),
             conviction: 0.72,
-            votes: Votes::default(),
             readings: Readings::default(),
-            flow: FlowReading::default(),
             class_stats: Vec::new(),
             cost_ratio: None,
             cost_warn: 0.35,
-            missing_workers: Vec::new(),
             reasons: vec!["1h RSI 77.9".into()],
         };
         let block = cards_block(std::slice::from_ref(&card));

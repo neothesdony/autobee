@@ -15,14 +15,13 @@ use std::fmt::Write as _;
 
 use crate::agent::metrics::ClassStat;
 use crate::agent::playbook_review::TapeRow;
-use crate::agent::sizing::{self, Verdict};
-use crate::agent::workers::WorkerMemo;
+use crate::agent::readings::Reading;
 use crate::exchange::types::Side;
 use crate::market::indicators::RANGE_POSITION_BARS;
 
 /// The block header the Queen reads above the cards.
 pub const HEADER: &str =
-    "RECOMMENDATION (code + Laya; advice only — accept, hold, or check with a worker):";
+    "RECOMMENDATION (code + Laya; advice only — accept, hold, or check it with a tool):";
 
 /// Laya's side for one coin. `side: None` is `HOLD`.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,15 +53,6 @@ impl Recommendation {
     }
 }
 
-/// The channels the code counted for each side, and what it made of them.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Votes {
-    pub long: Vec<String>,
-    pub short: Vec<String>,
-    pub long_verdict: Option<Verdict>,
-    pub short_verdict: Option<Verdict>,
-}
-
 /// The canonical readings the card carries.
 ///
 /// Every field is `Option` on purpose: a reading that could not be computed is
@@ -84,19 +74,8 @@ pub struct Readings {
     pub atr_15m_pct: Option<f64>,
     pub funding: Option<f64>,
     /// What the code reads as the setup: `+1` washed out (long), `-1`
-    /// overbought (short), `0` neither. Display only: `evidence_report` still
-    /// counts the worker's own `setup` vote.
+    /// overbought (short), `0` neither.
     pub setup_code: Option<f64>,
-    /// The `setup` number the price-structure worker reported.
-    pub setup_worker: Option<f64>,
-}
-
-/// The flow channel's reading: direction and how many coin-specific mentions
-/// it was based on.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct FlowReading {
-    pub sentiment: Option<f64>,
-    pub mentions: Option<f64>,
 }
 
 /// One coin's card.
@@ -110,9 +89,7 @@ pub struct RecommendationCard {
     /// failed reading must not render as a confident `HOLD`.
     pub label: Option<String>,
     pub conviction: f64,
-    pub votes: Votes,
     pub readings: Readings,
-    pub flow: FlowReading,
     /// The book's record per setup class. The Queen declares the class, so the
     /// card states the whole book rather than guess which one she will name.
     pub class_stats: Vec<ClassStat>,
@@ -122,14 +99,6 @@ pub struct RecommendationCard {
     /// The ratio above which the card warns. The old hard 0.35 refusal is a
     /// warning now; only a stop inside one round trip is refused downstream.
     pub cost_warn: f64,
-    /// The voting channels the paid fan-out did not run for this coin.
-    ///
-    /// The code's structure readings cover every coin on the board, but the
-    /// `flow` and `price-structure` workers only cover the fan-out. Empty when
-    /// both ran. Without this, `0/2` reads as "both channels looked and
-    /// abstained" when one of them never ran — the difference between "no
-    /// evidence" and "evidence against".
-    pub missing_workers: Vec<String>,
     /// One line per reading that does not support the card's side.
     pub reasons: Vec<String>,
 }
@@ -161,32 +130,21 @@ impl RecommendationCard {
     }
 }
 
-/// The first memo for `coin` with `name`.
-fn memo<'a>(memos: &'a [WorkerMemo], coin: &str, name: &str) -> Option<&'a WorkerMemo> {
-    memos.iter().find(|m| m.coin == coin && m.name == name)
+/// The first reading for `coin` with `name`.
+fn reading<'a>(readings: &'a [Reading], coin: &str, name: &str) -> Option<&'a Reading> {
+    readings.iter().find(|m| m.coin == coin && m.name == name)
 }
 
-/// A number from one named memo for this coin.
-fn number(memos: &[WorkerMemo], coin: &str, name: &str, key: &str) -> Option<f64> {
-    memo(memos, coin, name).and_then(|m| m.numbers.get(key).copied())
-}
-
-/// The flow channel's reading for this coin: its direction and how many
-/// coin-specific mentions it was based on.
-fn flow_reading(memos: &[WorkerMemo], coin: &str) -> FlowReading {
-    let flow = memo(memos, coin, "flow");
-    FlowReading {
-        sentiment: flow.and_then(|m| m.numbers.get("news_sentiment").copied()),
-        mentions: flow.and_then(|m| m.numbers.get("mentions").copied()),
-    }
+/// A number from one named reading for this coin.
+fn number(readings: &[Reading], coin: &str, name: &str, key: &str) -> Option<f64> {
+    reading(readings, coin, name).and_then(|m| m.numbers.get(key).copied())
 }
 
 /// The code's setup reading: `+1` when the 1h reading is washed out, `-1` when
 /// it is extended, `0` otherwise. `None` when neither input exists.
 ///
-/// The thresholds are code-owned, and this number is display only: the quorum
-/// keeps counting the worker's `setup`, and the card flags a disagreement
-/// instead of silently rewriting the vote.
+/// The thresholds are code-owned, and this number is a reading, not a vote:
+/// the execution path refuses nothing on it.
 fn setup_code(rsi_1h: Option<f64>, range_pos_1h: Option<f64>) -> Option<f64> {
     if rsi_1h.is_none() && range_pos_1h.is_none() {
         return None;
@@ -208,41 +166,41 @@ fn setup_code(rsi_1h: Option<f64>, range_pos_1h: Option<f64>) -> Option<f64> {
 #[must_use]
 pub fn build_cards(
     tape: &[TapeRow],
-    memos: &[WorkerMemo],
+    readings: &[Reading],
     stats: &[ClassStat],
     recs: &[Recommendation],
     cost_warn: f64,
 ) -> Vec<RecommendationCard> {
     tape.iter()
-        .map(|row| build_card(row, memos, stats, recs, cost_warn))
+        .map(|row| build_card(row, readings, stats, recs, cost_warn))
         .collect()
 }
 
 fn build_card(
     row: &TapeRow,
-    memos: &[WorkerMemo],
+    readings: &[Reading],
     stats: &[ClassStat],
     recs: &[Recommendation],
     cost_warn: f64,
 ) -> RecommendationCard {
     let coin = row.coin.as_str();
-    let report = sizing::evidence_report(coin, memos);
     let recommendation = recs.iter().find(|rec| rec.coin == coin);
 
-    let range_pos_1h = number(memos, coin, "structure-1h", "range_pos_1h").or(row.range_1h);
-    let lower_lows_1h = number(memos, coin, "structure-1h", "lower_lows");
-    let breakdown_1h = number(memos, coin, "structure-1h", "breakdown_confirmed").map(|v| v > 0.0);
-    let reclaim = number(memos, coin, "structure-15m", "reclaim").map(|v| v > 0.0);
-    let higher_lows_15m = number(memos, coin, "structure-15m", "higher_lows");
-    // The memo's ratio is measured against the gate's baseline, the tape's
+    let range_pos_1h = number(readings, coin, "structure-1h", "range_pos_1h").or(row.range_1h);
+    let lower_lows_1h = number(readings, coin, "structure-1h", "lower_lows");
+    let breakdown_1h =
+        number(readings, coin, "structure-1h", "breakdown_confirmed").map(|v| v > 0.0);
+    let reclaim = number(readings, coin, "structure-15m", "reclaim").map(|v| v > 0.0);
+    let higher_lows_15m = number(readings, coin, "structure-15m", "higher_lows");
+    // The reading's ratio is measured against the gate's baseline, the tape's
     // against its own ten bars; the card prints whichever number it carries,
     // with that number's denominator. With no 15m structure the tape can still
     // supply the reading, but only when it had 15m candles at all.
-    let memo_volume = number(memos, coin, "structure-15m", "volume_ratio");
-    let (volume_ratio_15m, volume_ratio_bars) = match memo_volume {
+    let reading_volume = number(readings, coin, "structure-15m", "volume_ratio");
+    let (volume_ratio_15m, volume_ratio_bars) = match reading_volume {
         Some(ratio) => (
             Some(ratio),
-            number(memos, coin, "structure-15m", "volume_bars")
+            number(readings, coin, "structure-15m", "volume_bars")
                 .map_or(row.volume_ratio_bars, |bars| bars as usize),
         ),
         None => (
@@ -250,7 +208,6 @@ fn build_card(
             row.volume_ratio_bars,
         ),
     };
-    let setup_worker = number(memos, coin, "price-structure", "setup");
     let code_setup = setup_code(row.rsi_1h, range_pos_1h);
 
     let readings = Readings {
@@ -268,25 +225,10 @@ fn build_card(
         atr_15m_pct: row.atr_15m_pct,
         funding: row.funding,
         setup_code: code_setup,
-        setup_worker,
     };
 
     let side = recommendation.and_then(|rec| rec.side);
     let mut reasons = Vec::new();
-
-    // A channel that never ran says nothing about the coin. Say so before the
-    // readings, because it changes what the empty vote lists mean.
-    let missing_workers: Vec<String> = ["flow", "price-structure"]
-        .into_iter()
-        .filter(|name| memo(memos, coin, name).is_none())
-        .map(str::to_string)
-        .collect();
-    if !missing_workers.is_empty() {
-        reasons.push(format!(
-            "{} did not run for this coin",
-            missing_workers.join(" and ")
-        ));
-    }
 
     if reclaim == Some(false) {
         reasons.push(format!(
@@ -294,16 +236,6 @@ fn build_card(
             count(higher_lows_15m),
             hundredths(volume_ratio_15m),
         ));
-    }
-    if let (Some(worker), Some(code)) = (setup_worker, code_setup) {
-        if round_sign(worker) != round_sign(code) {
-            reasons.push(format!(
-                "worker setup {} not supported by the code (rsi {}, range {})",
-                signed_int(worker),
-                tenths(row.rsi_1h),
-                hundredths(range_pos_1h),
-            ));
-        }
     }
     if code_setup == Some(-1.0) {
         reasons.push(format!("1h RSI {}", tenths(row.rsi_1h)));
@@ -332,22 +264,10 @@ fn build_card(
         side,
         label: recommendation.map(|rec| rec.label.clone()),
         conviction: recommendation.map_or(0.0, |rec| rec.conviction),
-        votes: Votes {
-            long: report.long_votes.iter().map(|v| (*v).to_string()).collect(),
-            short: report
-                .short_votes
-                .iter()
-                .map(|v| (*v).to_string())
-                .collect(),
-            long_verdict: Some(sizing::verdict(&report, Side::Long)),
-            short_verdict: Some(sizing::verdict(&report, Side::Short)),
-        },
         readings,
-        flow: flow_reading(memos, coin),
         class_stats: stats.to_vec(),
         cost_ratio: None,
         cost_warn,
-        missing_workers,
         reasons,
     }
 }
@@ -364,18 +284,18 @@ fn signed_tenths(value: Option<f64>) -> String {
     value.map_or_else(|| "?".to_string(), |v| format!("{v:+.1}"))
 }
 
-fn signed_int(value: f64) -> String {
-    format!("{:+}", round_sign(value))
-}
-
-/// The integer a −1/0/+1 reading stands for. Comparing the rounded integers
-/// keeps the equality out of `f64`.
-fn round_sign(value: f64) -> i64 {
-    value.round() as i64
-}
-
 fn count(value: Option<f64>) -> String {
     value.map_or_else(|| "?".to_string(), |v| format!("{}", v.round() as i64))
+}
+
+/// `1h`, or `45m` when the horizon is not a whole number of hours.
+fn horizon_label() -> String {
+    let minutes = crate::agent::labels::DIRECTION_HORIZON_MINUTES;
+    if minutes % 60 == 0 {
+        format!("{}h", minutes / 60)
+    } else {
+        format!("{minutes}m")
+    }
 }
 
 fn reclaim_label(reclaim: Option<bool>) -> &'static str {
@@ -416,19 +336,13 @@ fn compact_line(card: &RecommendationCard) -> String {
     let readings = &card.readings;
     let side = card.label.as_deref().unwrap_or("—");
     format!(
-        "{} | Laya {} {:.2} | votes long=[{}] {}/{} short=[{}] {}/{} \
+        "{} | Laya {} ({}) \
          | 1h rsi {} range {}/{} slope {} lower_lows {} \
-         | 15m rsi {} hl {} vol {}/{} reclaim {} setup w{}/c{} atr {}% \
-         | flow {}/{} | {} | {}{}",
+         | 15m rsi {} hl {} vol {}/{} reclaim {} setup {} atr {}% \
+         | {} | {}{}",
         card.coin,
         side,
-        card.conviction,
-        card.votes.long.join(", "),
-        card.votes.long.len(),
-        sizing::MIN_AGREEMENTS,
-        card.votes.short.join(", "),
-        card.votes.short.len(),
-        sizing::MIN_AGREEMENTS,
+        horizon_label(),
         tenths(readings.rsi_1h),
         hundredths(readings.range_pos_1h),
         RANGE_POSITION_BARS,
@@ -439,27 +353,12 @@ fn compact_line(card: &RecommendationCard) -> String {
         hundredths(readings.volume_ratio_15m),
         readings.volume_ratio_bars,
         reclaim_label(readings.reclaim),
-        worker_setup(readings.setup_worker),
         code_setup(readings.setup_code),
         hundredths(readings.atr_15m_pct),
-        signed_int_or_question(card.flow.sentiment),
-        count(card.flow.mentions),
         class_summary(&card.class_stats),
         cost_label(card),
-        missing_note(card),
+        ""
     )
-}
-
-/// ` | not run: flow` when the fan-out did not cover this coin, else empty.
-///
-/// The card's `0/2` counts the channels that answered. Naming the ones that
-/// were never asked keeps the count from reading as evidence against a coin.
-fn missing_note(card: &RecommendationCard) -> String {
-    if card.missing_workers.is_empty() {
-        String::new()
-    } else {
-        format!(" | not run: {}", card.missing_workers.join(", "))
-    }
 }
 
 /// `cost 0.21R` once a stop has been priced, `cost warn 0.35R` before.
@@ -476,18 +375,9 @@ fn cost_label(card: &RecommendationCard) -> String {
     )
 }
 
-/// `w1`, `w-1`, `w0`, or `w?` when the worker reported no setup.
-fn worker_setup(value: Option<f64>) -> String {
-    value.map_or_else(|| "?".to_string(), |v| format!("{}", v.round() as i64))
-}
-
-/// `c1`, `c-1`, `c0`, or `c?` when the code cannot read the setup.
+/// `1`, `-1`, `0`, or `?` when the code cannot read the setup.
 fn code_setup(value: Option<f64>) -> String {
     value.map_or_else(|| "?".to_string(), |v| format!("{}", v.round() as i64))
-}
-
-fn signed_int_or_question(value: Option<f64>) -> String {
-    value.map_or_else(|| "?".to_string(), signed_int)
 }
 
 /// The book's record, one `class n= w= avgR net` clause per class.

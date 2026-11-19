@@ -86,7 +86,6 @@ pub async fn collect(q: &QueenLoop) {
     snap.shadow_max = shadow_max;
     snap.decisions = q.memory.decision_count().unwrap_or(0);
     snap.tool_calls = q.memory.tool_call_total().unwrap_or(0);
-    snap.workers = q.memory.worker_count().unwrap_or(0);
     if let Ok(playbook) = q.memory.current_playbook() {
         snap.playbook_version = playbook.version;
         snap.playbook_reason = playbook.reason;
@@ -136,7 +135,6 @@ pub async fn collect(q: &QueenLoop) {
         .memory
         .recent_journal_kinds(&["engine_defect"], 4)
         .unwrap_or_default();
-    snap.workers_recent = q.memory.recent_workers(12).unwrap_or_default();
     snap.tool_stats = q.memory.tool_stats(8).unwrap_or_default();
     snap.calibration_rows = q.memory.calibration_rows(8).unwrap_or_default();
     snap.recent_trades = q.memory.closed_trades(8).unwrap_or_default();

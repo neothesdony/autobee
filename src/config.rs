@@ -15,13 +15,13 @@ pub enum ConfigError {
     Invalid { key: &'static str, value: String },
 }
 
-/// The default worker deadline, in milliseconds.
+/// The default playbook-review deadline, in milliseconds.
 ///
-/// A worker's deadline must outlive the deep model's own timeout, so that a
-/// worker is never cut off while its model is still legitimately answering.
-/// The worker pool and the config default read this one number, so the
-/// fallback in `spawn_worker` cannot drift from the configured value.
-pub const WORKER_DEADLINE_MS: u64 = 60_000;
+/// The review's deadline must outlive the deep model's own timeout, so a
+/// review is never cut off while its model is still legitimately answering.
+/// The config default and the loop's fallback read this one number, so they
+/// cannot drift.
+pub const PLAYBOOK_REVIEW_DEADLINE_MS: u64 = 60_000;
 
 /// How much internal reasoning a deep-model call may buy.
 ///
@@ -157,12 +157,6 @@ pub struct Config {
     pub agent_perception_coins: usize,
     /// How many headline titles the perception state carries.
     pub agent_perception_headlines: usize,
-    pub agent_workers_max: usize,
-    pub agent_workers_per_decision: usize,
-    /// Coins a single decision may add to the post-decision evidence sweep.
-    pub agent_decision_max_coins: usize,
-    pub agent_worker_tokens: u32,
-    pub agent_worker_deadline_ms: u64,
     pub agent_evolve_trades: usize,
     pub agent_evolve_min_trades: u64,
     pub agent_shadow_trades: usize,
@@ -177,15 +171,6 @@ pub struct Config {
     /// How many hours a position may sit before the profit floor stops
     /// applying, so an invalidated thesis can still leave. `0` = no escape.
     pub agent_stale_bars: u64,
-    /// Rank the universe in Rust and sense the top N instead of rotating one
-    /// watchlist coin per cycle.
-    pub agent_scan_enabled: bool,
-    pub agent_scan_coins: usize,
-    /// Sense the whole watchlist every cycle instead of rotating one coin.
-    pub agent_sense_watchlist: bool,
-    /// Cap on sensed coins per cycle (watchlist ∪ holdings ∪ scan shortlist),
-    /// so a top-10 auto watchlist cannot fan out 20 workers.
-    pub agent_sense_coins: usize,
     /// How much of paper's calibration record a live decision keeps hearing,
     /// forever. Zero restores the old live-only behaviour exactly.
     pub agent_paper_weight: f64,
@@ -196,6 +181,9 @@ pub struct Config {
     pub agent_playbook_review: bool,
     /// How many names the review tape measures.
     pub agent_playbook_review_coins: usize,
+    /// A review that outlives this deadline is `uncertain`, not a hanging
+    /// cycle.
+    pub agent_playbook_review_deadline_ms: u64,
     pub mode: String,
     pub start_cash: Decimal,
     pub dry_run: bool,
@@ -414,11 +402,10 @@ impl Config {
             agent_perception_gate: parse_or("AGENT_PERCEPTION_GATE", 0.7)?,
             agent_perception_coins: parse_or("AGENT_PERCEPTION_COINS", 6)?,
             agent_perception_headlines: parse_or("AGENT_PERCEPTION_HEADLINES", 12)?,
-            agent_workers_max: parse_or("AGENT_WORKERS_MAX", 4)?,
-            agent_workers_per_decision: parse_or("AGENT_WORKERS_PER_DECISION", 4)?,
-            agent_decision_max_coins: parse_or("AGENT_DECISION_MAX_COINS", 2)?,
-            agent_worker_tokens: parse_or("AGENT_WORKER_TOKENS", 20_000)?,
-            agent_worker_deadline_ms: parse_or("AGENT_WORKER_DEADLINE_MS", WORKER_DEADLINE_MS)?,
+            agent_playbook_review_deadline_ms: parse_or(
+                "AGENT_PLAYBOOK_REVIEW_DEADLINE_MS",
+                PLAYBOOK_REVIEW_DEADLINE_MS,
+            )?,
             agent_evolve_trades: parse_or("AGENT_EVOLVE_TRADES", 50)?,
             agent_evolve_min_trades: parse_or("AGENT_EVOLVE_MIN_TRADES", 10)?,
             agent_shadow_trades: parse_or("AGENT_SHADOW_TRADES", 25)?,
@@ -427,10 +414,6 @@ impl Config {
             agent_enforce_take_profit: parse_or("AGENT_ENFORCE_TAKE_PROFIT", false)?,
             agent_min_profit_r: parse_or("AGENT_MIN_PROFIT_R", 0.0)?,
             agent_stale_bars: parse_or("AGENT_STALE_BARS", 8)?,
-            agent_scan_enabled: parse_or("AGENT_SCAN_ENABLED", false)?,
-            agent_scan_coins: parse_or("AGENT_SCAN_COINS", 3)?,
-            agent_sense_watchlist: parse_or("AGENT_SENSE_WATCHLIST", true)?,
-            agent_sense_coins: parse_or("AGENT_SENSE_COINS", 6)?,
             agent_paper_weight,
             agent_playbook_auto_approve: parse_or("AGENT_PLAYBOOK_AUTO_APPROVE", false)?,
             agent_playbook_review: parse_or("AGENT_PLAYBOOK_REVIEW", true)?,

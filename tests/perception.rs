@@ -113,5 +113,8 @@ fn for_coin_keeps_only_this_coins_row_and_mark() {
         one.to_json()
     );
     // The account is the same book, whichever coin is being judged.
-    assert_eq!(one.account.equity, state().account.equity);
+    assert_eq!(
+        one.account.as_ref().map(|a| &a.equity),
+        state().account.as_ref().map(|a| &a.equity)
+    );
 }

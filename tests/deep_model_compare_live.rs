@@ -262,7 +262,6 @@ fn queen_tools() -> Vec<ToolName> {
         ToolName::JournalWrite,
         ToolName::LessonWrite,
         ToolName::PlaybookWrite,
-        ToolName::SpawnWorker,
     ]
 }
 
@@ -463,12 +462,8 @@ async fn qwen_and_beam_see_the_same_snapshot() {
                 executor: None,
                 ledger: &ledger,
                 marks: &marks,
-                worker: false,
-                workers: None,
                 news: Some(&news),
                 archive: None,
-                spawned: None,
-                max_workers: 0,
                 universe_max: 20,
                 bus: None,
                 judge: None,

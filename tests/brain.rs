@@ -132,12 +132,8 @@ async fn tool_loop_runs_and_concludes() {
         executor: None,
         ledger: &ledger,
         marks: &marks,
-        worker: false,
-        workers: None,
         news: None,
         archive: None,
-        spawned: None,
-        max_workers: 0,
         universe_max: 0,
         bus: None,
         judge: None,
@@ -188,12 +184,8 @@ async fn step_limit_yields_hold() {
         executor: None,
         ledger: &ledger,
         marks: &marks,
-        worker: false,
-        workers: None,
         news: None,
         archive: None,
-        spawned: None,
-        max_workers: 0,
         universe_max: 0,
         bus: None,
         judge: None,
@@ -245,12 +237,8 @@ async fn malformed_json_yields_hold() {
         executor: None,
         ledger: &ledger,
         marks: &marks,
-        worker: false,
-        workers: None,
         news: None,
         archive: None,
-        spawned: None,
-        max_workers: 0,
         universe_max: 0,
         bus: None,
         judge: None,
@@ -298,12 +286,8 @@ fn brain_ctx<'a>(
         executor: None,
         ledger,
         marks,
-        worker: false,
-        workers: None,
         news: None,
         archive: None,
-        spawned: None,
-        max_workers: 0,
         universe_max: 0,
         bus: None,
         judge: None,
@@ -572,12 +556,8 @@ async fn request_has_system_wake_and_tool_schema() {
         executor: None,
         ledger: &ledger,
         marks: &marks,
-        worker: false,
-        workers: None,
         news: None,
         archive: None,
-        spawned: Some(&AtomicUsize::new(0)),
-        max_workers: 0,
         universe_max: 0,
         bus: None,
         judge: None,
@@ -621,12 +601,8 @@ async fn parses_json_after_model_narration() {
         executor: None,
         ledger: &ledger,
         marks: &marks,
-        worker: false,
-        workers: None,
         news: None,
         archive: None,
-        spawned: Some(&AtomicUsize::new(0)),
-        max_workers: 0,
         universe_max: 0,
         bus: None,
         judge: None,
@@ -699,12 +675,8 @@ async fn final_step_removes_tools_and_asks_for_json() {
         executor: None,
         ledger: &ledger,
         marks: &marks,
-        worker: false,
-        workers: None,
         news: None,
         archive: None,
-        spawned: Some(&AtomicUsize::new(0)),
-        max_workers: 0,
         universe_max: 0,
         bus: None,
         judge: None,
@@ -844,60 +816,4 @@ async fn a_brain_stops_before_the_request_that_breaks_its_budget() {
     assert_eq!(decision.rationale, TOKEN_BUDGET_HOLD);
     assert!(brain.stopped_by_budget());
     assert_eq!(calls.load(Ordering::SeqCst), 1, "no second request");
-}
-
-#[tokio::test]
-async fn a_worker_cut_by_its_budget_is_missing_not_wrong() {
-    use autobees::agent::workers::{BrainWorkerService, WorkerPool, WorkerService, WorkerSpec};
-
-    let service = BrainWorkerService {
-        pool: Arc::new(WorkerPool::new(1)),
-        chat: Arc::new(FakeTransport {
-            responses: Mutex::new(VecDeque::from(vec![
-                ChatResponse {
-                    content: Some("reading".into()),
-                    tool_calls: vec![market_call()],
-                    usage: Usage {
-                        input_tokens: 1200,
-                        output_tokens: 1200,
-                    },
-                },
-                ChatResponse {
-                    content: Some(final_json()),
-                    tool_calls: Vec::new(),
-                    usage: Usage::default(),
-                },
-            ])),
-            calls: Arc::new(AtomicUsize::new(0)),
-        }),
-        model: "m".into(),
-        // 2000 tokens is 3 steps by the existing `budget_tokens / 512` rule, so
-        // the loop really does reach the second budget check.
-        max_tokens: 2000,
-        deadline_ms: 5_000,
-        spend: None,
-        judge: None,
-    };
-    let spec = WorkerSpec {
-        name: "market".into(),
-        question: "read the 15m bars".into(),
-        tools: vec![ToolName::Market],
-        budget_tokens: 2000,
-        deadline_ms: 5_000,
-        coin: "BTCUSDT".into(),
-    };
-    let memory = Memory::in_memory().unwrap();
-    let market = StubMarket;
-    let ledger = Ledger::default();
-    let marks = HashMap::new();
-    let ctx = brain_ctx(&memory, &market, &ledger, &marks);
-
-    let memo = service.spawn(spec, &ctx).await;
-
-    assert!(memo.missing, "a cut worker has no answer: {memo:?}");
-    assert!(
-        memo.tokens >= 2000,
-        "its own tokens, not the cycle's: {memo:?}"
-    );
-    assert_eq!(memo.confidence, 0.0);
 }

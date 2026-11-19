@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -10,7 +9,6 @@ use sha2::{Digest, Sha256};
 
 use crate::agent::metrics::{ClassStat, ClosedTrade};
 use crate::agent::types::{Action, EdgeClass, QueenIntent};
-use crate::agent::workers::WorkerMemo;
 use crate::ledger::Ledger;
 use crate::snapshot::GateSummary;
 
@@ -192,29 +190,6 @@ pub struct CalibrationPool {
     pub effective_brier: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkerRow {
-    pub name: String,
-    pub question: String,
-    pub tokens: i64,
-    pub cost: String,
-    pub outcome: String,
-    pub created: i64,
-    pub memo_id: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkerRecord {
-    pub name: String,
-    pub question: String,
-    pub tokens: i64,
-    pub cost: String,
-    pub outcome: String,
-    pub memo_id: Option<i64>,
-    /// The coin this shift analysed, or empty for a cross-coin question.
-    pub coin: String,
-}
-
 /// Persisted paper account: the start cash is part of the key so changing
 /// `AUTOBEES_START_CASH` does not silently mix two different accounts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -321,7 +296,7 @@ impl Memory {
         let conn = self.guard();
         // Every journal write is model output or model-adjacent, so it is
         // scrubbed before it lands. The design requires redaction on every
-        // persisted string, not only on the archive and worker paths.
+        // persisted string, not only on the archive path.
         conn.execute(
             "INSERT INTO queen_journal (mode, ts, kind, coin, text, tags, decision_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -913,47 +888,6 @@ impl Memory {
         Ok(())
     }
 
-    pub fn record_worker(&self, w: &WorkerRecord) -> rusqlite::Result<i64> {
-        let conn = self.guard();
-        conn.execute(
-            "INSERT INTO queen_workers (mode, name, question, tokens, cost, outcome, memo_id, created, coin)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                self.mode,
-                w.name,
-                w.question,
-                w.tokens,
-                w.cost,
-                w.outcome,
-                w.memo_id,
-                now(),
-                w.coin
-            ],
-        )?;
-        Ok(conn.last_insert_rowid())
-    }
-
-    pub fn put_memo(
-        &self,
-        worker_id: i64,
-        text: &str,
-        findings: &str,
-        confidence: f64,
-    ) -> rusqlite::Result<i64> {
-        let conn = self.guard();
-        conn.execute(
-            "INSERT INTO queen_worker_memos (mode, worker_id, text, findings, confidence, created)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![self.mode, worker_id, text, findings, confidence, now()],
-        )?;
-        let memo_id = conn.last_insert_rowid();
-        conn.execute(
-            "UPDATE queen_workers SET memo_id = ?1 WHERE id = ?2 AND mode = ?3",
-            params![memo_id, worker_id, self.mode],
-        )?;
-        Ok(memo_id)
-    }
-
     pub fn append_calibration(&self, said: f64, realised: f64, brier: f64) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
@@ -1004,15 +938,6 @@ impl Memory {
         )
     }
 
-    pub fn worker_count(&self) -> rusqlite::Result<i64> {
-        let conn = self.guard();
-        conn.query_row(
-            "SELECT COUNT(*) FROM queen_workers WHERE mode = ?1",
-            params![self.mode],
-            |row| row.get(0),
-        )
-    }
-
     pub fn tool_stats(&self, n: usize) -> rusqlite::Result<Vec<ToolStat>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
@@ -1046,59 +971,6 @@ impl Memory {
                     said: row.get(0)?,
                     realised: row.get(1)?,
                     brier: row.get(2)?,
-                })
-            },
-        )?;
-        rows.collect()
-    }
-
-    pub fn recent_workers(&self, n: usize) -> rusqlite::Result<Vec<WorkerRow>> {
-        let conn = self.guard();
-        let mut stmt = conn.prepare(
-            "SELECT name, question, tokens, cost, outcome, created, memo_id
-             FROM queen_workers WHERE mode = ?1 ORDER BY id DESC LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(
-            params![self.mode, i64::try_from(n).unwrap_or(i64::MAX)],
-            |row| {
-                Ok(WorkerRow {
-                    name: row.get(0)?,
-                    question: row.get(1)?,
-                    tokens: row.get(2)?,
-                    cost: row.get(3)?,
-                    outcome: row.get(4)?,
-                    created: row.get(5)?,
-                    memo_id: row.get(6)?,
-                })
-            },
-        )?;
-        rows.collect()
-    }
-
-    /// Recent worker memos, newest first. `numbers` is live-only, so it is
-    /// empty here; the findings text is what carries across cycles.
-    pub fn recent_memos(&self, n: usize) -> rusqlite::Result<Vec<WorkerMemo>> {
-        let conn = self.guard();
-        let mut stmt = conn.prepare(
-            "SELECT w.name, w.coin, m.findings, m.confidence, w.outcome
-             FROM queen_worker_memos m
-             JOIN queen_workers w ON w.id = m.worker_id
-             WHERE m.mode = ?1 AND w.mode = ?1
-             ORDER BY m.id DESC LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(
-            params![self.mode, i64::try_from(n).unwrap_or(i64::MAX)],
-            |row| {
-                let outcome: String = row.get(4)?;
-                Ok(WorkerMemo {
-                    name: row.get(0)?,
-                    coin: row.get(1)?,
-                    findings: row.get(2)?,
-                    numbers: HashMap::new(),
-                    confidence: row.get(3)?,
-                    missing: outcome == "missing",
-                    tokens: 0,
-                    cost: Decimal::ZERO,
                 })
             },
         )?;
@@ -1353,8 +1225,8 @@ impl Memory {
     const MAX_JOURNAL_PROMPT_CHARS: usize = 320;
 
     /// The journal block never grows past this, however large the pack budget
-    /// is. The playbook, theses, calibration and current memos are what the
-    /// decision is judged against; the journal is the record behind them.
+    /// is. The playbook, theses and calibration are what the decision is judged
+    /// against; the journal is the record behind them.
     const MAX_JOURNAL_BLOCK_CHARS: usize = 4_000;
 
     fn prompt_text(text: &str) -> String {
@@ -1369,16 +1241,14 @@ impl Memory {
     /// Everything the Queen should see at wake, bounded by a token budget.
     ///
     /// The pack is ordered by how much each part can change a decision:
-    /// playbook, open theses, calibration, recent worker memos, and only then
-    /// the journal. The journal is capped at a third of the pack, so a long run
-    /// of repeated holds cannot crowd out the calibration and memos it is
-    /// supposed to be judged against.
+    /// playbook, open theses, calibration, and only then the journal. The
+    /// journal is capped at a third of the pack, so a long run of repeated
+    /// holds cannot crowd out the calibration it is judged against.
     #[allow(clippy::format_push_string)]
     pub fn context_pack(
         &self,
         coin: Option<&str>,
         budget_tokens: usize,
-        skip_recent_memos: usize,
     ) -> rusqlite::Result<String> {
         let mut out = String::new();
         let now = now();
@@ -1447,21 +1317,10 @@ impl Memory {
             ));
         }
 
-        let memos = self.recent_memos(4 + skip_recent_memos)?;
-        let memos: Vec<_> = memos.into_iter().skip(skip_recent_memos).collect();
-        if !memos.is_empty() {
-            out.push_str("RECENT WORKER MEMOS:\n");
-            for memo in &memos {
-                out.push_str(&memo.prompt_line());
-            }
-            out.push('\n');
-        }
-
         // Which declared edge actually made money. Calibration says how
         // honest the Queen's confidence is; this says which of her stories
-        // the market paid for. It sits after the memos because this cycle's
-        // evidence is what the decision is about: a tight budget drops the
-        // historical summary before the memos.
+        // the market paid for. It sits after the journal because a tight budget
+        // should drop the historical summary before the record behind it.
         let trades = self.closed_trades(500).unwrap_or_default();
         let attribution = crate::agent::attribution::render(
             &crate::agent::attribution::summarize(&trades),
@@ -1485,8 +1344,8 @@ impl Memory {
 
         let remaining = max_chars.saturating_sub(out.chars().count());
         // A third, not a half: the journal is a pointer to what happened, and
-        // the playbook, theses, calibration and memos are what it is judged
-        // against. A long run of holds must not crowd those out.
+        // the playbook, theses and calibration are what it is judged against. A
+        // long run of holds must not crowd those out.
         let journal_budget = remaining
             .min(max_chars / 3)
             .min(Self::MAX_JOURNAL_BLOCK_CHARS);
@@ -1849,8 +1708,7 @@ impl Memory {
     }
 }
 
-/// One cycle's cost and duration. Tokens and USD are the Queen's own turn
-/// plus every worker the cycle spawned.
+/// One cycle's cost and duration: the Queen's own turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CycleRow {
     pub ts: i64,
@@ -1964,7 +1822,7 @@ mod tests {
             })
             .unwrap();
 
-        let pack = live.context_pack(None, 8_000, 0).unwrap();
+        let pack = live.context_pack(None, 8_000).unwrap();
         assert!(pack.contains("PAPER LESSONS"), "{pack}");
         assert!(pack.contains("never short into support"), "{pack}");
         assert!(
@@ -1981,7 +1839,7 @@ mod tests {
             .append_journal("lesson", None, "never short into support", "auto", None)
             .unwrap();
 
-        let pack = paper.context_pack(None, 8_000, 0).unwrap();
+        let pack = paper.context_pack(None, 8_000).unwrap();
         assert!(
             pack.contains("never short into support"),
             "its own lesson is in the journal: {pack}"
@@ -2002,7 +1860,7 @@ mod tests {
         for _ in 0..27 {
             paper.append_calibration(0.5, 1.0, 0.25).unwrap();
         }
-        let pack = live.context_pack(None, 4_000, 0).unwrap();
+        let pack = live.context_pack(None, 4_000).unwrap();
         assert!(pack.contains("paper"), "{pack}");
         assert!(
             pack.contains("11.1"),
@@ -2024,7 +1882,7 @@ mod tests {
         for _ in 0..27 {
             paper.append_calibration(0.5, 1.0, 0.25).unwrap();
         }
-        let pack = paper.context_pack(None, 4_000, 0).unwrap();
+        let pack = paper.context_pack(None, 4_000).unwrap();
         assert!(
             pack.contains("CALIBRATION: 27 samples, mean brier 0.250"),
             "{pack}"
@@ -2136,7 +1994,7 @@ mod tests {
             )
             .unwrap();
 
-        let pack = memory.context_pack(None, 4000, 0).unwrap();
+        let pack = memory.context_pack(None, 4000).unwrap();
 
         assert!(pack.contains("CONTEXT AS OF"), "pack: {pack}");
         assert!(pack.contains("(1h0m ago)"), "pack: {pack}");
@@ -2160,7 +2018,7 @@ mod tests {
             })
             .unwrap();
 
-        let pack = memory.context_pack(None, 4_000, 0).unwrap();
+        let pack = memory.context_pack(None, 4_000).unwrap();
 
         assert!(pack.contains("PLAYBOOK v7"), "pack: {pack}");
         assert!(
@@ -2212,18 +2070,6 @@ mod tests {
             .unwrap();
         paper.bump_tool("klines", true).unwrap();
         paper.record_cycle(10, Decimal::ZERO, 5, 1, "ok").unwrap();
-        let worker = paper
-            .record_worker(&WorkerRecord {
-                name: "worker".into(),
-                question: "question".into(),
-                tokens: 1,
-                cost: "0".into(),
-                outcome: "ok".into(),
-                memo_id: None,
-                coin: "BTCUSDT".into(),
-            })
-            .unwrap();
-        paper.put_memo(worker, "memo", "findings", 0.5).unwrap();
         paper.set_meta_mode("shadow-test", "paper").unwrap();
 
         assert_eq!(live.open_theses().unwrap().len(), 0);
@@ -2232,10 +2078,7 @@ mod tests {
         assert_eq!(live.calibration_summary().unwrap().0, 0);
         assert_eq!(live.decision_count().unwrap(), 0);
         assert_eq!(live.tool_call_total().unwrap(), 0);
-        assert_eq!(live.worker_count().unwrap(), 0);
         assert_eq!(live.recent_cycles(10).unwrap().len(), 0);
-        assert_eq!(live.recent_workers(10).unwrap().len(), 0);
-        assert_eq!(live.recent_memos(10).unwrap().len(), 0);
         assert_eq!(live.tool_stats(10).unwrap().len(), 0);
         assert_eq!(live.meta_mode("shadow-test").unwrap(), None);
 

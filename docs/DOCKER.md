@@ -206,14 +206,14 @@ data/
   rejections/YYYYMMDD.jsonl
   metrics/daily-YYYYMMDD.json
   playbook/vN.md
-  workers/memo-<id>.json
+  workers/                         # legacy worker memos; no new files
   runs/YYYYMMDD-HHMMSS.json
   traces/                          # only when AGENT_TRACE=true
 ```
 
 Daily evidence (`market-*`, `decisions`, `equity`, `theses`, `calibration`,
 `rejections`) is pruned after `ARCHIVE_RETENTION_DAYS` (default 365).
-Playbooks, worker memos, run manifests and backups are kept.
+Playbooks, legacy worker memos, run manifests and backups are kept.
 
 ## Playbook drift check
 
@@ -230,7 +230,7 @@ A `match=false` result means the database body and `docs/playbook/vN.md` differ.
 - `cargo run --quiet --bin playbook -- drift` must report `match=true` before a restart that changes the active body.
 - `AGENT_CORRELATION_CAP=true` (the default) refuses a new open when a same-direction position's 30d daily return correlation is at or above 0.7. The check is fail-closed on a missing 1d feed; set it false only as an explicit rollback.
 - `AGENT_SHORT_FADE_VETO=true` (the default) refuses a new short whose 15m RSI14 is at or above 70 while the 15m EMA20 is still rising: that geometry is a fade of a trend that has not turned, measured at −0.27% at 24h before costs over ~25,000 events. The reading is the code's own, on completed 15m bars; a failed fetch refuses the short.
-- The range gate reads `range_pos_1h` only from the code's `structure-1h` memo. A worker memo cannot supply it; a missing reading refuses new risk while `require_range_reading=true`.
+- The range gate reads `range_pos_1h` only from the code's `structure-1h` reading. No model can supply it; a missing reading refuses new risk while `require_range_reading=true`.
 
 ### Paper account persistence
 

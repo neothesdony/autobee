@@ -1,15 +1,10 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicUsize;
 
 use async_trait::async_trait;
 use autobees::agent::levels::GateParams;
 use autobees::agent::memory::Memory;
 use autobees::agent::perception::{ChoiceOutcome, FakeJudge};
-use autobees::agent::tools::{
-    ToolCtx, ToolErrorCode, ToolName, call_named, market_payload, worker_default_tools,
-};
-use autobees::agent::workers::{WorkerMemo, WorkerService, WorkerSpec};
+use autobees::agent::tools::{ToolCtx, ToolErrorCode, call_named, market_payload};
 use autobees::archive::{Archive, utc_day};
 use autobees::exchange::types::{Candle, ExchangeError, Funding, Instrument, MarketApi, Ticker};
 use autobees::ledger::Ledger;
@@ -17,23 +12,6 @@ use autobees::market::rss_news::{Headline, NewsApi, NewsReading, now_secs};
 use rust_decimal::Decimal;
 use serde_json::json;
 use tempfile::tempdir;
-
-#[derive(Default)]
-struct StubWorkers {
-    seen: Mutex<Vec<WorkerSpec>>,
-}
-
-#[async_trait]
-impl WorkerService for StubWorkers {
-    async fn spawn(&self, spec: WorkerSpec, _ctx: &ToolCtx<'_>) -> WorkerMemo {
-        self.seen.lock().unwrap().push(spec.clone());
-        WorkerMemo {
-            name: spec.name,
-            findings: "ok".into(),
-            ..Default::default()
-        }
-    }
-}
 
 struct StubNews;
 
@@ -273,12 +251,8 @@ fn ctx<'a, M: MarketApi + 'a>(
         executor: None,
         ledger,
         marks,
-        worker: false,
-        workers: None,
         news: None,
         archive: None,
-        spawned: None,
-        max_workers: 0,
         universe_max: 0,
         bus: None,
         judge: None,
@@ -792,83 +766,6 @@ async fn market_call_is_archived() {
     assert!(path.exists());
     let body = std::fs::read_to_string(path).unwrap();
     assert!(body.contains("BTCUSDT"));
-}
-
-#[tokio::test]
-async fn worker_per_decision_cap_is_enforced() {
-    let memory = Memory::in_memory().unwrap();
-    let ledger = Ledger::default();
-    let marks = HashMap::new();
-    let market = StubMarket;
-    let service = StubWorkers::default();
-    let counter = AtomicUsize::new(0);
-    let mut ctx = ctx(&memory, &market, &ledger, &marks);
-    ctx.workers = Some(&service);
-    ctx.spawned = Some(&counter);
-    ctx.max_workers = 1;
-
-    call_named("spawn_worker", json!({"name": "a", "question": "q"}), &ctx)
-        .await
-        .unwrap();
-    let err = call_named("spawn_worker", json!({"name": "b", "question": "q"}), &ctx)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, ToolErrorCode::WorkerCap);
-
-    // A rejected spawn must not consume the per-decision budget.
-    ctx.max_workers = 2;
-    call_named("spawn_worker", json!({"name": "c", "question": "q"}), &ctx)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn spawn_worker_without_tools_gets_read_only_defaults() {
-    let memory = Memory::in_memory().unwrap();
-    let ledger = Ledger::default();
-    let marks = HashMap::new();
-    let market = StubMarket;
-    let service = StubWorkers::default();
-    let mut ctx = ctx(&memory, &market, &ledger, &marks);
-    ctx.workers = Some(&service);
-
-    call_named(
-        "spawn_worker",
-        json!({"name": "scout", "question": "where is funding heading?"}),
-        &ctx,
-    )
-    .await
-    .unwrap();
-
-    let seen = service.seen.lock().unwrap();
-    assert_eq!(seen[0].tools, worker_default_tools());
-    assert!(seen[0].tools.iter().all(|tool| !tool.is_write()));
-}
-
-#[tokio::test]
-async fn spawn_worker_drops_write_tools() {
-    let memory = Memory::in_memory().unwrap();
-    let ledger = Ledger::default();
-    let marks = HashMap::new();
-    let market = StubMarket;
-    let service = StubWorkers::default();
-    let mut ctx = ctx(&memory, &market, &ledger, &marks);
-    ctx.workers = Some(&service);
-
-    call_named(
-        "spawn_worker",
-        json!({
-            "name": "scout",
-            "question": "q",
-            "tools": ["market", "order", "journal_write", "market"]
-        }),
-        &ctx,
-    )
-    .await
-    .unwrap();
-
-    let seen = service.seen.lock().unwrap();
-    assert_eq!(seen[0].tools, vec![ToolName::Market]);
 }
 
 #[tokio::test]

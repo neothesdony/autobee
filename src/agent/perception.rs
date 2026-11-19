@@ -12,6 +12,11 @@ use crate::agent::recommend::Recommendation;
 use crate::exchange::types::Side;
 use crate::market::rss_news::Headline;
 
+/// The window inside which a LONG/SHORT split is no direction. Small on
+/// purpose: it catches answers that disagree with themselves by rounding, not
+/// a genuine 60/40 lean.
+const DIRECTION_SPLIT: f64 = 0.02;
+
 /// One calibrated yes/no judgment.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoulOutcome {
@@ -269,7 +274,42 @@ pub async fn perceive_coin(
         coin = %coin,
         "perception request"
     );
-    perceive_coin_with(judge, &coin, &state.to_json(), &RECOMMENDATION_OPTIONS).await
+    perceive_coin_averaged(judge, &coin, &state.to_json()).await
+}
+
+/// The direction reading for one coin, averaged over both option orders.
+///
+/// The guide is explicit that option order moves the answer on every published
+/// checkpoint, so one reading is one sample of a position effect as much as of
+/// the market. Asking both orders and averaging the probability map is the
+/// cheapest countermeasure: two local calls, one forecast.
+///
+/// Both calls must answer. A single reading averaged with a failure would be
+/// the one order that happened to answer, which is exactly the bias this is
+/// meant to remove; a failed pair is no judgement.
+pub async fn perceive_coin_averaged(
+    judge: &dyn Judge,
+    coin: &str,
+    snapshot: &str,
+) -> Option<Recommendation> {
+    let reversed = [
+        RECOMMENDATION_OPTIONS[2],
+        RECOMMENDATION_OPTIONS[1],
+        RECOMMENDATION_OPTIONS[0],
+    ];
+    let first = judge
+        .choice(
+            snapshot,
+            RECOMMENDATION_INSTRUCTIONS,
+            &RECOMMENDATION_OPTIONS,
+        )
+        .await
+        .ok()?;
+    let second = judge
+        .choice(snapshot, RECOMMENDATION_INSTRUCTIONS, &reversed)
+        .await
+        .ok()?;
+    recommendation_from_pair(coin, &first, &second)
 }
 
 /// [`perceive_coin`] with the snapshot and the option order under the
@@ -320,6 +360,64 @@ pub async fn perceive_coin_with(
             None
         }
     }
+}
+
+/// Reduce an order-averaged pair of `choice` answers to one recommendation.
+///
+/// The probabilities are averaged label by label; the winner is the label with
+/// the highest mean. A label neither answer offered, or a winner whose mean
+/// probability is missing, is no judgement.
+fn recommendation_from_pair(
+    coin: &str,
+    first: &ChoiceOutcome,
+    second: &ChoiceOutcome,
+) -> Option<Recommendation> {
+    // Both answers must name labels this question offered.
+    RecommendationLabel::from_choice_label(&first.label)?;
+    RecommendationLabel::from_choice_label(&second.label)?;
+    let mut means: HashMap<&str, f64> = HashMap::new();
+    for option in &RECOMMENDATION_OPTIONS {
+        let a = first
+            .probabilities
+            .get(option.label)
+            .copied()
+            .unwrap_or(0.0);
+        let b = second
+            .probabilities
+            .get(option.label)
+            .copied()
+            .unwrap_or(0.0);
+        means.insert(option.label, f64::midpoint(a, b));
+    }
+    // A split between the two sides is not a direction. The tie window is
+    // deliberately small: it only catches answers that disagree with
+    // themselves by less than a rounding error, not a genuine 60/40 lean.
+    let long = means.get("LONG").copied().unwrap_or(0.0);
+    let short = means.get("SHORT").copied().unwrap_or(0.0);
+    let hold = means.get("HOLD").copied().unwrap_or(0.0);
+    let label = if (long - short).abs() < DIRECTION_SPLIT {
+        RecommendationLabel::Hold
+    } else if long > short && long > hold {
+        RecommendationLabel::Long
+    } else if short > long && short > hold {
+        RecommendationLabel::Short
+    } else {
+        RecommendationLabel::Hold
+    };
+    let conviction = means.get(label.as_str()).copied().unwrap_or(0.0);
+    Some(Recommendation {
+        coin: coin.to_string(),
+        side: match label {
+            RecommendationLabel::Long => Some(Side::Long),
+            RecommendationLabel::Short => Some(Side::Short),
+            RecommendationLabel::Hold => None,
+        },
+        conviction,
+        label: label.as_str().to_string(),
+        answer_confidence: conviction,
+        confidence: f64::midpoint(first.confidence, second.confidence),
+        flags: vec![label.as_str().to_ascii_lowercase()],
+    })
 }
 
 /// Reduce one `choice` answer to a recommendation, or to NO JUDGEMENT.
@@ -635,6 +733,42 @@ mod tests {
             choice: Some(choice(label, probability, &[(label, probability)])),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn two_orders_that_agree_are_one_reading() {
+        let first = choice(
+            "LONG",
+            0.8,
+            &[("LONG", 0.8), ("SHORT", 0.15), ("HOLD", 0.05)],
+        );
+        let second = choice(
+            "LONG",
+            0.7,
+            &[("LONG", 0.7), ("SHORT", 0.25), ("HOLD", 0.05)],
+        );
+        let reading = recommendation_from_pair("BTCUSDT", &first, &second).expect("a reading");
+        assert_eq!(reading.label, "LONG");
+        assert!((reading.conviction - 0.75).abs() < 1e-9);
+        assert!((reading.confidence - 0.75).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_split_between_the_two_sides_is_a_hold() {
+        let first = choice(
+            "LONG",
+            0.9,
+            &[("LONG", 0.5), ("SHORT", 0.45), ("HOLD", 0.05)],
+        );
+        let second = choice(
+            "SHORT",
+            0.9,
+            &[("LONG", 0.45), ("SHORT", 0.5), ("HOLD", 0.05)],
+        );
+        let reading = recommendation_from_pair("BTCUSDT", &first, &second).expect("a reading");
+        assert_eq!(reading.label, "HOLD");
+        assert_eq!(reading.side, None);
+        assert!(!reading.is_hold(0.7), "a split is not a confirmed hold");
     }
 
     #[tokio::test]

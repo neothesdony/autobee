@@ -8,9 +8,9 @@
 //! veto; the Queen keeps the thesis and the sizing.
 //!
 //! The reading is computed here, on completed 15m bars, so the gate never
-//! depends on a worker memo whose timeframe is not written down. A memo that
-//! says `rsi14 = 79.64` without saying which interval it read is not a number
-//! this rule can use.
+//! depends on a reading whose timeframe is not written down. A number that
+//! says `rsi14 = 79.64` without saying which interval produced it is not a
+//! number this rule can use.
 
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;

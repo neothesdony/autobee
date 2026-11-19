@@ -99,7 +99,6 @@ fn queen_tools() -> Vec<ToolName> {
         ToolName::JournalWrite,
         ToolName::LessonWrite,
         ToolName::PlaybookWrite,
-        ToolName::SpawnWorker,
     ]
 }
 
@@ -141,12 +140,8 @@ async fn the_live_model_drives_the_queen_tool_loop() {
         executor: None,
         ledger: &ledger,
         marks: &marks,
-        worker: false,
-        workers: None,
         news: None,
         archive: None,
-        spawned: None,
-        max_workers: 0,
         universe_max: 50,
         bus: None,
         judge: None,

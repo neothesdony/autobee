@@ -1,10 +1,9 @@
 import { useMemo } from "react";
 
 import type { CardDef } from "../cards";
-import { ago, compact, num } from "../format";
-import { identity } from "../staff";
+import { ago, num } from "../format";
 import type { FeedEvent, JournalEntry, Snapshot } from "../useFeed";
-import { Card, CardHead, Chip, Empty } from "./ui";
+import { Card, CardHead, Empty } from "./ui";
 
 export const evidenceCards: CardDef[] = [
   {
@@ -13,11 +12,6 @@ export const evidenceCards: CardDef[] = [
     render: ({ snapshot, events }) => <ActivityCard snapshot={snapshot} events={events} />
   },
   { id: "evidence.tools", title: "Tool usage", render: ({ snapshot }) => <ToolUsageCard snapshot={snapshot} /> },
-  {
-    id: "evidence.workers",
-    title: "Workers",
-    render: ({ snapshot, events }) => <WorkersCard snapshot={snapshot} events={events} />
-  },
   { id: "evidence.rejects", title: "Code vetoes", render: ({ snapshot }) => <RejectsCard snapshot={snapshot} /> },
   {
     id: "evidence.defects",
@@ -49,8 +43,6 @@ const ACTIVITY_META: Record<string, { glyph: string; label: string; tone: string
   thesis: { glyph: "◆", label: "thesis", tone: "gold" },
   code_veto: { glyph: "✕", label: "veto", tone: "red" },
   tool_call: { glyph: "⌘", label: "tool", tone: "violet" },
-  worker_spawned: { glyph: "⚒", label: "worker", tone: "teal" },
-  worker_memo: { glyph: "✎", label: "memo", tone: "teal" },
   review_due: { glyph: "◷", label: "review", tone: "muted" },
   playbook_change: { glyph: "▤", label: "playbook", tone: "violet" },
   perception: { glyph: "◉", label: "perception", tone: "violet" },
@@ -71,10 +63,6 @@ function liveText(event: FeedEvent): string {
       return `${String(p.coin ?? "—")} · ${String(p.reason ?? "")}`;
     case "tool_call":
       return `${String(p.tool ?? "tool")} ${p.ok ? "ok" : `failed${p.reason ? `: ${String(p.reason)}` : ""}`}`;
-    case "worker_spawned":
-      return `${String(p.name ?? "worker")} · ${String(p.question ?? "")}`;
-    case "worker_memo":
-      return `${String(p.name ?? "worker")} · ${String(p.findings ?? "")}`;
     case "playbook_change":
       return `playbook ${String(p.status ?? "change")}${
         p.version === undefined ? "" : ` v${String(p.version)}`
@@ -185,82 +173,6 @@ function ToolUsageCard({ snapshot }: { snapshot: Snapshot | null }) {
                 </div>
                 <div className="tool-track">
                   <span style={{ width: `${Math.max(2, (s.uses / maxUses) * 100)}%` }} />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </Card>
-  );
-}
-
-function WorkersCard({
-  snapshot,
-  events
-}: {
-  snapshot: Snapshot | null;
-  events: FeedEvent[];
-}) {
-  const live = events
-    .filter((e) => e.kind === "worker_spawned" || e.kind === "worker_memo")
-    .slice(0, 8);
-  const history = snapshot?.workers_recent ?? [];
-  const count = snapshot?.workers ?? history.length;
-
-  return (
-    <Card className="workers-card">
-      <CardHead eyebrow="the staff" value={count} sub="workers commissioned" tone="teal" />
-      {live.length === 0 && history.length === 0 ? (
-        <Empty>
-          <span className="dim">No workers commissioned.</span>
-          <span className="dim">The Queen can hire read-only researchers during a cycle.</span>
-        </Empty>
-      ) : live.length > 0 ? (
-        <div className="workers">
-          {live.map((e, i) => {
-            const name = String(e.payload.name ?? "worker");
-            const who = identity(name);
-            const memo = e.kind === "worker_memo";
-            const text = memo
-              ? String(e.payload.findings ?? "")
-              : String(e.payload.question ?? "");
-            return (
-              <div className="worker" key={`${e.kind}-${i}-${name}`}>
-                <div className="worker-top">
-                  <div className="worker-id">
-                    <img className="worker-avatar" src={`/staff/${who.sprite}.webp`} alt="" />
-                    <span className="worker-name">{who.given}</span>
-                    <span className="worker-raw">{name}</span>
-                  </div>
-                  <Chip tone={memo ? "teal" : "neutral"}>{memo ? "memo" : "spawned"}</Chip>
-                </div>
-                <p className="dim">{text}</p>
-                {memo ? (
-                  <span className="num dim">confidence {num(e.payload.confidence).toFixed(2)}</span>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="workers">
-          {history.slice(0, 6).map((w, i) => {
-            const who = identity(w.name);
-            return (
-              <div className="worker" key={`${w.created}-${i}-${w.name}`}>
-                <div className="worker-top">
-                  <div className="worker-id">
-                    <img className="worker-avatar" src={`/staff/${who.sprite}.webp`} alt="" />
-                    <span className="worker-name">{who.given}</span>
-                    <span className="worker-raw">{w.name}</span>
-                  </div>
-                  <span className="dim num">{ago(w.created)}</span>
-                </div>
-                <p className="dim">{w.question}</p>
-                <div className="worker-foot">
-                  <Chip tone="teal">{w.outcome || "recorded"}</Chip>
-                  <span className="num dim">{compact(w.tokens)} tok</span>
                 </div>
               </div>
             );

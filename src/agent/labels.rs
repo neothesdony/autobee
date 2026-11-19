@@ -57,25 +57,37 @@ pub struct ChoiceOption<'a> {
     pub description: &'a str,
 }
 
-/// The per-coin recommendation question.
-pub const RECOMMENDATION_INSTRUCTIONS: &str =
-    "Which side, if any, does this state favour right now?";
+/// The horizon the direction question is scored over. A label with no horizon
+/// cannot be calibrated: the answer is a probability of a price outcome over
+/// this window, and the outcome archive is scored at the same window.
+pub const DIRECTION_HORIZON_MINUTES: u32 = 60;
 
-/// The three options the per-coin question offers, in the order the first
-/// reading asks them. Swapping the order is the second encoding the cycle's
-/// fast path confirms a `HOLD` with.
+/// The per-coin direction question.
+///
+/// It names the outcome (close against the current mark), the horizon (four
+/// completed 15m bars) and the comparison, so an answer is a forecast that can
+/// be scored rather than a preference for a side. The checkpoint's own labels
+/// (`LONG`/`SHORT`/`HOLD`) are kept, and the descriptions define them as
+/// direction over that window.
+pub const RECOMMENDATION_INSTRUCTIONS: &str = "Over the next 60 minutes (four completed 15m bars), will this coin's close be above its current mark?";
+
+/// The three options the recommendation question offers.
+///
+/// Swapping the order is the second encoding the cycle's fast path confirms a
+/// `HOLD` with; the first pass averages both orders, because the guide says
+/// option order moves the answer on every checkpoint.
 pub const RECOMMENDATION_OPTIONS: [ChoiceOption<'static>; 3] = [
     ChoiceOption {
         label: "LONG",
-        description: "the state favours a long now: a long entry is the better side",
+        description: "the close is more likely above the mark than below it over the next 60 minutes",
     },
     ChoiceOption {
         label: "SHORT",
-        description: "the state favours a short now: a short entry is the better side",
+        description: "the close is more likely below the mark than above it over the next 60 minutes",
     },
     ChoiceOption {
         label: "HOLD",
-        description: "no side has an edge worth new risk now",
+        description: "no clear direction over the next 60 minutes: the two outcomes are close",
     },
 ];
 

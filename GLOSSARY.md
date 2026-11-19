@@ -131,24 +131,11 @@ The single model that makes every trading decision. She opens and sizes position
 never senses the market and never closes a position.
 _Avoid_: brain, model, agent, trader, bot
 
-**Worker**:
-One bounded, read-only reasoning shift over a single question the Queen needs answered. It reports
-evidence and holds no authority to act.
-_Avoid_: bee, sub-agent, helper, tool
-
-**Channel**:
-One of two fixed lines of sensing: price structure and flow. Fixed means the Queen does not invent
-new ones per cycle.
-_Avoid_: sensor, feed, source
-
-**Memo**:
-A worker's output, carried into a decision as evidence. Memos are attributed: the engine knows which
-channel spoke and how strongly.
-_Avoid_: report, result, finding
-
-**Scan**:
-The shortlist of symbols worth sensing this cycle, before any deliberation happens.
-_Avoid_: screen, watchlist, filter
+**Reading**:
+A number the code computed from completed bars: the 1h lower-low run, the 15m reclaim, the gate's
+volume baseline, the range position, the funding rate. It appears on the card and in the rationale.
+Nothing refuses a trade on one.
+_Avoid_: signal, indicator, memo
 
 **Cycle**:
 One think turn: perceive, decide, validate, record, execute.
@@ -164,16 +151,16 @@ a funding flip, material news, or the review timer.
 _Avoid_: signal, event, wake
 
 **Perception**:
-One single-shot judgement of whether there is an opportunity at all, taken before any deliberation.
-It reads a structured snapshot — account, marks, structure, funding and headlines — never a
-formatted map.
+One direction forecast per sensed coin: will the close be above the mark over the next 60 minutes?
+Asked over a structured snapshot of marks, structure, funding and headlines — never the book, which
+would anchor the answer toward the side already held — and averaged over both option orders.
 _Avoid_: sensing, screening, sentiment
 
 **Perception gate**:
-The `no_edge` label's own probability threshold. A veto stands only when the same judge answers
-`no_edge` above the gate twice, over two encodings of the same question (the state's lists reversed and
-the option order swapped); a failure or a disagreement
-reaches the deep loop. The only gate that can prevent the Queen from being asked.
+The per-coin `HOLD` reading's own probability threshold. A skip stands only when every sensed coin is
+a confirmed `HOLD` and the same judge says `HOLD` again over a second encoding (the state's lists
+reversed and the option order swapped); a failure or a disagreement reaches the deep loop. The only
+gate that can prevent the Queen from being asked.
 _Avoid_: gate, filter
 
 **Option label**:

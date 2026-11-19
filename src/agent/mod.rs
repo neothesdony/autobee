@@ -4,7 +4,6 @@
 pub mod attribution;
 pub mod book;
 pub mod brain;
-pub mod channels;
 pub mod correlation;
 pub mod diagnose;
 pub mod evolution;
@@ -25,11 +24,11 @@ pub mod playbook_review;
 pub mod position_view;
 pub mod protection;
 pub mod questions;
+pub mod readings;
 pub mod recommend;
 pub mod reconciler;
 pub mod risk;
 pub mod runtime;
-pub mod scan;
 pub mod sizing;
 pub mod snapshot;
 pub mod spend;
@@ -38,6 +37,5 @@ pub mod tools;
 pub mod triggers;
 pub mod types;
 pub mod validate;
-pub mod workers;
 
 pub use r#loop::{DecisionMaker, LoopConfig, QueenLoop};
