@@ -10,7 +10,6 @@ pub mod evolution;
 pub mod execute;
 pub mod fade;
 pub mod flow;
-pub mod gate;
 pub mod guard;
 pub mod labels;
 pub mod levels;

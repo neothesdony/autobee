@@ -172,13 +172,6 @@ pub struct CalibrationRow {
     pub brier: f64,
 }
 
-/// How many newest calibration rows the entry gate reads.
-///
-/// One bad patch ages out of the window instead of dragging a lifetime
-/// average down forever. Thirty is also the floor the binomial gates already
-/// treat as meaningful.
-pub const CALIBRATION_WINDOW_ROWS: usize = 30;
-
 /// The calibration record a decision is judged on: the calling mode's own
 /// samples plus, in live, paper's as a permanent weighted prior.
 ///
@@ -1217,8 +1210,7 @@ impl Memory {
     /// paper handle never reads the live rows and never blends itself: the
     /// weight only means something in the mode that is missing history.
     ///
-    /// This is the cumulative, all-class read the board shows. The trend
-    /// gate reads [`Self::calibration_for_gate`] instead.
+    /// This is the cumulative, all-class read the board shows.
     pub fn pooled_calibration(&self) -> rusqlite::Result<CalibrationPool> {
         self.pool(None, None)
     }
@@ -1231,28 +1223,6 @@ impl Memory {
         rows: usize,
     ) -> rusqlite::Result<CalibrationPool> {
         self.pool(Some(edge_class), Some(rows))
-    }
-
-    /// The read the entry gate judges.
-    ///
-    /// A class-scoped window is the right record — a bad mean-reversion patch
-    /// must not veto trend entries. But calibration rows written before the
-    /// class column existed carry `other`, so a young class would read as an
-    /// empty, clean record. Until the class owns `min_rows` live samples, fall
-    /// back to the unfiltered window: the gate keeps its old caution instead
-    /// of silently opening.
-    pub fn calibration_for_gate(
-        &self,
-        edge_class: &str,
-        rows: usize,
-        min_rows: i64,
-    ) -> rusqlite::Result<CalibrationPool> {
-        let scoped = self.pool(Some(edge_class), Some(rows))?;
-        if scoped.live_samples >= min_rows {
-            Ok(scoped)
-        } else {
-            self.pool(None, Some(rows))
-        }
     }
 
     pub fn calibration_summary(&self) -> rusqlite::Result<(i64, f64)> {
@@ -2175,31 +2145,6 @@ mod tests {
             first.live_hits, 4,
             "the newest four wins are inside the window"
         );
-    }
-
-    #[test]
-    fn the_gate_read_falls_back_to_all_classes_before_the_class_has_samples() {
-        let memory = Memory::in_memory().unwrap();
-        for _ in 0..5 {
-            memory
-                .append_calibration_for("trend", 0.6, 0.0, 0.36)
-                .unwrap();
-        }
-        for _ in 0..20 {
-            memory.append_calibration_for("other", 0.5, 0.0, 0.25).unwrap();
-        }
-        let scoped = memory.calibration_for_gate("trend", 30, 20).unwrap();
-        assert_eq!(
-            scoped.live_samples, 25,
-            "five trend rows are too few; the gate reads the unfiltered window"
-        );
-        for _ in 0..15 {
-            memory
-                .append_calibration_for("trend", 0.6, 0.0, 0.36)
-                .unwrap();
-        }
-        let scoped = memory.calibration_for_gate("trend", 30, 20).unwrap();
-        assert_eq!(scoped.live_samples, 20, "now the class owns enough history");
     }
 
     #[test]

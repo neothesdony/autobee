@@ -10,13 +10,10 @@ use std::sync::atomic::Ordering;
 use rust_decimal::Decimal;
 
 use crate::agent::book::{client_order_id, to_order};
-use crate::agent::gate::{
-    CalibrationVerdict, MIN_LIVE_SAMPLES_FOR_WIN_RATE_GATE, calibration_verdict,
-};
 use crate::agent::r#loop::QueenLoop;
-use crate::agent::memory::{CALIBRATION_WINDOW_ROWS, Thesis};
+use crate::agent::memory::Thesis;
 use crate::agent::risk::RiskContext;
-use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
+use crate::agent::types::{Action, QueenDecision, QueenIntent, Side};
 use crate::agent::validate::{MarginView, RejectReason, VenueView, physical_validate};
 use crate::alerts;
 use crate::exchange::types::ExchangeError;
@@ -187,20 +184,6 @@ impl QueenLoop {
             "execution phase start"
         );
 
-        // Gate 3: Calibration — evaluated once per cycle. The verdict caps a
-        // degraded open instead of refusing it, so the record the gate judges
-        // keeps receiving the outcomes it needs to recover.
-        let trend_verdict = self
-            .memory
-            .calibration_for_gate(
-                "trend",
-                CALIBRATION_WINDOW_ROWS,
-                MIN_LIVE_SAMPLES_FOR_WIN_RATE_GATE,
-            )
-            .map_or(CalibrationVerdict::Allow, |pool| {
-                calibration_verdict(&pool, "trend")
-            });
-
         for (index, planned) in decision.actions.iter().enumerate() {
             tracing::debug!(
                 cycle = round,
@@ -257,19 +240,17 @@ impl QueenLoop {
                 marks: marks.clone(),
             };
 
-            let mut intent = planned.clone();
-            // The Queen's size is final for every reading that is already on
-            // her card: channel agreement, the short's place in the range,
-            // the fade and the two-channel quorum never clamp, scale or
-            // refuse an order here. Closes and trims are no different.
+            let intent = planned.clone();
+            // The Queen's size is final: channel agreement, the short's place
+            // in the range, the fade, the two-channel quorum and the
+            // calibration record never clamp, scale or refuse an order here.
+            // Closes and trims are no different.
             //
-            // Two things the card cannot carry still act, and neither asks
-            // the model again. A live engine whose book has not been
-            // reconciled does not know what it holds, so it cannot know what
-            // new risk it can carry — the one evidence-shaped reading the
-            // execution path still refuses on. And a miscalibrated record
-            // caps a new trend open, because the gate that judges it must not
-            // starve itself of the outcomes it needs to recover.
+            // The one thing the card cannot carry still acts: a live engine
+            // whose book has not been reconciled does not know what it holds,
+            // so it cannot know what new risk it can carry. That is order
+            // integrity, not an opinion about the trade, and it is the only
+            // evidence-shaped reading the execution path refuses on.
             //
             // Every other reading — the 1h lower-low run, the short's place in
             // the range, the fade, the two-channel quorum, the missing range —
@@ -280,31 +261,6 @@ impl QueenLoop {
                     if !self.venue_ok() {
                         self.record_code_veto(&coin, "venue book not reconciled", decision_id);
                         continue;
-                    }
-                    // Gate 3: Calibration — a degraded record caps an open
-                    // instead of closing it, and still refuses an add: the
-                    // playbook's rule is never add to a decayed edge.
-                    if intent.edge_class == EdgeClass::Trend {
-                        if let CalibrationVerdict::Probe { fraction, reason } = &trend_verdict {
-                            if intent.action == Action::Open {
-                                let sized = intent.size_usd.unwrap_or_default() * fraction;
-                                intent.size_usd = Some(sized);
-                                self.record_calibration_probe(
-                                    &coin,
-                                    reason,
-                                    *fraction,
-                                    sized,
-                                    decision_id,
-                                );
-                            } else {
-                                self.record_code_veto(
-                                    &coin,
-                                    &format!("gate: {reason}"),
-                                    decision_id,
-                                );
-                                continue;
-                            }
-                        }
                     }
                 }
             }
