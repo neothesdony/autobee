@@ -923,16 +923,6 @@ impl Memory {
         self.append_calibration_for("other", said, realised, brier)
     }
 
-    /// The distinct edge classes present in this mode's calibration rows.
-    pub fn calibration_classes(&self) -> rusqlite::Result<Vec<String>> {
-        let conn = self.guard();
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT edge_class FROM queen_calibration WHERE mode = ?1 ORDER BY edge_class",
-        )?;
-        let rows = stmt.query_map(params![self.mode], |row| row.get(0))?;
-        rows.collect()
-    }
-
     /// Persist a decision before any order is sent.
     pub fn record_decision(
         &self,
@@ -2112,9 +2102,21 @@ mod tests {
         memory
             .append_calibration_for("mean-reversion", 0.5, 0.0, 0.25)
             .unwrap();
-        let classes = memory.calibration_classes().unwrap();
-        assert!(classes.contains(&"trend".to_string()), "{classes:?}");
-        assert!(classes.contains(&"mean-reversion".to_string()), "{classes:?}");
+        assert_eq!(
+            memory.pooled_calibration_for("trend", 30).unwrap().live_samples,
+            1
+        );
+        assert_eq!(
+            memory
+                .pooled_calibration_for("mean-reversion", 30)
+                .unwrap()
+                .live_samples,
+            1
+        );
+        assert_eq!(
+            memory.pooled_calibration_for("other", 30).unwrap().live_samples,
+            0
+        );
     }
 
     #[test]

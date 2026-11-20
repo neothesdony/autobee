@@ -259,15 +259,18 @@ impl QueenLoop {
             };
 
             let mut intent = planned.clone();
-            // The Queen's size is final: channel agreement is on her card and
-            // never clamps, scales, or refuses an order here. Closes and trims
-            // are no different.
+            // The Queen's size is final for every reading that is already on
+            // her card: channel agreement, the short's place in the range,
+            // the fade and the two-channel quorum never clamp, scale or
+            // refuse an order here. Closes and trims are no different.
             //
-            // A live engine whose book has not been reconciled does not know
-            // what it holds, so it cannot know what new risk it can carry. An
-            // unreconciled book is not an opinion about the trade, and it is
-            // the one evidence-shaped reading the execution path still refuses
-            // on.
+            // Two things the card cannot carry still act, and neither asks
+            // the model again. A live engine whose book has not been
+            // reconciled does not know what it holds, so it cannot know what
+            // new risk it can carry — the one evidence-shaped reading the
+            // execution path still refuses on. And a miscalibrated record
+            // caps a new trend open, because the gate that judges it must not
+            // starve itself of the outcomes it needs to recover.
             //
             // Every other reading — the 1h lower-low run, the short's place in
             // the range, the fade, the two-channel quorum, the missing range —
