@@ -551,7 +551,7 @@ impl LiveReconciler {
             let _ = self
                 .ctx
                 .memory
-                .append_calibration(confidence, realised, brier);
+                .append_calibration_for(edge.as_str(), confidence, realised, brier);
             if let Some(archive) = &self.ctx.archive {
                 archive.append_daily(
                     "calibration",

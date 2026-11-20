@@ -376,7 +376,9 @@ impl Book {
             if let Some(confidence) = stated {
                 let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
                 let brier = metrics::brier(confidence, &[realised]);
-                let _ = self.memory.append_calibration(confidence, realised, brier);
+                let _ = self
+                    .memory
+                    .append_calibration_for(edge.as_str(), confidence, realised, brier);
                 if let Some(archive) = self.archive() {
                     archive.append_daily(
                         "calibration",

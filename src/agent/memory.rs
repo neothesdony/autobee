@@ -888,14 +888,42 @@ impl Memory {
         Ok(())
     }
 
-    pub fn append_calibration(&self, said: f64, realised: f64, brier: f64) -> rusqlite::Result<()> {
+    /// Record one scored outcome against the edge that produced it.
+    ///
+    /// The class is what lets the gate judge trend calibration on trend
+    /// trades; a pooled number hid a bad mean-reversion record inside the
+    /// trend gate's input.
+    pub fn append_calibration_for(
+        &self,
+        edge_class: &str,
+        said: f64,
+        realised: f64,
+        brier: f64,
+    ) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_calibration (mode, ts, said, realised, brier)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![self.mode, now(), said, realised, brier],
+            "INSERT INTO queen_calibration (mode, ts, said, realised, brier, edge_class)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![self.mode, now(), said, realised, brier, edge_class],
         )?;
         Ok(())
+    }
+
+    /// A sample with no class attribution. Fixtures and callers that predate
+    /// the class-aware writer keep compiling; a real exit uses
+    /// [`Self::append_calibration_for`].
+    pub fn append_calibration(&self, said: f64, realised: f64, brier: f64) -> rusqlite::Result<()> {
+        self.append_calibration_for("other", said, realised, brier)
+    }
+
+    /// The distinct edge classes present in this mode's calibration rows.
+    pub fn calibration_classes(&self) -> rusqlite::Result<Vec<String>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT edge_class FROM queen_calibration WHERE mode = ?1 ORDER BY edge_class",
+        )?;
+        let rows = stmt.query_map(params![self.mode], |row| row.get(0))?;
+        rows.collect()
     }
 
     /// Persist a decision before any order is sent.
@@ -2010,6 +2038,20 @@ mod tests {
             "a weight above one is one, not five: {}",
             pool.effective_samples
         );
+    }
+
+    #[test]
+    fn a_calibration_sample_carries_its_edge_class() {
+        let memory = Memory::in_memory().unwrap();
+        memory
+            .append_calibration_for("trend", 0.6, 1.0, 0.16)
+            .unwrap();
+        memory
+            .append_calibration_for("mean-reversion", 0.5, 0.0, 0.25)
+            .unwrap();
+        let classes = memory.calibration_classes().unwrap();
+        assert!(classes.contains(&"trend".to_string()), "{classes:?}");
+        assert!(classes.contains(&"mean-reversion".to_string()), "{classes:?}");
     }
 
     #[test]

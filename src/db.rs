@@ -107,11 +107,12 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
 
         CREATE TABLE IF NOT EXISTS queen_calibration (
-            mode     TEXT NOT NULL DEFAULT 'paper',
-            ts       INTEGER NOT NULL,
-            said     REAL NOT NULL,
-            realised REAL NOT NULL,
-            brier    REAL NOT NULL
+            mode       TEXT NOT NULL DEFAULT 'paper',
+            ts         INTEGER NOT NULL,
+            said       REAL NOT NULL,
+            realised   REAL NOT NULL,
+            brier      REAL NOT NULL,
+            edge_class TEXT NOT NULL DEFAULT 'other'
         );
 
         CREATE TABLE IF NOT EXISTS queen_trades (
@@ -195,6 +196,7 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
         ("queen_journal", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
         ("queen_trades", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
         ("queen_calibration", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
+        ("queen_calibration", "edge_class", "TEXT NOT NULL DEFAULT 'other'"),
         ("decisions", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
         ("queen_cycles", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
         ("queen_workers", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
@@ -425,6 +427,32 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn an_old_calibration_table_gains_the_edge_class_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE queen_calibration (
+                mode TEXT NOT NULL DEFAULT 'paper',
+                ts INTEGER NOT NULL,
+                said REAL NOT NULL,
+                realised REAL NOT NULL,
+                brier REAL NOT NULL
+            );",
+        )
+        .unwrap();
+        create_schema(&conn).unwrap();
+        assert!(column_exists(&conn, "queen_calibration", "edge_class").unwrap());
+        conn.execute(
+            "INSERT INTO queen_calibration (ts, said, realised, brier) VALUES (1, 0.5, 0.0, 0.25)",
+            [],
+        )
+        .unwrap();
+        let class: String = conn
+            .query_row("SELECT edge_class FROM queen_calibration", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(class, "other", "an unclassifiable old row is other, not trend");
     }
 
     #[test]
