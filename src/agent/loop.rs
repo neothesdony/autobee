@@ -500,6 +500,40 @@ impl QueenLoop {
         );
     }
 
+    /// Journal a trend entry the calibration gate capped.
+    ///
+    /// This is not a veto: the order still goes, at a fraction of its
+    /// intended notional, so the record it is judged on keeps receiving new
+    /// outcomes. It is journalled so the owner can see the engine trading
+    /// smaller while it is miscalibrated.
+    pub(crate) fn record_calibration_probe(
+        &self,
+        coin: &str,
+        reason: &crate::agent::gate::GateReject,
+        fraction: Decimal,
+        size: Decimal,
+        decision_id: Option<i64>,
+    ) {
+        let text = format!(
+            "sized down to {size} ({:.0}% probe): {reason}",
+            fraction * Decimal::from(100)
+        );
+        tracing::debug!(
+            coin,
+            size = %size,
+            fraction = %fraction,
+            decision_id = decision_id.unwrap_or(0),
+            "calibration probe"
+        );
+        let _ = self.memory.append_journal(
+            "calibration_probe",
+            Some(coin),
+            &text,
+            "engine",
+            decision_id,
+        );
+    }
+
     /// The gate numbers the active playbook carries, with the compiled
     /// defaults when it carries none. This is the one read used by both the
     /// pre-decision sensing and the execution gate, so the Queen and the
