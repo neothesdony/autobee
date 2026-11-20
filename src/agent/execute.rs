@@ -10,10 +10,11 @@ use std::sync::atomic::Ordering;
 use rust_decimal::Decimal;
 
 use crate::agent::book::{client_order_id, to_order};
+use crate::agent::gate::{range_pos_gate, volume_confirmation_gate};
 use crate::agent::r#loop::QueenLoop;
 use crate::agent::memory::Thesis;
 use crate::agent::risk::RiskContext;
-use crate::agent::types::{Action, QueenDecision, QueenIntent, Side};
+use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
 use crate::agent::validate::{MarginView, RejectReason, VenueView, physical_validate};
 use crate::alerts;
 use crate::exchange::types::ExchangeError;
@@ -183,6 +184,18 @@ impl QueenLoop {
             remaining = %remaining,
             "execution phase start"
         );
+
+        // Gate 3: Calibration — evaluated once per cycle.
+        // Refuse new trend opens when calibration is degraded (pooled Brier > 0.25
+        // or live trend win rate < 35% over >= 20 trades). The veto is applied
+        // per-action inside the loop below so the action is actually skipped.
+        let calibration_veto: Option<crate::agent::gate::GateReject> =
+            if let Ok(pool) = self.memory.pooled_calibration() {
+                crate::agent::gate::calibration_gate(&pool, "trend").err()
+            } else {
+                None
+            };
+
         for (index, planned) in decision.actions.iter().enumerate() {
             tracing::debug!(
                 cycle = round,
@@ -259,6 +272,50 @@ impl QueenLoop {
                     if !self.venue_ok() {
                         self.record_code_veto(&coin, "venue book not reconciled", decision_id);
                         continue;
+                    }
+                    // Gate 3: Calibration (per-cycle result) — veto before range/volume
+                    if intent.edge_class == EdgeClass::Trend {
+                        if let Some(err) = &calibration_veto {
+                            self.record_code_veto(&coin, &format!("gate: {err}"), decision_id);
+                            continue;
+                        }
+                    }
+                    // Gate 1: Range Position Floor for Shorts
+                    if let Some(market) = self.market.as_deref() {
+                        if let Some(side) = intent.side {
+                            // Fetch 1h candles
+                            match market.candles(&coin, "1h", 200).await {
+                                Ok(candles_1h) => {
+                                    if let Err(e) = range_pos_gate(&candles_1h, side) {
+                                        self.record_code_veto(
+                                            &coin,
+                                            &format!("gate: {e}"),
+                                            decision_id,
+                                        );
+                                        continue;
+                                    }
+                                }
+                                Err(err) => {
+                                    tracing::debug!(coin = %coin, error = %err, "gate: failed to fetch 1h candles");
+                                }
+                            }
+                            // Fetch 15m candles
+                            match market.candles(&coin, "15m", 200).await {
+                                Ok(candles_15m) => {
+                                    if let Err(e) = volume_confirmation_gate(&candles_15m) {
+                                        self.record_code_veto(
+                                            &coin,
+                                            &format!("gate: {e}"),
+                                            decision_id,
+                                        );
+                                        continue;
+                                    }
+                                }
+                                Err(err) => {
+                                    tracing::debug!(coin = %coin, error = %err, "gate: failed to fetch 15m candles");
+                                }
+                            }
+                        }
                     }
                 }
             }
