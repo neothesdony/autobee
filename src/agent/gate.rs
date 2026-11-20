@@ -48,10 +48,11 @@ pub enum GateReject {
     RangePosTooLow { pos: f64 },
     #[error("15m confirming bar vol_ratio {vol_ratio:.2} < 0.80 — not a confirmation")]
     ConfirmVolTooLow { vol_ratio: f64 },
-    #[error("Brier {brier:.3} exceeds the {base_rate:.3} base rate by {excess:.3} (margin 0.050) — confidence uncalibrated")]
+    #[error("Brier {brier:.3} is {excess:.3} above the {baseline:.3} base-rate baseline (hit rate {base_rate:.3}, margin 0.050) — confidence uncalibrated")]
     BrierAboveBaseline {
         brier: f64,
         base_rate: f64,
+        baseline: f64,
         excess: f64,
     },
     #[error("live trend win rate {win_rate:.2} < 35% over {samples} trades")]
@@ -161,6 +162,7 @@ pub fn calibration_gate(pool: &CalibrationPool, class: &str) -> Result<(), GateR
             return Err(GateReject::BrierAboveBaseline {
                 brier: pool.effective_brier,
                 base_rate,
+                baseline,
                 excess,
             });
         }
@@ -363,6 +365,29 @@ mod tests {
             }
             CalibrationVerdict::Allow => panic!("a 0.139 excess must not read as calibrated"),
         }
+    }
+
+    #[test]
+    fn the_verdict_text_names_the_baseline_it_was_measured_against() {
+        let pool = CalibrationPool {
+            live_samples: 22,
+            live_hits: 5,
+            effective_samples: 22.0,
+            effective_hits: 5.0,
+            effective_brier: 0.3145,
+            ..Default::default()
+        };
+        let CalibrationVerdict::Probe { reason, .. } = calibration_verdict(&pool, "trend") else {
+            panic!("an overconfident record must probe");
+        };
+        let text = reason.to_string();
+        assert!(text.contains("0.315"), "the score it measured: {text}");
+        assert!(
+            text.contains("0.176"),
+            "the baseline it measured against: {text}"
+        );
+        assert!(text.contains("0.139"), "the gap: {text}");
+        assert!(text.contains("0.227"), "the hit rate: {text}");
     }
 
     #[test]

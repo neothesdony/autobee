@@ -515,7 +515,7 @@ impl QueenLoop {
         decision_id: Option<i64>,
     ) {
         let text = format!(
-            "sized down to {size} ({:.0}% probe): {reason}",
+            "trend entry capped at {size} ({:.0}% probe): {reason}",
             fraction * Decimal::from(100)
         );
         tracing::debug!(

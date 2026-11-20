@@ -206,7 +206,11 @@ async fn an_add_to_a_degraded_edge_is_still_refused() {
     let log = memory.recent_journal(20, None).unwrap();
     let vetoes: Vec<_> = log.iter().filter(|e| e.kind == "code_veto").collect();
     assert_eq!(vetoes.len(), 1, "{log:?}");
-    assert!(vetoes[0].text.contains("base rate"), "{}", vetoes[0].text);
+    assert!(
+        vetoes[0].text.contains("base-rate baseline"),
+        "{}",
+        vetoes[0].text
+    );
 }
 
 #[tokio::test]
