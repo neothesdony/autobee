@@ -34,6 +34,7 @@ interface ActivityRow {
   key: string;
   at: number;
   kind: string;
+  coin: string | null;
   text: string;
 }
 
@@ -92,19 +93,23 @@ function ActivityCard({
         key: `e-${e.kind}-${e.at}-${liveText(e).slice(0, 24)}`,
         at: Math.floor(e.at / 1000),
         kind: e.kind,
+        // Journals store the coin on their own column; live events carry it
+        // in the payload. Either way the row shows it.
+        coin: typeof e.payload?.coin === "string" ? e.payload.coin : null,
         text: liveText(e)
       }));
     const history: ActivityRow[] = (snapshot?.recent_activity ?? []).map((j: JournalEntry) => ({
       key: `j-${j.id}`,
       at: j.ts,
       kind: j.kind,
+      coin: j.coin ?? null,
       text: j.text
     }));
     const seen = new Set<string>();
     return [...live, ...history]
       .sort((a, b) => b.at - a.at)
       .filter((row) => {
-        const key = `${row.kind}:${row.text}`;
+        const key = `${row.kind}:${row.coin ?? ""}:${row.text}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -130,7 +135,10 @@ function ActivityCard({
                 </span>
                 <div className="activity-body">
                   <div className="activity-meta">
-                    <span className={`activity-kind text-${meta.tone}`}>{meta.label}</span>
+                    <span className="activity-meta-left">
+                      <span className={`activity-kind text-${meta.tone}`}>{meta.label}</span>
+                      {row.coin ? <span className="activity-coin num">{row.coin}</span> : null}
+                    </span>
                     <span className="dim num">{ago(row.at)}</span>
                   </div>
                   <p className={row.kind === "hold" ? "dim" : ""}>{row.text}</p>
