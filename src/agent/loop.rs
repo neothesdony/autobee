@@ -785,7 +785,15 @@ impl QueenLoop {
         let Some(pos) = self.ledger.read().await.positions.get(coin).cloned() else {
             return false;
         };
-        let Ok(Some(venue)) = self.exec.last_fill(coin).await else {
+        let Ok(fills) = self
+            .exec
+            .fills_since(coin, since_ms.saturating_sub(FILL_SKEW_MS))
+            .await
+        else {
+            tracing::debug!(coin, "no venue fills to recover");
+            return false;
+        };
+        let Some(venue) = fills.last().cloned() else {
             tracing::debug!(coin, "no venue fill to recover");
             return false;
         };

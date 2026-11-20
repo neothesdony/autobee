@@ -2516,8 +2516,12 @@ impl Executor for FailingCloseExec {
         Err(ExchangeError::Other(self.error.clone()))
     }
 
-    async fn last_fill(&self, _symbol: &str) -> Result<Option<VenueFill>, ExchangeError> {
-        Ok(self.fill.clone())
+    async fn fills_since(
+        &self,
+        _symbol: &str,
+        _since_ms: i64,
+    ) -> Result<Vec<VenueFill>, ExchangeError> {
+        Ok(self.fill.clone().into_iter().collect())
     }
 }
 
@@ -2682,8 +2686,12 @@ impl Executor for FlatAccountExec {
         Ok(Some(self.account.clone()))
     }
 
-    async fn last_fill(&self, _symbol: &str) -> Result<Option<VenueFill>, ExchangeError> {
-        Ok(self.fill.clone())
+    async fn fills_since(
+        &self,
+        _symbol: &str,
+        _since_ms: i64,
+    ) -> Result<Vec<VenueFill>, ExchangeError> {
+        Ok(self.fill.clone().into_iter().collect())
     }
 
     async fn sync_protection(

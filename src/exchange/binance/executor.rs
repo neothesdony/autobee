@@ -33,6 +33,10 @@ const RECV_WINDOW_MS: i64 = 10_000;
 /// How often the local clock is re-measured against the venue's.
 const TIME_SYNC_MS: i64 = 3_600_000;
 
+/// How far back the venue serves trade history. A read that starts earlier
+/// than this is refused by the venue, so the window is clamped to it.
+const SEVEN_DAYS_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
 /// Binance USDⓈ-M executor. Isolated margin and leverage are prepared per
 /// symbol before the order; the order itself is a market order by quote size.
 ///
@@ -750,27 +754,62 @@ impl Executor for BinanceExecutor {
             .map_err(ExchangeError::Other)
     }
 
-    async fn last_fill(&self, symbol: &str) -> Result<Option<VenueFill>, ExchangeError> {
-        // The endpoint's row order is not documented. Read a small window and
-        // take the newest by `time`, never the first row: an ascending response
-        // would otherwise hand back the oldest trade on the symbol.
-        let query = format!("symbol={symbol}&limit=10");
-        let value = self
-            .signed(SignedMethod::Get, "/fapi/v1/userTrades", &query)
-            .await?;
-        let Some(rows) = value.as_array() else {
-            return Ok(None);
-        };
-        let mut newest: Option<VenueFill> = None;
-        for row in rows {
-            let Ok(fill) = parse_user_trade(row) else {
-                continue;
+    async fn fills_since(
+        &self,
+        symbol: &str,
+        since_ms: i64,
+    ) -> Result<Vec<VenueFill>, ExchangeError> {
+        // A page of the venue's history is not the newest page. `limit`
+        // truncates an ascending-by-id record from its oldest row, so one
+        // small read can be entirely older than the window being asked
+        // about — which is how a fill from a previous trade once became the
+        // close of the current one. Page forward by trade id until the page
+        // is short or stops advancing, and let the timestamp decide what is
+        // inside the window.
+        const PAGE: usize = 1000;
+        // The venue serves a seven-day history. Asking for more is an error,
+        // not an empty answer, so the first read starts no earlier than that.
+        let floor_ms = (chrono::Utc::now().timestamp_millis() - SEVEN_DAYS_MS).max(0);
+        let mut fills: Vec<VenueFill> = Vec::new();
+        let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let mut from_id: Option<i64> = None;
+        loop {
+            let query = match from_id {
+                Some(id) => format!("symbol={symbol}&fromId={id}&limit={PAGE}"),
+                None if since_ms > floor_ms => {
+                    format!("symbol={symbol}&startTime={since_ms}&limit={PAGE}")
+                }
+                None => format!("symbol={symbol}&limit={PAGE}"),
             };
-            if newest.as_ref().is_none_or(|best| fill.ts_ms > best.ts_ms) {
-                newest = Some(fill);
+            let value = self
+                .signed(SignedMethod::Get, "/fapi/v1/userTrades", &query)
+                .await?;
+            let Some(rows) = value.as_array() else {
+                break;
+            };
+            let mut fresh_rows = 0usize;
+            let mut last_id = 0i64;
+            for row in rows {
+                let id = row["id"].as_i64().unwrap_or(0);
+                last_id = last_id.max(id);
+                if id != 0 && !seen.insert(id) {
+                    continue;
+                }
+                fresh_rows += 1;
+                let Ok(fill) = parse_user_trade(row) else {
+                    continue;
+                };
+                if fill.ts_ms > 0 && fill.ts_ms >= since_ms {
+                    fills.push(fill);
+                }
             }
+            if rows.len() < PAGE || last_id == 0 || fresh_rows == 0 {
+                break;
+            }
+            from_id = Some(last_id);
         }
-        Ok(newest)
+        fills.sort_by_key(|fill| fill.ts_ms);
+        Ok(fills)
     }
 
     /// Refuse an account in hedge mode. Every order this engine sends omits

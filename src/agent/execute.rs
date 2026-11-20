@@ -570,7 +570,7 @@ impl QueenLoop {
                         take_profit_px = ?req.take_profit_px,
                         "placing order"
                     );
-                    // The window a `last_fill` read must fall inside to
+                    // The window a `fills_since` read must fall inside to
                     // belong to this order rather than an older exit.
                     let order_started_ms = chrono::Utc::now().timestamp_millis();
                     match self.exec.place(req).await {

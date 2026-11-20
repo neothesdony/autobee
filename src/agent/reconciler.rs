@@ -415,30 +415,35 @@ impl LiveReconciler {
             if account.positions.iter().any(|p| &p.symbol == symbol) {
                 continue;
             }
-            let Ok(Some(venue)) = self.ctx.exec.last_fill(symbol).await else {
-                tracing::debug!(symbol, "no venue fill for the vanished position");
-                continue;
+            // The thesis carries the start of this round trip; an exit the
+            // cycle already booked is already in the books. Neither may be
+            // booked again, and a fill from either is not this close.
+            let since_ms = self.round_trip_since_ms(symbol);
+            let fills = match self.ctx.exec.fills_since(symbol, since_ms).await {
+                Ok(fills) => fills,
+                Err(err) => {
+                    tracing::debug!(
+                        symbol,
+                        %err,
+                        "venue fills unreadable for the vanished position"
+                    );
+                    continue;
+                }
             };
-            if venue.side != pos.side.exit_side()
-                || venue.qty <= Decimal::ZERO
-                || venue.price <= Decimal::ZERO
-                || venue.ts_ms <= 0
-            {
-                tracing::debug!(
-                    symbol,
-                    side = ?venue.side,
-                    qty = %venue.qty,
-                    price = %venue.price,
-                    "venue fill does not close this position"
-                );
-                continue;
-            }
+            let close =
+                match closing_fill(pos.side.exit_side(), Some(pos.qty.abs()), &fills, since_ms) {
+                    Ok(close) => close,
+                    Err(reason) => {
+                        tracing::debug!(symbol, %reason, "venue fills do not close the position");
+                        continue;
+                    }
+                };
             let fill = Fill {
-                symbol: venue.symbol.clone(),
-                side: venue.side,
-                qty: venue.qty.min(pos.qty.abs()),
-                price: venue.price,
-                fee: venue.fee,
+                symbol: symbol.clone(),
+                side: close.side,
+                qty: close.qty,
+                price: close.price,
+                fee: close.fee,
                 leverage: pos.leverage,
             };
             let pnl = self.ctx.book.apply_exit(&fill, "reconciled", false).await;
@@ -492,30 +497,11 @@ impl LiveReconciler {
         } else {
             Side::Long
         };
-        let fill = match self.ctx.exec.last_fill(coin).await {
-            Ok(Some(fill))
-                if fill.side == exit_side
-                    && fill.qty > Decimal::ZERO
-                    && fill.price > Decimal::ZERO
-                    && fill.ts_ms > 0
-                    && fill.ts_ms >= thesis.created * 1000 =>
-            {
-                fill
-            }
-            Ok(Some(fill)) => {
-                self.report_unhealed(
-                    thesis,
-                    &format!(
-                        "latest venue fill (side {:?} qty {} @ {}) does not close this thesis",
-                        fill.side, fill.qty, fill.price
-                    ),
-                );
-                return;
-            }
-            Ok(None) => {
-                self.report_unhealed(thesis, "no venue fill found");
-                return;
-            }
+        // Fills a visible exit already booked are not this heal's to book:
+        // a trim the cycle saw is still a fill in the venue's history.
+        let since_ms = self.heal_since_ms(thesis);
+        let fills = match self.ctx.exec.fills_since(coin, since_ms).await {
+            Ok(fills) => fills,
             Err(err) => {
                 self.report_unhealed(thesis, &format!("venue fills unreadable: {err}"));
                 return;
@@ -525,12 +511,23 @@ impl LiveReconciler {
             self.report_unhealed(thesis, "thesis carries no entry price");
             return;
         };
-        let gross = if thesis.side == "long" {
-            (fill.price - entry) * fill.qty
-        } else {
-            (entry - fill.price) * fill.qty
+        let want = thesis
+            .size_usd
+            .filter(|size| *size > Decimal::ZERO)
+            .map(|size| size / entry);
+        let close = match closing_fill(exit_side, want, &fills, since_ms) {
+            Ok(close) => close,
+            Err(reason) => {
+                self.report_unhealed(thesis, &reason);
+                return;
+            }
         };
-        let pnl = gross - fill.fee;
+        let gross = if thesis.side == "long" {
+            (close.price - entry) * close.qty
+        } else {
+            (entry - close.price) * close.qty
+        };
+        let pnl = gross - close.fee;
         let (edge, stated) = crate::agent::book::thesis_edge(Some(thesis));
         let risk = thesis
             .size_usd
@@ -601,13 +598,13 @@ impl LiveReconciler {
         let text = format!(
             "closed at the venue while the local book was empty; booked from the venue fill: \
              {} {} @ {} (thesis #{}, edge {}), pnl {}",
-            fill.qty,
+            close.qty,
             if thesis.side == "long" {
                 "sold"
             } else {
                 "bought"
             },
-            fill.price,
+            close.price,
             thesis.id,
             edge.as_str(),
             pnl
@@ -630,10 +627,10 @@ impl LiveReconciler {
             archive.append_daily(
                 "fills",
                 &serde_json::json!({
-                    "symbol": fill.symbol,
-                    "side": fill.side,
-                    "qty": fill.qty.to_string(),
-                    "price": fill.price.to_string(),
+                    "symbol": coin,
+                    "side": close.side,
+                    "qty": close.qty.to_string(),
+                    "price": close.price.to_string(),
                     "exit": "reconcile",
                     "ts": chrono::Utc::now().to_rfc3339(),
                 }),
@@ -642,19 +639,21 @@ impl LiveReconciler {
         alerts::send(format!("autobees: {text}"));
     }
 
-    /// A ghost thesis we cannot book: say so, at most once per few hours, so
-    /// the journal and the operator learn about it without spamming.
+    /// A ghost thesis we cannot book: say so, at most once per few hours for
+    /// the same diagnosis, so the journal and the operator learn about it
+    /// without spamming — and learn again when the reason changes.
     fn report_unhealed(&self, thesis: &Thesis, why: &str) {
         let marker = format!("heal_pending thesis {}", thesis.id);
-        let seen = self
-            .ctx
-            .memory
-            .recent_journal(80, None)
-            .map_or(true, |rows| {
-                rows.iter().any(|row| row.text.contains(&marker))
-            });
-        if seen {
-            return;
+        let key = format!("heal_pending:{}", thesis.id);
+        let now = chrono::Utc::now().timestamp();
+        let previous = self.ctx.memory.meta_mode(&key).ok().flatten();
+        if let Some(previous) = previous.as_deref() {
+            if let Some((reported, reason)) = previous.split_once('|') {
+                let reported = reported.parse::<i64>().unwrap_or(0);
+                if reason == why && now.saturating_sub(reported) < UNHEALED_REPEAT_SECS {
+                    return;
+                }
+            }
         }
         let text = format!(
             "{marker} ({} {} opened {}): {why}; thesis left open for manual review",
@@ -664,7 +663,37 @@ impl LiveReconciler {
             .ctx
             .memory
             .append_journal("unbooked_pnl", Some(&thesis.coin), &text, "", None);
+        let _ = self.ctx.memory.set_meta_mode(&key, &format!("{now}|{why}"));
         alerts::send(format!("autobees: {text}"));
+    }
+
+    /// The lower edge of the window in which this coin's current round trip
+    /// can have closed: the thesis's own start, or the last exit already
+    /// booked for the coin, whichever is later. A fill from an earlier round
+    /// trip is not this position's close, and a fill the cycle already booked
+    /// must not be booked twice.
+    fn round_trip_since_ms(&self, coin: &str) -> i64 {
+        let opened = self
+            .ctx
+            .memory
+            .open_thesis_by_coin(coin)
+            .ok()
+            .flatten()
+            .map_or(0, |thesis| thesis.created.saturating_mul(1000));
+        let booked = self
+            .ctx
+            .memory
+            .last_trade_ts(coin)
+            .ok()
+            .flatten()
+            .map_or(0, |ts| ts.saturating_mul(1000).saturating_add(1));
+        opened.max(booked)
+    }
+
+    /// The heal's window: the round trip, and never before the thesis opened.
+    fn heal_since_ms(&self, thesis: &Thesis) -> i64 {
+        self.round_trip_since_ms(&thesis.coin)
+            .max(thesis.created.saturating_mul(1000))
     }
 
     /// Reconcile the venue's wallet with the booked trade table.
@@ -771,6 +800,97 @@ impl LiveReconciler {
             alerts::send(format!("autobees: {text}"));
         }
     }
+}
+
+/// A close rebuilt from the venue's own fills.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Closing {
+    side: Side,
+    qty: Decimal,
+    price: Decimal,
+    fee: Decimal,
+}
+
+/// How long the same unbookable-thesis diagnosis stays quiet. Long enough to
+/// keep the journal readable, short enough that an unresolved close is still
+/// raised again the same day.
+const UNHEALED_REPEAT_SECS: i64 = 6 * 60 * 60;
+
+/// Rebuild the close of a position from the fills the venue reports for the
+/// window that could contain it.
+///
+/// The window is the position's own lifetime: a fill from an earlier round
+/// trip is not its close, however new it looks in a page of history. The
+/// fills must also be on the closing side and cover the whole size — a
+/// smaller fill is a trim the venue already priced, and booking it against a
+/// position the venue no longer holds would leave a phantom remainder whose
+/// PnL is never booked.
+fn closing_fill(
+    exit_side: Side,
+    want: Option<Decimal>,
+    fills: &[crate::exchange::types::VenueFill],
+    since_ms: i64,
+) -> Result<Closing, String> {
+    let usable: Vec<&crate::exchange::types::VenueFill> = fills
+        .iter()
+        .filter(|fill| {
+            fill.qty > Decimal::ZERO
+                && fill.price > Decimal::ZERO
+                && fill.ts_ms > 0
+                && fill.ts_ms >= since_ms
+                && fill.side == exit_side
+        })
+        .collect();
+    if usable.is_empty() {
+        let newest = fills
+            .iter()
+            .filter(|fill| fill.qty > Decimal::ZERO && fill.ts_ms > 0)
+            .max_by_key(|fill| fill.ts_ms);
+        return Err(match newest {
+            Some(fill) => format!(
+                "no closing fill at or after {since_ms}ms (newest venue fill: side {:?} qty {} @ {} at {}ms)",
+                fill.side, fill.qty, fill.price, fill.ts_ms
+            ),
+            None => format!("no venue fill at or after {since_ms}ms"),
+        });
+    }
+    // The close is the *newest* fills, however many it takes to cover what is
+    // left of the position. Walking backwards keeps a trim that was already
+    // booked out of the average, even when its fill shares the window.
+    let mut qty = Decimal::ZERO;
+    let mut notional = Decimal::ZERO;
+    let mut fee = Decimal::ZERO;
+    for fill in usable.iter().rev() {
+        qty += fill.qty;
+        notional += fill.qty * fill.price;
+        fee += fill.fee;
+        if want.is_some_and(|want| want > Decimal::ZERO && covers(qty, want)) {
+            break;
+        }
+    }
+    if let Some(want) = want.filter(|want| *want > Decimal::ZERO) {
+        if !covers(qty, want) {
+            return Err(format!(
+                "venue fills cover {qty} of a {want} position at or after {since_ms}ms; \
+                 the close cannot be priced in full"
+            ));
+        }
+    }
+    let Some(price) = notional.checked_div(qty) else {
+        return Err("venue fills carry no quantity".into());
+    };
+    Ok(Closing {
+        side: exit_side,
+        qty: want.map_or(qty, |want| want.min(qty)),
+        price,
+        fee,
+    })
+}
+
+/// `got` covers `want` within the rounding a venue's lot size allows. A close
+/// booked a few dust units short is still a close.
+fn covers(got: Decimal, want: Decimal) -> bool {
+    want <= Decimal::ZERO || got >= want * Decimal::new(999, 3)
 }
 
 /// Compare two ledgers for equality (cash + positions).
@@ -1103,7 +1223,10 @@ mod tests {
 
     struct HealExec {
         wallet: StdMutex<Decimal>,
-        fill: Option<crate::exchange::types::VenueFill>,
+        /// Every fill the venue would report for the symbol, whatever its
+        /// age. Deliberately unfiltered: the reconciler must not trust a fill
+        /// the window excludes just because an executor handed it over.
+        fills: Vec<crate::exchange::types::VenueFill>,
     }
 
     #[async_trait::async_trait]
@@ -1123,17 +1246,31 @@ mod tests {
                 orphan_orders: Vec::new(),
             }))
         }
-        async fn last_fill(
+        async fn fills_since(
             &self,
-            _symbol: &str,
-        ) -> Result<Option<crate::exchange::types::VenueFill>, ExchangeError> {
-            Ok(self.fill.clone())
+            symbol: &str,
+            _since_ms: i64,
+        ) -> Result<Vec<crate::exchange::types::VenueFill>, ExchangeError> {
+            Ok(self
+                .fills
+                .iter()
+                .filter(|fill| fill.symbol == symbol)
+                .cloned()
+                .collect())
         }
     }
 
     fn heal_reconciler(memory: Arc<Memory>, exec: Arc<HealExec>) -> LiveReconciler {
+        heal_reconciler_with_book(memory, exec, Ledger::default())
+    }
+
+    fn heal_reconciler_with_book(
+        memory: Arc<Memory>,
+        exec: Arc<HealExec>,
+        local: Ledger,
+    ) -> LiveReconciler {
         let exec: Arc<dyn Executor> = exec;
-        let ledger = Arc::new(RwLock::new(Ledger::default()));
+        let ledger = Arc::new(RwLock::new(local));
         let marks = Arc::new(RwLock::new(HashMap::new()));
         let bus = EventBus::default();
         let protect: Arc<dyn crate::agent::protection::VenueProtection> =
@@ -1188,21 +1325,56 @@ mod tests {
             .unwrap();
     }
 
+    /// The local book still holding the short the venue has already closed.
+    fn holding_short() -> Ledger {
+        Ledger {
+            cash: Decimal::ZERO,
+            margin_used: Decimal::ZERO,
+            positions: HashMap::from([(
+                "BTCUSDT".to_string(),
+                crate::ledger::Position {
+                    symbol: "BTCUSDT".into(),
+                    side: Side::Short,
+                    qty: Decimal::from(-10),
+                    entry: Decimal::from(100),
+                    leverage: 5.0,
+                    stop_px: Some(Decimal::from(110)),
+                    take_profit_px: None,
+                },
+            )]),
+        }
+    }
+
+    fn venue_fill(
+        side: Side,
+        qty: i64,
+        price: i64,
+        fee_cents: i64,
+        ts_ms: i64,
+    ) -> crate::exchange::types::VenueFill {
+        crate::exchange::types::VenueFill {
+            symbol: "BTCUSDT".into(),
+            side,
+            qty: Decimal::from(qty),
+            price: Decimal::from(price),
+            fee: Decimal::new(fee_cents, 2),
+            ts_ms,
+        }
+    }
+
     #[tokio::test]
     async fn a_venue_side_close_the_local_book_never_saw_is_booked() {
         let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
         seed_open_short(&memory);
-        let fill = crate::exchange::types::VenueFill {
-            symbol: "BTCUSDT".into(),
-            side: Side::Long,
-            qty: Decimal::from(10),
-            price: Decimal::from(90),
-            fee: Decimal::new(1, 1),
-            ts_ms: chrono::Utc::now().timestamp_millis(),
-        };
         let exec = Arc::new(HealExec {
             wallet: StdMutex::new(Decimal::from(1_000)),
-            fill: Some(fill),
+            fills: vec![venue_fill(
+                Side::Long,
+                10,
+                90,
+                10,
+                chrono::Utc::now().timestamp_millis(),
+            )],
         });
         let reconciler = heal_reconciler(memory.clone(), exec);
 
@@ -1226,7 +1398,7 @@ mod tests {
         seed_open_short(&memory);
         let exec = Arc::new(HealExec {
             wallet: StdMutex::new(Decimal::from(1_000)),
-            fill: None,
+            fills: Vec::new(),
         });
         let reconciler = heal_reconciler(memory.clone(), exec);
 
@@ -1239,5 +1411,183 @@ mod tests {
                 .iter()
                 .any(|entry| entry.text.contains("heal_pending"))
         );
+    }
+
+    /// The incident this guards against: the venue's history page held only a
+    /// fill from the *previous* round trip, on the closing side and with a
+    /// plausible price. It must not be booked as this position's close.
+    #[tokio::test]
+    async fn a_stale_closing_fill_is_not_booked_as_this_positions_close() {
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        seed_open_short(&memory);
+        let opened_ms = (chrono::Utc::now().timestamp() - 3_600) * 1_000;
+        let exec = Arc::new(HealExec {
+            wallet: StdMutex::new(Decimal::from(1_000)),
+            fills: vec![venue_fill(Side::Long, 10, 90, 10, opened_ms - 300_000)],
+        });
+        let reconciler = heal_reconciler_with_book(memory.clone(), exec, holding_short());
+
+        assert!(reconciler.reconcile().await);
+
+        assert!(
+            memory.closed_trades(5).unwrap().is_empty(),
+            "a fill from before the position existed is not its close"
+        );
+        assert_eq!(memory.open_theses().unwrap().len(), 1);
+        let journal = memory.recent_journal_kinds(&["unbooked_pnl"], 5).unwrap();
+        assert!(
+            journal
+                .iter()
+                .any(|entry| entry.text.contains("heal_pending")),
+            "the unbookable close must be reported: {journal:?}"
+        );
+    }
+
+    /// A closing fill smaller than the position is a trim the venue already
+    /// priced. Booking it against a position the venue no longer holds leaves
+    /// a phantom remainder whose PnL is never booked.
+    #[tokio::test]
+    async fn a_partial_closing_fill_does_not_book_a_phantom_remainder() {
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        seed_open_short(&memory);
+        let exec = Arc::new(HealExec {
+            wallet: StdMutex::new(Decimal::from(1_000)),
+            fills: vec![venue_fill(
+                Side::Long,
+                1,
+                90,
+                1,
+                chrono::Utc::now().timestamp_millis(),
+            )],
+        });
+        let reconciler = heal_reconciler_with_book(memory.clone(), exec, holding_short());
+
+        assert!(reconciler.reconcile().await);
+
+        assert!(
+            memory.closed_trades(5).unwrap().is_empty(),
+            "0.1 of a 10 position is not that position's close"
+        );
+        assert_eq!(memory.open_theses().unwrap().len(), 1);
+    }
+
+    /// A trim the cycle already booked is in the venue's history too. The
+    /// close is the newest fills that cover what is left of the position, not
+    /// a blend of the booked trim and the close.
+    #[test]
+    fn the_close_is_the_newest_fills_that_cover_the_remaining_position() {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let fills = vec![
+            venue_fill(Side::Long, 4, 90, 5, now_ms - 120_000),
+            venue_fill(Side::Long, 6, 92, 5, now_ms),
+        ];
+        let close = closing_fill(Side::Long, Some(Decimal::from(6)), &fills, 0).unwrap();
+        assert_eq!(close.qty, Decimal::from(6));
+        assert_eq!(close.price, Decimal::from(92), "not the trim's 90");
+        assert_eq!(close.fee, Decimal::new(5, 2));
+    }
+
+    /// The close is the sum of the exit fills, priced at their weighted
+    /// average — not whichever single row the page happened to end on.
+    #[tokio::test]
+    async fn a_vanished_position_is_booked_from_the_whole_of_its_exit_fills() {
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        seed_open_short(&memory);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let exec = Arc::new(HealExec {
+            wallet: StdMutex::new(Decimal::from(1_000)),
+            fills: vec![
+                venue_fill(Side::Long, 4, 90, 5, now_ms - 1_000),
+                venue_fill(Side::Long, 6, 92, 5, now_ms),
+            ],
+        });
+        let reconciler = heal_reconciler_with_book(memory.clone(), exec, holding_short());
+
+        assert!(reconciler.reconcile().await);
+
+        let trades = memory.closed_trades(5).unwrap();
+        assert_eq!(trades.len(), 1);
+        // vwap 91.2: (100 − 91.2) × 10 − 0.10 = 87.9
+        assert_eq!(trades[0].pnl, Decimal::new(879, 1));
+        assert!(!trades[0].partial);
+        assert!(memory.open_theses().unwrap().is_empty());
+    }
+
+    /// The same aggregation on the heal path, where the local book is empty
+    /// and the thesis is the only record left.
+    #[tokio::test]
+    async fn heal_books_the_aggregate_of_the_exit_fills() {
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        seed_open_short(&memory);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let exec = Arc::new(HealExec {
+            wallet: StdMutex::new(Decimal::from(1_000)),
+            fills: vec![
+                venue_fill(Side::Long, 4, 90, 5, now_ms - 1_000),
+                venue_fill(Side::Long, 6, 92, 5, now_ms),
+            ],
+        });
+        let reconciler = heal_reconciler(memory.clone(), exec);
+
+        assert!(reconciler.reconcile().await);
+
+        let trades = memory.closed_trades(5).unwrap();
+        assert_eq!(trades.len(), 1);
+        assert_eq!(trades[0].pnl, Decimal::new(879, 1));
+        assert!(memory.open_theses().unwrap().is_empty());
+    }
+
+    /// A heal that cannot price the whole size must say so, name the shortfall
+    /// and leave the thesis for a human — never book a fraction as the close.
+    #[tokio::test]
+    async fn a_heal_that_cannot_cover_the_thesis_size_stays_open() {
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        seed_open_short(&memory);
+        let exec = Arc::new(HealExec {
+            wallet: StdMutex::new(Decimal::from(1_000)),
+            fills: vec![venue_fill(
+                Side::Long,
+                1,
+                90,
+                1,
+                chrono::Utc::now().timestamp_millis(),
+            )],
+        });
+        let reconciler = heal_reconciler(memory.clone(), exec);
+
+        assert!(reconciler.reconcile().await);
+
+        assert!(memory.closed_trades(5).unwrap().is_empty());
+        assert_eq!(memory.open_theses().unwrap().len(), 1);
+        let journal = memory.recent_journal_kinds(&["unbooked_pnl"], 5).unwrap();
+        assert!(
+            journal
+                .iter()
+                .any(|entry| entry.text.contains("cover 1 of a 10 position")),
+            "the report must name the shortfall: {journal:?}"
+        );
+    }
+
+    /// One diagnosis, one alert. A second reconcile that sees the same thing
+    /// must not fill the journal with the same line every five minutes.
+    #[tokio::test]
+    async fn the_same_unhealed_diagnosis_is_reported_once() {
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        seed_open_short(&memory);
+        let exec = Arc::new(HealExec {
+            wallet: StdMutex::new(Decimal::from(1_000)),
+            fills: Vec::new(),
+        });
+        let reconciler = heal_reconciler(memory.clone(), exec);
+
+        assert!(reconciler.reconcile().await);
+        assert!(reconciler.reconcile().await);
+
+        let journal = memory.recent_journal_kinds(&["unbooked_pnl"], 10).unwrap();
+        let healed = journal
+            .iter()
+            .filter(|entry| entry.text.contains("heal_pending"))
+            .count();
+        assert_eq!(healed, 1, "one report per diagnosis: {journal:?}");
     }
 }

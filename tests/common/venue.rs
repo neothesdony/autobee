@@ -125,6 +125,8 @@ fn default_body(path: &str) -> Value {
                 "symbol": "BTCUSDT",
                 "status": "TRADING",
                 "contractType": "PERPETUAL",
+                "underlyingType": "COIN",
+                "quoteAsset": "USDT",
                 "filters": [
                     {"filterType": "MIN_NOTIONAL", "notional": "5"},
                     {"filterType": "LOT_SIZE", "stepSize": "0.001"},

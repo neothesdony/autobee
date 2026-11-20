@@ -249,10 +249,22 @@ pub trait Executor: Send + Sync {
         Ok(None)
     }
 
-    /// The venue's most recent fill for `symbol`, if any. Used after an order
-    /// whose result is unknown, and when reconciling a position that vanished.
-    async fn last_fill(&self, _symbol: &str) -> Result<Option<VenueFill>, ExchangeError> {
-        Ok(None)
+    /// Every fill the venue reports for `symbol` at or after `since_ms`,
+    /// oldest first. Used after an order whose result is unknown, and when
+    /// reconciling a position that vanished.
+    ///
+    /// The venue's history is a paginated record, not a time window: one
+    /// page of it can lie entirely before the window a caller cares about,
+    /// and a page's last row is not the newest fill in the account. Callers
+    /// name the window; the executor reads that window and returns nothing
+    /// outside it. An empty vec means "the venue reports no such fill", never
+    /// "here is the newest one, whatever its age".
+    async fn fills_since(
+        &self,
+        _symbol: &str,
+        _since_ms: i64,
+    ) -> Result<Vec<VenueFill>, ExchangeError> {
+        Ok(Vec::new())
     }
 
     /// Refuse to trade an account the engine cannot operate safely. The live

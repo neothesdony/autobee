@@ -1631,6 +1631,22 @@ impl Memory {
             .collect())
     }
 
+    /// The newest booked exit for `coin` in this mode, in epoch seconds.
+    ///
+    /// A healed close must not re-book fills that a visible exit already
+    /// booked — a trim the cycle saw at the time is still a fill in the
+    /// venue's history. The heal window therefore starts after this row.
+    /// Adjustments are excluded: they name the wallet, not the coin.
+    pub fn last_trade_ts(&self, coin: &str) -> rusqlite::Result<Option<i64>> {
+        let conn = self.guard();
+        conn.query_row(
+            "SELECT MAX(ts) FROM queen_trades
+             WHERE mode = ?1 AND coin = ?2 AND edge_class <> 'adjustment'",
+            params![self.mode, coin],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+    }
+
     pub fn closed_trades(&self, limit: usize) -> rusqlite::Result<Vec<ClosedTrade>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(

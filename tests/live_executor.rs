@@ -763,39 +763,110 @@ async fn a_duplicate_algo_id_is_treated_as_a_placed_leg() {
     );
 }
 
-/// `/fapi/v1/userTrades` does not document its row order, so the read must
-/// pick the newest trade by `time` rather than trusting the first row.
+/// A page of `/fapi/v1/userTrades` is not the newest page: `limit` truncates
+/// an ascending-by-id record from its oldest row, so a read bounded only by
+/// `limit` can be entirely older than the window being asked about. The read
+/// must page forward until the window is covered.
 #[tokio::test]
-async fn the_last_fill_is_the_newest_row_not_the_first() {
+async fn fills_since_pages_past_history_that_predates_the_window() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let page: Vec<serde_json::Value> = (0..1000)
+        .map(|i| {
+            serde_json::json!({
+                "id": 100 + i,
+                "symbol": "BTCUSDT", "side": "SELL", "qty": "0.01",
+                "price": "60000.0", "commission": "0.01", "commissionAsset": "USDT",
+                "time": now - 7_200_000 + i,
+            })
+        })
+        .collect();
+    let stub = VenueStub::start(vec![
+        ("/fapi/v1/userTrades", 200, serde_json::json!(page)),
+        (
+            "/fapi/v1/userTrades",
+            200,
+            serde_json::json!([
+                {
+                    "id": 2000, "symbol": "BTCUSDT", "side": "BUY", "qty": "0.5",
+                    "price": "61000.0", "commission": "0.03", "commissionAsset": "USDT",
+                    "time": now - 60_000
+                },
+                {
+                    "id": 2001, "symbol": "BTCUSDT", "side": "BUY", "qty": "0.4",
+                    "price": "61100.0", "commission": "0.02", "commissionAsset": "USDT",
+                    "time": now - 1_000
+                }
+            ]),
+        ),
+    ])
+    .await;
+    let exec = executor_for(&stub);
+
+    let fills = exec.fills_since("BTCUSDT", now - 3_600_000).await.unwrap();
+
+    assert_eq!(
+        fills.len(),
+        2,
+        "only the fills inside the window: {fills:?}"
+    );
+    assert_eq!(fills[0].qty, Decimal::new(5, 1));
+    assert_eq!(fills[1].ts_ms, now - 1_000);
+    let reads: Vec<_> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/fapi/v1/userTrades")
+        .collect();
+    assert_eq!(reads.len(), 2, "one full page, then the next");
+    assert!(
+        reads[0]
+            .query
+            .contains(&format!("startTime={}", now - 3_600_000)),
+        "the first read names the window: {}",
+        reads[0].query
+    );
+    assert!(
+        reads[1].query.contains("fromId=1099"),
+        "the second read continues past the first page: {}",
+        reads[1].query
+    );
+}
+
+/// The incident: every poll returns the same old page, which never reaches
+/// the window. The honest answer is "no such fill", not the newest row of
+/// that page — and the read must not loop forever on a page that repeats.
+#[tokio::test]
+async fn a_history_that_never_reaches_the_window_yields_no_fill() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let stale_page: Vec<serde_json::Value> = (0..10)
+        .map(|i| {
+            serde_json::json!({
+                "id": 879_319_881 + i,
+                "symbol": "HYPEUSDT", "side": "BUY", "qty": "0.09",
+                "price": "67.152", "commission": "0.003", "commissionAsset": "USDT",
+                "time": now - 9_600_000,
+            })
+        })
+        .collect();
     let stub = VenueStub::start(vec![(
         "/fapi/v1/userTrades",
         200,
-        serde_json::json!([
-            // Deliberately oldest-first: the endpoint's order is undocumented.
-            {
-                "symbol": "BTCUSDT", "side": "SELL", "qty": "0.0100",
-                "price": "70000.0", "commission": "0.028", "commissionAsset": "USDT",
-                "time": 1_794_000_000_000i64
-            },
-            {
-                "symbol": "BTCUSDT", "side": "SELL", "qty": "0.0361",
-                "price": "75026.1", "commission": "0.1083", "commissionAsset": "USDT",
-                "time": 1_794_261_666_817i64
-            }
-        ]),
+        serde_json::json!(stale_page),
     )])
     .await;
     let exec = executor_for(&stub);
-    let fill = exec.last_fill("BTCUSDT").await.unwrap().expect("a fill");
-    assert_eq!(fill.side, Side::Short);
-    assert_eq!(fill.ts_ms, 1_794_261_666_817, "the newest row must win");
-    assert_eq!(fill.price, Decimal::new(750_261, 1));
+
+    let fills = exec.fills_since("HYPEUSDT", now - 3_600_000).await.unwrap();
+
     assert!(
+        fills.is_empty(),
+        "a fill older than the window is not the window's fill: {fills:?}"
+    );
+    assert_eq!(
         stub.requests()
             .iter()
-            .any(|r| r.path == "/fapi/v1/userTrades"
-                && r.query.contains("symbol=BTCUSDT")
-                && r.query.contains("limit=10")),
-        "the read must name the symbol and ask for a window"
+            .filter(|r| r.path == "/fapi/v1/userTrades")
+            .count(),
+        1,
+        "a short page ends the read"
     );
 }
