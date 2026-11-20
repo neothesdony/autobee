@@ -172,6 +172,13 @@ pub struct CalibrationRow {
     pub brier: f64,
 }
 
+/// How many newest calibration rows the entry gate reads.
+///
+/// One bad patch ages out of the window instead of dragging a lifetime
+/// average down forever. Thirty is also the floor the binomial gates already
+/// treat as meaningful.
+pub const CALIBRATION_WINDOW_ROWS: usize = 30;
+
 /// The calibration record a decision is judged on: the calling mode's own
 /// samples plus, in live, paper's as a permanent weighted prior.
 ///
@@ -1150,30 +1157,42 @@ impl Memory {
 
     /// Mean Brier score over the calibration history, and the sample count.
     /// Samples, hits and mean Brier for one mode in a single read.
-    fn calibration_stats(&self, mode: &str) -> rusqlite::Result<(i64, i64, f64)> {
+    ///
+    /// `class` narrows the rows to one edge class; `rows` keeps only the
+    /// newest N, ordered by timestamp and then rowid so same-second writes
+    /// resolve deterministically.
+    fn calibration_stats_of(
+        &self,
+        mode: &str,
+        class: Option<&str>,
+        rows: Option<usize>,
+    ) -> rusqlite::Result<(i64, i64, f64)> {
         let conn = self.guard();
+        let limit = rows.map_or(i64::MAX, |r| i64::try_from(r).unwrap_or(i64::MAX));
         conn.query_row(
             "SELECT COUNT(*),
                     COALESCE(SUM(CASE WHEN realised > 0 THEN 1 ELSE 0 END), 0),
                     COALESCE(AVG(brier), 0)
-             FROM queen_calibration WHERE mode = ?1",
-            params![mode],
+             FROM (SELECT realised, brier FROM queen_calibration
+                   WHERE mode = ?1 AND (?2 IS NULL OR edge_class = ?2)
+                   ORDER BY ts DESC, rowid DESC LIMIT ?3)",
+            params![mode, class, limit],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
     }
 
-    /// The live record with paper as a permanent weighted prior.
-    ///
-    /// A paper handle, or a weight of zero, returns its own mode alone. A
-    /// paper handle never reads the live rows and never blends itself: the
-    /// weight only means something in the mode that is missing history.
-    pub fn pooled_calibration(&self) -> rusqlite::Result<CalibrationPool> {
-        let (live_samples, live_hits, live_brier) = self.calibration_stats(&self.mode)?;
+    fn pool(
+        &self,
+        class: Option<&str>,
+        rows: Option<usize>,
+    ) -> rusqlite::Result<CalibrationPool> {
+        let (live_samples, live_hits, live_brier) =
+            self.calibration_stats_of(&self.mode, class, rows)?;
         let (paper_samples, paper_hits, paper_brier) =
             if self.mode == "paper" || self.paper_weight == 0.0 {
                 (0, 0, 0.0)
             } else {
-                self.calibration_stats("paper")?
+                self.calibration_stats_of("paper", class, rows)?
             };
         let w = if self.mode == "paper" {
             0.0
@@ -1200,6 +1219,50 @@ impl Memory {
             effective_hits,
             effective_brier,
         })
+    }
+
+    /// The live record with paper as a permanent weighted prior.
+    ///
+    /// A paper handle, or a weight of zero, returns its own mode alone. A
+    /// paper handle never reads the live rows and never blends itself: the
+    /// weight only means something in the mode that is missing history.
+    ///
+    /// This is the cumulative, all-class read the board shows. The trend
+    /// gate reads [`Self::calibration_for_gate`] instead.
+    pub fn pooled_calibration(&self) -> rusqlite::Result<CalibrationPool> {
+        self.pool(None, None)
+    }
+
+    /// The newest `rows` samples of one edge class, with paper's prior
+    /// applied exactly as [`Self::pooled_calibration`] does.
+    pub fn pooled_calibration_for(
+        &self,
+        edge_class: &str,
+        rows: usize,
+    ) -> rusqlite::Result<CalibrationPool> {
+        self.pool(Some(edge_class), Some(rows))
+    }
+
+    /// The read the entry gate judges.
+    ///
+    /// A class-scoped window is the right record — a bad mean-reversion patch
+    /// must not veto trend entries. But calibration rows written before the
+    /// class column existed carry `other`, so a young class would read as an
+    /// empty, clean record. Until the class owns `min_rows` live samples, fall
+    /// back to the unfiltered window: the gate keeps its old caution instead
+    /// of silently opening.
+    pub fn calibration_for_gate(
+        &self,
+        edge_class: &str,
+        rows: usize,
+        min_rows: i64,
+    ) -> rusqlite::Result<CalibrationPool> {
+        let scoped = self.pool(Some(edge_class), Some(rows))?;
+        if scoped.live_samples >= min_rows {
+            Ok(scoped)
+        } else {
+            self.pool(None, Some(rows))
+        }
     }
 
     pub fn calibration_summary(&self) -> rusqlite::Result<(i64, f64)> {
@@ -2052,6 +2115,89 @@ mod tests {
         let classes = memory.calibration_classes().unwrap();
         assert!(classes.contains(&"trend".to_string()), "{classes:?}");
         assert!(classes.contains(&"mean-reversion".to_string()), "{classes:?}");
+    }
+
+    #[test]
+    fn a_class_read_ignores_other_classes() {
+        let memory = Memory::in_memory().unwrap();
+        for _ in 0..5 {
+            memory
+                .append_calibration_for("trend", 0.6, 0.0, 0.36)
+                .unwrap();
+        }
+        for _ in 0..7 {
+            memory
+                .append_calibration_for("mean-reversion", 0.5, 1.0, 0.25)
+                .unwrap();
+        }
+        let trend = memory.pooled_calibration_for("trend", 30).unwrap();
+        assert_eq!(trend.live_samples, 5);
+        assert!((trend.effective_brier - 0.36).abs() < 1e-9);
+        let mr = memory
+            .pooled_calibration_for("mean-reversion", 30)
+            .unwrap();
+        assert_eq!(mr.live_samples, 7);
+    }
+
+    #[test]
+    fn the_window_keeps_only_the_newest_rows() {
+        let memory = Memory::in_memory().unwrap();
+        for _ in 0..10 {
+            memory.append_calibration_for("trend", 0.6, 0.0, 0.9).unwrap();
+        }
+        for _ in 0..5 {
+            memory
+                .append_calibration_for("trend", 0.6, 1.0, 0.1)
+                .unwrap();
+        }
+        let window = memory.pooled_calibration_for("trend", 5).unwrap();
+        assert_eq!(window.live_samples, 5, "the newest five only");
+        assert_eq!(window.live_hits, 5);
+        assert!((window.effective_brier - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_window_is_deterministic_when_timestamps_tie() {
+        let memory = Memory::in_memory().unwrap();
+        // All rows land in the same second; rowid breaks the tie.
+        for _ in 0..8 {
+            memory.append_calibration_for("trend", 0.6, 0.0, 0.36).unwrap();
+        }
+        for _ in 0..4 {
+            memory.append_calibration_for("trend", 0.6, 1.0, 0.16).unwrap();
+        }
+        let first = memory.pooled_calibration_for("trend", 6).unwrap();
+        let second = memory.pooled_calibration_for("trend", 6).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            first.live_hits, 4,
+            "the newest four wins are inside the window"
+        );
+    }
+
+    #[test]
+    fn the_gate_read_falls_back_to_all_classes_before_the_class_has_samples() {
+        let memory = Memory::in_memory().unwrap();
+        for _ in 0..5 {
+            memory
+                .append_calibration_for("trend", 0.6, 0.0, 0.36)
+                .unwrap();
+        }
+        for _ in 0..20 {
+            memory.append_calibration_for("other", 0.5, 0.0, 0.25).unwrap();
+        }
+        let scoped = memory.calibration_for_gate("trend", 30, 20).unwrap();
+        assert_eq!(
+            scoped.live_samples, 25,
+            "five trend rows are too few; the gate reads the unfiltered window"
+        );
+        for _ in 0..15 {
+            memory
+                .append_calibration_for("trend", 0.6, 0.0, 0.36)
+                .unwrap();
+        }
+        let scoped = memory.calibration_for_gate("trend", 30, 20).unwrap();
+        assert_eq!(scoped.live_samples, 20, "now the class owns enough history");
     }
 
     #[test]
