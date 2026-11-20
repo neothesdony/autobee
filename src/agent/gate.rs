@@ -257,9 +257,9 @@ mod tests {
         // This test verifies the gate logic runs without panic
         match result {
             Err(GateReject::RangePosTooLow { pos }) => assert!(pos < 0.25),
-            Err(GateReject::StructureUnreadable(_)) => {} // also acceptable
-            Ok(()) => {}                                  // also acceptable if range_pos >= 0.25
-            other => panic!("unexpected: {:?}", other),
+            // Also acceptable: unreadable structure, or range_pos >= 0.25.
+            Err(GateReject::StructureUnreadable(_)) | Ok(()) => {}
+            other => panic!("unexpected: {other:?}"),
         }
     }
 
@@ -271,7 +271,7 @@ mod tests {
         match result {
             Err(GateReject::ConfirmVolTooLow { vol_ratio }) => assert!(vol_ratio < 0.8),
             Ok(()) => {} // acceptable if vol_ratio >= 0.8 by chance
-            other => panic!("unexpected: {:?}", other),
+            other => panic!("unexpected: {other:?}"),
         }
     }
 
