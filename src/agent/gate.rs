@@ -60,8 +60,11 @@ pub enum GateReject {
     NoRange,
     #[error("no volume ratio available")]
     NoVolumeRatio,
-    #[error("1h structure unreadable: {0}")]
-    StructureUnreadable(String),
+    /// The series is readable; it simply does not show the structure the
+    /// strict band needs. Distinct from a fetch failure, which is a data
+    /// problem, not a reading.
+    #[error("short at 1h range_pos {pos:.3} < 0.35 needs lower_lows >= 2, got {lower_lows} — structure not confirming")]
+    StructureNotConfirmed { pos: f64, lower_lows: usize },
 }
 
 /// What a trend entry may do given the calibration record.
@@ -97,18 +100,23 @@ pub fn range_pos_gate(candles_1h: &[Candle], side: Side) -> Result<(), GateRejec
     let pos = range_position(window).ok_or(GateReject::NoRange)?;
     let pos_f64 = pos.to_f64().ok_or(GateReject::NoRange)?;
 
-    // Stricter requirement below 0.35: need 1h lower_lows >= 2
-    if pos_f64 < TREND_SHORT_STRICT_RANGE_POS {
-        let lower_lows = count_lower_lows_1h(candles_1h);
-        if lower_lows < 2 {
-            return Err(GateReject::StructureUnreadable(format!(
-                "1h range_pos {pos_f64:.3} < 0.35 requires lower_lows >= 2, got {lower_lows}"
-            )));
-        }
-    }
-
+    // The floor is the binding rule below 0.25. Check it first: checking the
+    // 0.35 band first used to report a missing lower-low run for a position
+    // the floor already refused, and the operator saw "structure unreadable"
+    // for a structure the code had read perfectly well.
     if pos_f64 < TREND_SHORT_MIN_RANGE_POS {
         return Err(GateReject::RangePosTooLow { pos: pos_f64 });
+    }
+
+    // Between the floor and 0.35 the short needs a fresh lower-low run.
+    if pos_f64 < TREND_SHORT_STRICT_RANGE_POS {
+        let lower_lows = count_lower_lows_1h(candles_1h);
+        if lower_lows < crate::agent::levels::MIN_LOWER_LOWS_1H {
+            return Err(GateReject::StructureNotConfirmed {
+                pos: pos_f64,
+                lower_lows,
+            });
+        }
     }
     Ok(())
 }
@@ -247,6 +255,70 @@ mod tests {
         assert!(result.is_ok() || result.is_err());
     }
 
+    /// 50 bars: a flat 0–100 range, then the given trailing lows and close.
+    fn series(last_lows: &[f64], last_close: f64) -> Vec<Candle> {
+        let mut out = Vec::with_capacity(50);
+        for index in 0..50 - last_lows.len() {
+            out.push(Candle {
+                open_time: i64::try_from(index).unwrap_or(i64::MAX),
+                open: Decimal::from(50),
+                high: Decimal::from(100),
+                low: Decimal::ZERO,
+                close: Decimal::from(50),
+                volume: Decimal::ZERO,
+                quote_volume: Decimal::ZERO,
+                taker_buy_quote_volume: Decimal::ZERO,
+            });
+        }
+        for (offset, low) in last_lows.iter().enumerate() {
+            let index = out.len();
+            out.push(Candle {
+                open_time: i64::try_from(index).unwrap_or(i64::MAX),
+                open: Decimal::from(50),
+                high: Decimal::from(100),
+                low: Decimal::from_f64(*low).unwrap(),
+                close: if offset + 1 == last_lows.len() {
+                    Decimal::from_f64(last_close).unwrap()
+                } else {
+                    Decimal::from(50)
+                },
+                volume: Decimal::ZERO,
+                quote_volume: Decimal::ZERO,
+                taker_buy_quote_volume: Decimal::ZERO,
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn a_short_inside_the_floor_names_the_floor_not_the_structure() {
+        // range_pos 0.08, trailing lower-low run 0. The floor (0.25) is the
+        // binding rule; the structure band must not mask it.
+        let candles = series(&[0.0, 5.0], 8.0);
+        match range_pos_gate(&candles, Side::Short) {
+            Err(GateReject::RangePosTooLow { pos }) => assert!(pos < 0.25),
+            other => panic!("expected the floor, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_short_between_the_floor_and_the_band_names_the_missing_confirmation() {
+        let candles = series(&[0.0, 5.0], 30.0);
+        match range_pos_gate(&candles, Side::Short) {
+            Err(GateReject::StructureNotConfirmed { pos, lower_lows }) => {
+                assert!((0.25..0.35).contains(&pos), "{pos}");
+                assert_eq!(lower_lows, 0);
+            }
+            other => panic!("expected a not-confirmed verdict, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_short_in_the_band_with_two_lower_lows_is_allowed() {
+        let candles = series(&[3.0, 2.0, 1.0], 30.0);
+        assert!(range_pos_gate(&candles, Side::Short).is_ok());
+    }
+
     #[test]
     fn range_pos_gate_rejects_short_below_025() {
         // Create a washed-out series where price sits at bottom of range
@@ -257,8 +329,7 @@ mod tests {
         // This test verifies the gate logic runs without panic
         match result {
             Err(GateReject::RangePosTooLow { pos }) => assert!(pos < 0.25),
-            // Also acceptable: unreadable structure, or range_pos >= 0.25.
-            Err(GateReject::StructureUnreadable(_)) | Ok(()) => {}
+            Ok(()) => {} // acceptable if range_pos >= 0.25
             other => panic!("unexpected: {other:?}"),
         }
     }
