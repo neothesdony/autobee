@@ -11,8 +11,7 @@ use rust_decimal::Decimal;
 
 use crate::agent::book::{client_order_id, to_order};
 use crate::agent::gate::{
-    CalibrationVerdict, MIN_LIVE_SAMPLES_FOR_WIN_RATE_GATE, calibration_verdict, range_pos_gate,
-    volume_confirmation_gate,
+    CalibrationVerdict, MIN_LIVE_SAMPLES_FOR_WIN_RATE_GATE, calibration_verdict,
 };
 use crate::agent::r#loop::QueenLoop;
 use crate::agent::memory::{CALIBRATION_WINDOW_ROWS, Thesis};
@@ -304,48 +303,6 @@ impl QueenLoop {
                                     decision_id,
                                 );
                                 continue;
-                            }
-                        }
-                    }
-                    // Gate 1: Range Position Floor for Shorts.
-                    // Gates 1–2 judge trend structure only: a funding or news
-                    // edge never claimed the trend tape, and an empty 15m feed
-                    // must not veto an entry that was not a trend entry.
-                    if let Some(market) = self.market.as_deref() {
-                        if let Some(side) =
-                            intent.side.filter(|_| intent.edge_class == EdgeClass::Trend)
-                        {
-                            // Fetch 1h candles
-                            match market.candles(&coin, "1h", 200).await {
-                                Ok(candles_1h) => {
-                                    if let Err(e) = range_pos_gate(&candles_1h, side) {
-                                        self.record_code_veto(
-                                            &coin,
-                                            &format!("gate: {e}"),
-                                            decision_id,
-                                        );
-                                        continue;
-                                    }
-                                }
-                                Err(err) => {
-                                    tracing::debug!(coin = %coin, error = %err, "gate: failed to fetch 1h candles");
-                                }
-                            }
-                            // Fetch 15m candles
-                            match market.candles(&coin, "15m", 200).await {
-                                Ok(candles_15m) => {
-                                    if let Err(e) = volume_confirmation_gate(&candles_15m) {
-                                        self.record_code_veto(
-                                            &coin,
-                                            &format!("gate: {e}"),
-                                            decision_id,
-                                        );
-                                        continue;
-                                    }
-                                }
-                                Err(err) => {
-                                    tracing::debug!(coin = %coin, error = %err, "gate: failed to fetch 15m candles");
-                                }
                             }
                         }
                     }

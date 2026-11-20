@@ -3,7 +3,6 @@
 //! are finished?".
 
 use crate::exchange::types::Candle;
-use rust_decimal::prelude::ToPrimitive;
 
 /// One hour in milliseconds. The engine's candles are 1h where this matters.
 pub const HOUR_MS: i64 = 3_600_000;
@@ -59,60 +58,4 @@ pub fn completed_bars(candles: &[Candle], now_ms: i64) -> &[Candle] {
 #[must_use]
 pub fn completed(candles: &[Candle], now_ms: i64) -> Option<&Candle> {
     completed_bars(candles, now_ms).last()
-}
-
-/// Volume ratio baseline for 15m confirmation gate.
-/// The last completed 15m bar's volume over the mean of the 10 before it.
-pub const VOLUME_RATIO_15M_BASELINE_BARS: usize = 10;
-
-/// The last completed 15m bar's volume over the mean of the baseline bars before it.
-/// Returns 0.0 if insufficient data or zero mean volume.
-#[must_use]
-pub fn volume_ratio_15m(candles_15m: &[Candle]) -> Option<f64> {
-    // Filter to completed 15m bars only
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let completed = completed_bars_with(candles_15m, now_ms, FIFTEEN_MIN_MS);
-
-    // Need at least baseline_bars + 1 completed bars
-    if completed.len() < VOLUME_RATIO_15M_BASELINE_BARS + 1 {
-        return None;
-    }
-
-    let last = completed.last()?;
-    let start = completed
-        .len()
-        .saturating_sub(1 + VOLUME_RATIO_15M_BASELINE_BARS);
-    let window = &completed[start..completed.len().saturating_sub(1)];
-    if window.is_empty() {
-        return None;
-    }
-
-    let mean = window
-        .iter()
-        .map(|c| c.volume.to_f64().unwrap_or(0.0))
-        .sum::<f64>()
-        / window.len() as f64;
-    if mean <= 0.0 {
-        return Some(0.0);
-    }
-
-    let last_vol = last.volume.to_f64().unwrap_or(0.0);
-    Some(last_vol / mean)
-}
-
-/// Count the trailing run of strictly falling completed-bar lows on 1h timeframe.
-/// Used for structural confirmation of trend shorts.
-#[must_use]
-pub fn count_lower_lows_1h(candles_1h: &[Candle]) -> usize {
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let completed = completed_bars(candles_1h, now_ms);
-    let mut run = 0;
-    for pair in completed.windows(2).rev() {
-        if pair[1].low < pair[0].low {
-            run += 1;
-        } else {
-            break;
-        }
-    }
-    run
 }

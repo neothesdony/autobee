@@ -4391,46 +4391,6 @@ async fn an_open_fetches_a_missing_mark() {
 }
 
 #[tokio::test]
-async fn a_trend_open_with_an_empty_tape_is_still_vetoed() {
-    // Gates 1-2 are scoped to trend entries, not switched off. A trend entry
-    // with no 15m bars still meets Gate 2's "no volume ratio" refusal, while
-    // the funding open above proceeds to pricing.
-    let memory = Arc::new(Memory::in_memory().unwrap());
-    let exec = Arc::new(RecordingExec {
-        orders: Mutex::new(Vec::new()),
-        decisions_at_call: Mutex::new(Vec::new()),
-        memory: memory.clone(),
-        price: Decimal::from(100),
-    });
-    let queen = build(
-        memory.clone(),
-        Box::new(FakeMaker(QueenDecision {
-            actions: vec![QueenIntent {
-                edge_class: EdgeClass::Trend,
-                ..open_coin("ETHUSDT", 10)
-            }],
-            rationale: "x".into(),
-        })),
-        exec.clone(),
-        true,
-    )
-    .with_market(Arc::new(MarkMarket {
-        mark: Some(Decimal::from(100)),
-    }));
-
-    queen.cycle(&StubVenue, Decimal::from(1_000)).await;
-
-    assert!(exec.orders.lock().unwrap().is_empty());
-    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
-    assert!(
-        vetoes
-            .iter()
-            .any(|entry| entry.text.contains("no volume ratio")),
-        "the trend structure gate must still refuse an empty tape: {vetoes:?}"
-    );
-}
-
-#[tokio::test]
 async fn an_open_without_a_mark_is_missing_mark() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
