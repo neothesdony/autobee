@@ -10,6 +10,7 @@ use crate::agent::types::Side;
 use crate::exchange::types::Candle;
 use crate::market::candles::{completed_bars, count_lower_lows_1h, volume_ratio_15m};
 use crate::market::indicators::{range_position, range_window};
+use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use thiserror::Error;
 
@@ -24,9 +25,13 @@ pub const TREND_SHORT_STRICT_RANGE_POS: f64 = 0.35;
 /// A confirming bar on collapsed volume (< 0.8x baseline) is not confirmation — it's drift.
 pub const MIN_CONFIRM_VOL_RATIO: f64 = 0.8;
 
-/// Maximum pooled Brier for new trend entries.
-/// Above this, the Queen's confidence is uncalibrated — size to zero (refuse).
-pub const MAX_BRIER_FOR_TREND: f64 = 0.25;
+/// How far a window's Brier may sit above its own base-rate baseline before
+/// the gate calls the confidence miscalibrated.
+///
+/// The baseline is `base_rate * (1 - base_rate)`, the score of always stating
+/// the realised frequency. About one standard error at n=30, so a smaller
+/// excess is measurement noise, not a decayed edge.
+pub const MIN_BRIER_SKILL_MARGIN: f64 = 0.05;
 
 /// Minimum live win rate for trend class (as fraction, e.g., 0.35 = 35%).
 /// Trend following typically achieves 35-45% win rate (Covel, Faith, Clenow).
@@ -37,14 +42,18 @@ pub const MIN_TREND_WIN_RATE: f64 = 0.35;
 pub const MIN_LIVE_SAMPLES_FOR_WIN_RATE_GATE: i64 = 20;
 
 /// Gate rejection reasons — each maps to a descriptive `code_veto` message.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum GateReject {
     #[error("short at 1h range_pos {pos:.3} < 0.25 — mean-reversion territory")]
     RangePosTooLow { pos: f64 },
     #[error("15m confirming bar vol_ratio {vol_ratio:.2} < 0.80 — not a confirmation")]
     ConfirmVolTooLow { vol_ratio: f64 },
-    #[error("pooled Brier {brier:.3} > 0.250 — confidence uncalibrated")]
-    BrierTooHigh { brier: f64 },
+    #[error("Brier {brier:.3} exceeds the {base_rate:.3} base rate by {excess:.3} (margin 0.050) — confidence uncalibrated")]
+    BrierAboveBaseline {
+        brier: f64,
+        base_rate: f64,
+        excess: f64,
+    },
     #[error("live trend win rate {win_rate:.2} < 35% over {samples} trades")]
     WinRateTooLow { win_rate: f64, samples: i64 },
     #[error("no range reading available")]
@@ -53,6 +62,25 @@ pub enum GateReject {
     NoVolumeRatio,
     #[error("1h structure unreadable: {0}")]
     StructureUnreadable(String),
+}
+
+/// What a trend entry may do given the calibration record.
+///
+/// A hard refusal starves the only source of new samples, so a degraded
+/// record does not close the entry — it caps it, which is the playbook's own
+/// rule ("size down, never add to a decayed edge").
+#[derive(Debug, Clone, PartialEq)]
+pub enum CalibrationVerdict {
+    /// The record is within its base-rate baseline: the intended size stands.
+    Allow,
+    /// The record is miscalibrated: an open may carry this fraction of its
+    /// intended notional.
+    Probe { fraction: Decimal, reason: GateReject },
+}
+
+/// The share of the intended notional a probe carries.
+pub fn probe_fraction() -> Decimal {
+    Decimal::new(25, 2)
 }
 
 /// Gate 1: Range Position Floor for Shorts
@@ -99,17 +127,35 @@ pub fn volume_confirmation_gate(candles_15m: &[Candle]) -> Result<(), GateReject
 
 /// Gate 3: Calibration Degradation Gate
 ///
-/// Refuse new trend opens when calibration is degraded:
-/// - pooled Brier > 0.25, OR
+/// Refuse new trend opens when the record is miscalibrated:
+/// - Brier above the class's own base-rate baseline by more than
+///   [`MIN_BRIER_SKILL_MARGIN`], OR
 /// - live trend win rate < 35% over >= 20 trades
+///
+/// The absolute 0.25 threshold this replaces was the coin-flip score: for any
+/// hit rate under 50%, the best a constant-confidence forecaster can score is
+/// exactly 0.25, so the gate was unsatisfiable for the 35–45% trend band it
+/// claimed to allow. A relative baseline asks the honest question — is this
+/// record worse than always stating its own realised frequency — and it is
+/// clearable, which the fixed threshold was not.
 pub fn calibration_gate(pool: &CalibrationPool, class: &str) -> Result<(), GateReject> {
     if class != "trend" {
         return Ok(());
     }
-    if pool.effective_brier > MAX_BRIER_FOR_TREND {
-        return Err(GateReject::BrierTooHigh {
-            brier: pool.effective_brier,
-        });
+    if pool.live_samples < MIN_LIVE_SAMPLES_FOR_WIN_RATE_GATE {
+        return Ok(());
+    }
+    if pool.effective_samples > 0.0 {
+        let base_rate = pool.effective_hits / pool.effective_samples;
+        let baseline = base_rate * (1.0 - base_rate);
+        let excess = pool.effective_brier - baseline;
+        if excess > MIN_BRIER_SKILL_MARGIN {
+            return Err(GateReject::BrierAboveBaseline {
+                brier: pool.effective_brier,
+                base_rate,
+                excess,
+            });
+        }
     }
     let live_wr = if pool.live_samples > 0 {
         pool.live_hits as f64 / pool.live_samples as f64
@@ -123,6 +169,21 @@ pub fn calibration_gate(pool: &CalibrationPool, class: &str) -> Result<(), GateR
         });
     }
     Ok(())
+}
+
+/// The gate's decision, not just its refusal.
+///
+/// `Err` from [`calibration_gate`] becomes a probe rather than a closed door:
+/// the entry proceeds at [`probe_fraction`] of its intended notional, which
+/// keeps new outcomes flowing so the record can recover.
+pub fn calibration_verdict(pool: &CalibrationPool, class: &str) -> CalibrationVerdict {
+    match calibration_gate(pool, class) {
+        Ok(()) => CalibrationVerdict::Allow,
+        Err(reason) => CalibrationVerdict::Probe {
+            fraction: probe_fraction(),
+            reason,
+        },
+    }
 }
 
 #[cfg(test)]
@@ -215,21 +276,88 @@ mod tests {
     }
 
     #[test]
-    fn calibration_gate_rejects_high_brier() {
+    fn an_overconfident_window_becomes_a_probe_not_a_refusal() {
         let pool = CalibrationPool {
-            effective_brier: 0.30,
-            live_samples: 20,
+            live_samples: 22,
             live_hits: 5,
+            effective_samples: 22.0,
+            effective_hits: 5.0,
+            effective_brier: 0.3145,
             ..Default::default()
         };
-        let result = calibration_gate(&pool, "trend");
-        assert!(matches!(result, Err(GateReject::BrierTooHigh { brier }) if brier > 0.25));
+        match calibration_verdict(&pool, "trend") {
+            CalibrationVerdict::Probe { fraction, reason } => {
+                assert_eq!(fraction, Decimal::new(25, 2));
+                assert!(matches!(reason, GateReject::BrierAboveBaseline { .. }));
+            }
+            CalibrationVerdict::Allow => panic!("a 0.139 excess must not read as calibrated"),
+        }
+    }
+
+    #[test]
+    fn a_brier_above_025_alone_no_longer_vetoes() {
+        // 9 wins in 20 at 0.55 said: Brier 0.2575, base rate 0.45, baseline 0.2475.
+        // The old absolute threshold refused this; a 0.010 excess is noise.
+        let pool = CalibrationPool {
+            live_samples: 20,
+            live_hits: 9,
+            effective_samples: 20.0,
+            effective_hits: 9.0,
+            effective_brier: 0.2575,
+            ..Default::default()
+        };
+        assert_eq!(calibration_verdict(&pool, "trend"), CalibrationVerdict::Allow);
+    }
+
+    #[test]
+    fn a_calibrated_window_allows_full_size() {
+        // 16 wins in 30 at 0.55: Brier 0.2492, base rate 0.533, baseline 0.2489.
+        let pool = CalibrationPool {
+            live_samples: 30,
+            live_hits: 16,
+            effective_samples: 30.0,
+            effective_hits: 16.0,
+            effective_brier: 0.2492,
+            ..Default::default()
+        };
+        assert_eq!(calibration_verdict(&pool, "trend"), CalibrationVerdict::Allow);
+    }
+
+    #[test]
+    fn a_short_record_allows_full_size() {
+        let pool = CalibrationPool {
+            live_samples: 5,
+            live_hits: 0,
+            effective_samples: 5.0,
+            effective_hits: 0.0,
+            effective_brier: 0.9,
+            ..Default::default()
+        };
+        assert_eq!(calibration_verdict(&pool, "trend"), CalibrationVerdict::Allow);
+    }
+
+    #[test]
+    fn a_non_trend_class_is_never_capped() {
+        let pool = CalibrationPool {
+            live_samples: 22,
+            live_hits: 0,
+            effective_samples: 22.0,
+            effective_hits: 0.0,
+            effective_brier: 0.9,
+            ..Default::default()
+        };
+        assert_eq!(
+            calibration_verdict(&pool, "mean-reversion"),
+            CalibrationVerdict::Allow
+        );
     }
 
     #[test]
     fn calibration_gate_allows_low_brier() {
         let pool = CalibrationPool {
             effective_brier: 0.20,
+            effective_samples: 20.0,
+            effective_hits: 12.0,
             live_samples: 20,
             live_hits: 12,
             ..Default::default()
@@ -240,7 +368,9 @@ mod tests {
     #[test]
     fn calibration_gate_rejects_low_win_rate() {
         let pool = CalibrationPool {
-            effective_brier: 0.20,
+            effective_brier: 0.15,
+            effective_samples: 20.0,
+            effective_hits: 5.0,
             live_samples: 20,
             live_hits: 5, // 25% win rate
             ..Default::default()
