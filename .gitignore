@@ -6,6 +6,9 @@ node_modules/
 dashboard/dist/
 .codegraph/
 /data/
+# A stray root-level database a manual `sqlite3 autobees.sqlite` creates.
+# The engine's real database lives under /data/.
+/autobees.sqlite
 # SSH keys. `intel` is an OpenSSH private key and must never be committed.
 /intel
 /intel.pub
