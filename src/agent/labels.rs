@@ -95,27 +95,6 @@ pub const RECOMMENDATION_OPTIONS: [ChoiceOption<'static>; 3] = [
 /// threshold fitted at one option count does not transfer to another.
 pub const NEWS_MAX_OPTIONS: usize = 12;
 
-/// The `(yes, no)` meanings for the news-direction noul, naming both sides.
-///
-/// A noul that asks whether something is "bullish" and names no sides is the
-/// documented shape that can answer no for every state at full confidence.
-#[must_use]
-pub fn direction_criteria(coin: &str) -> (String, String) {
-    (
-        format!("the headlines are bullish for {coin}"),
-        format!("the headlines are bearish for {coin}, or they give no direction"),
-    )
-}
-
-/// The `(yes, no)` meanings for the macro-feed noul, naming both sides.
-#[must_use]
-pub const fn macro_direction_criteria() -> (&'static str, &'static str) {
-    (
-        "the headlines read bullish for crypto overall",
-        "the headlines read bearish or directionless for crypto overall",
-    )
-}
-
 /// The recommendation question as the wire object a training row carries.
 ///
 /// The same table the runtime sends, so a fine-tune cannot learn a question
@@ -193,16 +172,5 @@ mod tests {
                 assert_ne!(option.description, other.description);
             }
         }
-    }
-
-    #[test]
-    fn both_direction_questions_name_both_sides() {
-        let (yes, no) = direction_criteria("BTCUSDT");
-        assert!(yes.contains("bullish") && yes.contains("BTCUSDT"));
-        assert!(no.contains("bearish") && no.contains("BTCUSDT"));
-
-        let (yes, no) = macro_direction_criteria();
-        assert!(yes.contains("bullish"));
-        assert!(no.contains("bearish"));
     }
 }

@@ -85,7 +85,12 @@ pub trait Judge: Send + Sync {
         instructions: &str,
         options: &[ChoiceOption<'_>],
     ) -> Result<ChoiceOutcome, String>;
-    async fn score(&self, state: &str, instructions: &str, levels: &[&str]) -> Result<ScoreOutcome, String>;
+    async fn score(
+        &self,
+        state: &str,
+        instructions: &str,
+        levels: &[&str],
+    ) -> Result<ScoreOutcome, String>;
 
     /// Answer several nouls over one state. The default asks them one at a
     /// time, so a scripted judge stays usable; `HttpJudge` batches them into
@@ -107,7 +112,8 @@ pub trait Judge: Send + Sync {
 pub struct NewsJudgement {
     /// The candidate headlines the judge ranked as being about the coin.
     pub relevant: Vec<String>,
-    /// The DIRECTION of the news for this coin, -1..1.
+    /// The DIRECTION of the news for this coin, -1..1 (EV vote plus the
+    /// abstain band at 0), signed the same way in all producing paths.
     ///
     /// This is a direction, not a relevance: the quorum signs it, so a
     /// positive score is a bullish vote and a negative one a bearish
@@ -130,11 +136,14 @@ const NEWS_RELEVANCE_THRESHOLD: f64 = 0.5;
 /// The signed value of each news direction level, in wire order.
 pub const DIRECTION_VALUES: [f64; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
 
-/// P(bullish) at or above this reads as a bullish direction.
+/// |EV| at or above this reads as a direction; below it abstains.
 pub const NEWS_DIRECTION_ABSTAIN: f64 = 0.25;
 
 /// Expected value of the news direction distribution.
 pub fn direction_ev(probabilities: &[f64]) -> f64 {
+    if probabilities.len() != DIRECTION_VALUES.len() {
+        return 0.0;
+    }
     probabilities
         .iter()
         .zip(DIRECTION_VALUES.iter())
@@ -596,7 +605,12 @@ impl Judge for HttpJudge {
         outcome
     }
 
-    async fn score(&self, state: &str, instructions: &str, levels: &[&str]) -> Result<ScoreOutcome, String> {
+    async fn score(
+        &self,
+        state: &str,
+        instructions: &str,
+        levels: &[&str],
+    ) -> Result<ScoreOutcome, String> {
         tracing::debug!(
             target: crate::agent::brain::BRAIN_LOG_TARGET,
             question = "score",
@@ -607,7 +621,10 @@ impl Judge for HttpJudge {
         );
         let response = match self
             .client
-            .system_one(state, [("q", Question::score(instructions, levels.iter().copied()))])
+            .system_one(
+                state,
+                [("q", Question::score(instructions, levels.iter().copied()))],
+            )
             .await
         {
             Ok(response) => response,
@@ -621,7 +638,7 @@ impl Judge for HttpJudge {
                 return Err(err.to_string());
             }
         };
-        let outcome = collect_scores(&response, levels).map_err(|e| e.clone());
+        let outcome = collect_scores(&response, levels);
         tracing::debug!(
             target: crate::agent::brain::BRAIN_LOG_TARGET,
             question = "score",
@@ -716,7 +733,7 @@ fn collect_nouls(
 }
 
 /// Collect score probabilities in level order. A missing index is an error.
-pub fn collect_scores(
+fn collect_scores(
     response: &typesafe_sdk::SystemOneResponse,
     levels: &[&str],
 ) -> Result<ScoreOutcome, String> {
@@ -777,13 +794,19 @@ impl Judge for FakeJudge {
             .ok_or_else(|| "no scripted choice".into())
     }
 
-    async fn score(&self, _state: &str, _instructions: &str, levels: &[&str]) -> Result<ScoreOutcome, String> {
+    async fn score(
+        &self,
+        _state: &str,
+        _instructions: &str,
+        levels: &[&str],
+    ) -> Result<ScoreOutcome, String> {
         if self.err {
             return Err("fake error".into());
         }
-        let probabilities = self.score_probabilities.clone().unwrap_or_else(|| {
-            vec![1.0 / levels.len() as f64; levels.len()]
-        });
+        let probabilities = self
+            .score_probabilities
+            .clone()
+            .unwrap_or_else(|| vec![1.0 / levels.len() as f64; levels.len()]);
         Ok(ScoreOutcome { probabilities })
     }
 }
@@ -1061,7 +1084,12 @@ mod tests {
             Ok(choice("HOLD", 0.9, &[("HOLD", 0.9)]))
         }
 
-        async fn score(&self, _state: &str, _instructions: &str, levels: &[&str]) -> Result<ScoreOutcome, String> {
+        async fn score(
+            &self,
+            _state: &str,
+            _instructions: &str,
+            levels: &[&str],
+        ) -> Result<ScoreOutcome, String> {
             Ok(ScoreOutcome {
                 probabilities: vec![1.0 / levels.len() as f64; levels.len()],
             })
@@ -1127,7 +1155,12 @@ mod tests {
             Ok(choice("h1", self.probability, &[("h1", self.probability)]))
         }
 
-        async fn score(&self, _state: &str, _instructions: &str, levels: &[&str]) -> Result<ScoreOutcome, String> {
+        async fn score(
+            &self,
+            _state: &str,
+            _instructions: &str,
+            levels: &[&str],
+        ) -> Result<ScoreOutcome, String> {
             Ok(ScoreOutcome {
                 probabilities: vec![1.0 / levels.len() as f64; levels.len()],
             })
@@ -1254,7 +1287,7 @@ mod tests {
                 p[3] = self.probability;
                 p[4] = self.probability;
             }
-            // normalize roughly
+            // renormalise so the probabilities sum to 1
             let sum: f64 = p.iter().sum();
             if sum > 0.0 {
                 for v in p.iter_mut() {
@@ -1270,7 +1303,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_direction_question_names_both_sides() {
+    async fn a_bullish_score_reads_as_a_positive_direction() {
         let judge = AskJudge {
             probability: 0.9,
             ..Default::default()
@@ -1421,5 +1454,39 @@ mod tests {
         );
         let asks = [NoulAsk::noul("a", "q1"), NoulAsk::noul("b", "q2")];
         assert!(collect_nouls(&response, &asks).is_err());
+    }
+
+    #[test]
+    fn a_score_answer_collects_probabilities_in_level_order() {
+        use typesafe_sdk::{Answer, ScoreAnswer, SystemOneResponse, Usage};
+        let response = SystemOneResponse::new(
+            "test",
+            Usage::new(None, None),
+            [(
+                "q".to_string(),
+                Answer::Score(ScoreAnswer::new(
+                    2.0,
+                    0.4,
+                    [(0u32, "l0"), (1, "l1"), (2, "l2"), (3, "l3"), (4, "l4")],
+                    [(0u32, 0.1), (1, 0.2), (2, 0.4), (3, 0.2), (4, 0.1)],
+                )),
+            )],
+        );
+        let outcome = collect_scores(&response, &["a", "b", "c", "d", "e"]).unwrap();
+        assert_eq!(outcome.probabilities, vec![0.1, 0.2, 0.4, 0.2, 0.1]);
+    }
+
+    #[test]
+    fn a_score_answer_with_a_missing_index_is_an_error() {
+        use typesafe_sdk::{Answer, ScoreAnswer, SystemOneResponse, Usage};
+        let response = SystemOneResponse::new(
+            "test",
+            Usage::new(None, None),
+            [(
+                "q".to_string(),
+                Answer::Score(ScoreAnswer::new(0.0, 1.0, [(0u32, "l0")], [(0u32, 1.0)])),
+            )],
+        );
+        assert!(collect_scores(&response, &["a", "b"]).is_err());
     }
 }

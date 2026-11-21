@@ -130,7 +130,9 @@ async fn the_news_tool_reports_the_coin_mention_count() {
                 .collect(),
         }),
         direction: Ok(0.9),
-        score: Ok(ScoreOutcome { probabilities: vec![0.0, 0.0, 0.0, 0.5, 0.5] }),
+        score: Ok(ScoreOutcome {
+            probabilities: vec![0.0, 0.0, 0.0, 0.5, 0.5],
+        }),
         asks: std::sync::Mutex::new(Vec::new()),
     };
     let memory = Memory::in_memory().expect("memory");
@@ -192,7 +194,9 @@ async fn a_macro_news_read_carries_no_coin_count() {
     let judge = ScriptedJudge {
         outcome: Err("unused".into()),
         direction: Ok(0.1),
-        score: Ok(ScoreOutcome { probabilities: vec![0.0, 0.0, 0.0, 0.5, 0.5] }),
+        score: Ok(ScoreOutcome {
+            probabilities: vec![0.0, 0.0, 0.0, 0.5, 0.5],
+        }),
         asks: std::sync::Mutex::new(Vec::new()),
     };
     let memory = Memory::in_memory().expect("memory");
@@ -214,7 +218,10 @@ async fn a_macro_news_read_carries_no_coin_count() {
     );
     assert_eq!(out.0["source"], json!("jev"), "the macro read is judged");
     let sentiment = out.0["sentiment"].as_f64().expect("sentiment number");
-    assert!((-1.0..=1.0).contains(&sentiment), "signed scale: {sentiment}");
+    assert!(
+        (sentiment - 1.0).abs() < 1e-9,
+        "bullish macro reads +1: {sentiment}"
+    );
 }
 
 #[tokio::test]
@@ -251,6 +258,36 @@ async fn a_failed_macro_judgment_falls_back_to_keyword() {
         "the keyword fallback still produces a finite sentiment: {}",
         out.0
     );
+}
+
+#[tokio::test]
+async fn an_empty_feed_produces_a_neutral_keyword_read() {
+    struct EmptyNews;
+    #[async_trait]
+    impl NewsApi for EmptyNews {
+        async fn headlines(&self) -> Vec<Headline> {
+            Vec::new()
+        }
+        async fn reading(&self, _coins: &[String]) -> HashMap<String, NewsReading> {
+            HashMap::new()
+        }
+    }
+    let news = EmptyNews;
+    let judge = ScriptedJudge {
+        outcome: Err("unused".into()),
+        direction: Err("unused".into()),
+        score: Err("must not be called".into()),
+        asks: std::sync::Mutex::new(Vec::new()),
+    };
+    let memory = Memory::in_memory().expect("memory");
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let ctx = ctx_for(&memory, &ledger, &marks, &news, &judge);
+    let out = call(ToolName::News, json!({ "coin": "macro" }), &ctx)
+        .await
+        .expect("news");
+    assert_eq!(out.0["source"], json!("keyword"));
+    assert_eq!(out.0["sentiment"], json!(0.0));
 }
 
 #[tokio::test]
