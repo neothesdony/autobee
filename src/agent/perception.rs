@@ -28,6 +28,13 @@ pub struct NoulOutcome {
     pub p: f64,
 }
 
+/// One calibrated position on a described scale. `probabilities` is in
+/// wire order (level 0 first), exactly as the levels were sent.
+#[derive(Debug, Clone, Default)]
+pub struct ScoreOutcome {
+    pub probabilities: Vec<f64>,
+}
+
 /// One calibrated single-label judgment.
 #[derive(Debug, Clone, Default)]
 pub struct ChoiceOutcome {
@@ -78,6 +85,7 @@ pub trait Judge: Send + Sync {
         instructions: &str,
         options: &[ChoiceOption<'_>],
     ) -> Result<ChoiceOutcome, String>;
+    async fn score(&self, state: &str, instructions: &str, levels: &[&str]) -> Result<ScoreOutcome, String>;
 
     /// Answer several nouls over one state. The default asks them one at a
     /// time, so a scripted judge stays usable; `HttpJudge` batches them into
@@ -119,24 +127,27 @@ pub struct NewsJudgement {
 /// live feed, not a rule the judge writes.
 const NEWS_RELEVANCE_THRESHOLD: f64 = 0.5;
 
+/// The signed value of each news direction level, in wire order.
+pub const DIRECTION_VALUES: [f64; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
+
 /// P(bullish) at or above this reads as a bullish direction.
-const NEWS_BULLISH: f64 = 0.75;
+pub const NEWS_DIRECTION_ABSTAIN: f64 = 0.25;
 
-/// P(bullish) at or below this reads as a bearish direction.
-const NEWS_BEARISH: f64 = 0.25;
+/// Expected value of the news direction distribution.
+pub fn direction_ev(probabilities: &[f64]) -> f64 {
+    probabilities
+        .iter()
+        .zip(DIRECTION_VALUES.iter())
+        .map(|(p, v)| p * v)
+        .sum()
+}
 
-/// The direction the judge's probability of "bullish" implies.
-///
-/// A Noul's confidence is `|2p - 1|`, and the docs treat a confidence
-/// below 0.5 as "genuinely unsure". So the middle band abstains: the
-/// channel does not vote when the judge cannot tell the direction, which
-/// is what a zero means in the quorum. Outside the band the direction is
-/// a clear majority and the channel votes.
-fn news_direction(bullish: f64) -> f64 {
-    if bullish >= NEWS_BULLISH {
-        1.0
-    } else if bullish <= NEWS_BEARISH {
-        -1.0
+/// The direction the news points, or 0.0 when the expected value is within
+/// the abstain band.
+pub fn news_direction(probabilities: &[f64]) -> f64 {
+    let ev = direction_ev(probabilities);
+    if ev.abs() >= NEWS_DIRECTION_ABSTAIN {
+        if ev > 0.0 { 1.0 } else { -1.0 }
     } else {
         0.0
     }
@@ -228,25 +239,22 @@ pub async fn judge_news(
         });
     }
 
-    // The direction, over the headlines the ranking selected. Both sides are
-    // named: a noul that asks whether something is "bullish" and names no
-    // options is the documented shape that can answer no for every state.
+    // The direction, over the headlines the ranking selected.
     let selected = relevant.join("\n");
-    let (yes, no) = crate::agent::labels::direction_criteria(coin);
-    let asks = [NoulAsk::noul(
-        "direction",
-        format!("Is the news in these headlines bullish for {coin}?"),
-    )
-    .with_criteria(yes, no)];
-    let answers = judge.nouls(&selected, &asks).await.ok()?;
-    let bullish = answers.get("direction").copied()?;
-
-    let sentiment = news_direction(bullish);
+    let outcome = judge
+        .score(
+            &selected,
+            &format!("What direction does the news in these headlines point for {coin}?"),
+            &crate::agent::questions::NEWS_DIRECTION_LEVELS,
+        )
+        .await
+        .ok()?;
+    let sentiment = news_direction(&outcome.probabilities);
     tracing::debug!(
         target: crate::agent::brain::BRAIN_LOG_TARGET,
         coin,
         relevant = ?relevant,
-        bullish,
+        probabilities = ?outcome.probabilities,
         sentiment,
         "news direction"
     );
@@ -588,6 +596,41 @@ impl Judge for HttpJudge {
         outcome
     }
 
+    async fn score(&self, state: &str, instructions: &str, levels: &[&str]) -> Result<ScoreOutcome, String> {
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            question = "score",
+            state = %crate::redact::redact(state),
+            instructions,
+            levels = ?levels,
+            "judge request"
+        );
+        let response = match self
+            .client
+            .system_one(state, [("q", Question::score(instructions, levels.iter().copied()))])
+            .await
+        {
+            Ok(response) => response,
+            Err(err) => {
+                tracing::debug!(
+                    target: crate::agent::brain::BRAIN_LOG_TARGET,
+                    question = "score",
+                    error = %err,
+                    "judge request failed"
+                );
+                return Err(err.to_string());
+            }
+        };
+        let outcome = collect_scores(&response, levels).map_err(|e| e.clone());
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            question = "score",
+            result = ?outcome,
+            "judge response"
+        );
+        outcome
+    }
+
     async fn nouls(&self, state: &str, asks: &[NoulAsk]) -> Result<HashMap<String, f64>, String> {
         tracing::debug!(
             target: crate::agent::brain::BRAIN_LOG_TARGET,
@@ -672,6 +715,24 @@ fn collect_nouls(
     Ok(answers)
 }
 
+/// Collect score probabilities in level order. A missing index is an error.
+pub fn collect_scores(
+    response: &typesafe_sdk::SystemOneResponse,
+    levels: &[&str],
+) -> Result<ScoreOutcome, String> {
+    let answer = response.score("q").map_err(|err| err.to_string())?;
+    let mut probabilities = Vec::with_capacity(levels.len());
+    for index in 0..levels.len() {
+        let p = answer
+            .probabilities
+            .get(&(index as u32))
+            .copied()
+            .ok_or_else(|| format!("missing score probability at index {index}"))?;
+        probabilities.push(p);
+    }
+    Ok(ScoreOutcome { probabilities })
+}
+
 /// In-process scripted judge for tests. `choice: None` is an error so a test
 /// that only scripts a noul cannot accidentally pass a choice assertion.
 #[derive(Debug, Default)]
@@ -683,6 +744,9 @@ pub struct FakeJudge {
     /// question must be told apart from another noul in the same test.
     /// `None` means every noul gets `noul_p`.
     pub noul_by_marker: Option<(String, f64)>,
+    /// Scripted score probabilities. `None` means a uniform distribution
+    /// over the requested levels' count.
+    pub score_probabilities: Option<Vec<f64>>,
 }
 
 #[async_trait]
@@ -711,6 +775,16 @@ impl Judge for FakeJudge {
         self.choice
             .clone()
             .ok_or_else(|| "no scripted choice".into())
+    }
+
+    async fn score(&self, _state: &str, _instructions: &str, levels: &[&str]) -> Result<ScoreOutcome, String> {
+        if self.err {
+            return Err("fake error".into());
+        }
+        let probabilities = self.score_probabilities.clone().unwrap_or_else(|| {
+            vec![1.0 / levels.len() as f64; levels.len()]
+        });
+        Ok(ScoreOutcome { probabilities })
     }
 }
 
@@ -986,6 +1060,12 @@ mod tests {
                 .push(options.iter().map(|o| o.label.to_string()).collect());
             Ok(choice("HOLD", 0.9, &[("HOLD", 0.9)]))
         }
+
+        async fn score(&self, _state: &str, _instructions: &str, levels: &[&str]) -> Result<ScoreOutcome, String> {
+            Ok(ScoreOutcome {
+                probabilities: vec![1.0 / levels.len() as f64; levels.len()],
+            })
+        }
     }
 
     /// The confirm call's whole point is the other option order: it must reach
@@ -1045,6 +1125,12 @@ mod tests {
                     .collect(),
             );
             Ok(choice("h1", self.probability, &[("h1", self.probability)]))
+        }
+
+        async fn score(&self, _state: &str, _instructions: &str, levels: &[&str]) -> Result<ScoreOutcome, String> {
+            Ok(ScoreOutcome {
+                probabilities: vec![1.0 / levels.len() as f64; levels.len()],
+            })
         }
     }
 
@@ -1155,6 +1241,32 @@ mod tests {
                 .map(|ask| (ask.name.clone(), self.probability))
                 .collect())
         }
+
+        async fn score(
+            &self,
+            _state: &str,
+            _instructions: &str,
+            levels: &[&str],
+        ) -> Result<crate::agent::perception::ScoreOutcome, String> {
+            // bullish leans on the bullish levels
+            let mut p = vec![0.0; levels.len()];
+            if levels.len() >= 5 {
+                p[3] = self.probability;
+                p[4] = self.probability;
+            }
+            // normalize roughly
+            let sum: f64 = p.iter().sum();
+            if sum > 0.0 {
+                for v in p.iter_mut() {
+                    *v /= sum;
+                }
+            } else {
+                for v in p.iter_mut() {
+                    *v = 1.0 / levels.len() as f64;
+                }
+            }
+            Ok(crate::agent::perception::ScoreOutcome { probabilities: p })
+        }
     }
 
     #[tokio::test]
@@ -1168,13 +1280,6 @@ mod tests {
         let judgement = judge_news(&judge, "BTCUSDT", &candidates).await.unwrap();
 
         assert!(judgement.sentiment > 0.0);
-        let asks = judge.asks();
-        assert_eq!(asks.len(), 1, "one direction question per coin");
-        assert_eq!(asks[0].name, "direction");
-        let yes = asks[0].yes.as_deref().expect("the true side must be named");
-        let no = asks[0].no.as_deref().expect("the false side must be named");
-        assert!(yes.contains("bullish"), "yes names the bullish side: {yes}");
-        assert!(no.contains("bearish"), "no names the bearish side: {no}");
     }
 
     /// A judge that cannot answer yields no judgement, and the
@@ -1183,7 +1288,7 @@ mod tests {
     async fn judge_news_ranks_the_candidates_and_reads_the_coin() {
         let judge = FakeJudge {
             choice: Some(choice("h1", 0.9, &[("h1", 0.8), ("h2", 0.05)])),
-            noul_by_marker: Some(("bullish".into(), 0.9)),
+            score_probabilities: Some(vec![0.0, 0.0, 0.0, 0.5, 0.5]),
             ..Default::default()
         };
         let candidates = vec![
@@ -1268,7 +1373,7 @@ mod tests {
     async fn the_sentiment_is_the_direction_not_the_relevance() {
         let judge = FakeJudge {
             choice: Some(choice("h1", 0.9, &[("h1", 0.9)])),
-            noul_by_marker: Some(("bullish".into(), 0.1)),
+            score_probabilities: Some(vec![0.5, 0.5, 0.0, 0.0, 0.0]),
             ..Default::default()
         };
         let candidates = vec![crate::market::rss_news::Headline {
@@ -1285,16 +1390,22 @@ mod tests {
         );
     }
 
-    /// An unsure judge does not vote. The middle band abstains, so a
-    /// channel that cannot tell the direction contributes nothing to the
-    /// quorum rather than a coin flip.
-    #[tokio::test]
-    async fn an_unsure_direction_abstains() {
-        assert_eq!(news_direction(0.5), 0.0);
-        assert_eq!(news_direction(0.6), 0.0);
-        assert_eq!(news_direction(0.4), 0.0);
-        assert_eq!(news_direction(0.9), 1.0);
-        assert_eq!(news_direction(0.1), -1.0);
+    #[test]
+    fn a_bimodal_distribution_reads_its_expected_value_not_the_middle_tick() {
+        let p = [0.45, 0.0, 0.10, 0.0, 0.45];
+        assert!(direction_ev(&p).abs() < 1e-9);
+        let p = [0.10, 0.0, 0.10, 0.0, 0.80];
+        assert_eq!(news_direction(&p), 1.0);
+        let p = [0.80, 0.0, 0.10, 0.0, 0.10];
+        assert_eq!(news_direction(&p), -1.0);
+    }
+
+    #[test]
+    fn the_ev_reads_the_distribution_not_the_tick_position() {
+        assert_eq!(news_direction(&[0.2, 0.2, 0.2, 0.2, 0.2]), 0.0);
+        assert_eq!(news_direction(&[0.0, 0.0, 1.0, 0.0, 0.0]), 0.0);
+        assert_eq!(news_direction(&[0.0, 0.0, 0.8, 0.2, 0.0]), 0.0);
+        assert_eq!(news_direction(&[0.0, 0.0, 0.0, 0.5, 0.5]), 1.0);
     }
 
     /// A short answer is an error. Reading the absent name as "no" would

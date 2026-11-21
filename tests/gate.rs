@@ -196,6 +196,17 @@ impl Judge for SeqJudge {
             .pop_front()
             .unwrap_or_else(|| Err("script exhausted".into()))
     }
+
+    async fn score(
+        &self,
+        _state: &str,
+        _instructions: &str,
+        levels: &[&str],
+    ) -> Result<autobees::agent::perception::ScoreOutcome, String> {
+        Ok(autobees::agent::perception::ScoreOutcome {
+            probabilities: vec![1.0 / levels.len() as f64; levels.len()],
+        })
+    }
 }
 
 fn build(judge: Arc<dyn Judge>, calls: Arc<AtomicUsize>) -> QueenLoop {

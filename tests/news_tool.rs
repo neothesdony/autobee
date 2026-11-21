@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use autobees::agent::labels::ChoiceOption;
 use autobees::agent::memory::Memory;
-use autobees::agent::perception::{ChoiceOutcome, Judge, NoulAsk, NoulOutcome};
+use autobees::agent::perception::{ChoiceOutcome, Judge, NoulAsk, NoulOutcome, ScoreOutcome};
 use autobees::agent::tools::{ToolCtx, ToolName, call};
 use autobees::ledger::Ledger;
 use autobees::market::rss_news::{Headline, NewsApi, NewsReading};
@@ -40,6 +40,7 @@ impl NewsApi for FakeNews {
 struct ScriptedJudge {
     outcome: Result<ChoiceOutcome, String>,
     direction: Result<f64, String>,
+    score: Result<ScoreOutcome, String>,
     asks: std::sync::Mutex<Vec<NoulAsk>>,
 }
 
@@ -66,6 +67,15 @@ impl Judge for ScriptedJudge {
         _options: &[ChoiceOption<'_>],
     ) -> Result<ChoiceOutcome, String> {
         self.outcome.clone()
+    }
+
+    async fn score(
+        &self,
+        _state: &str,
+        _instructions: &str,
+        _levels: &[&str],
+    ) -> Result<ScoreOutcome, String> {
+        self.score.clone()
     }
 }
 
@@ -120,6 +130,7 @@ async fn the_news_tool_reports_the_coin_mention_count() {
                 .collect(),
         }),
         direction: Ok(0.9),
+        score: Ok(ScoreOutcome { probabilities: vec![0.0, 0.0, 0.0, 0.5, 0.5] }),
         asks: std::sync::Mutex::new(Vec::new()),
     };
     let memory = Memory::in_memory().expect("memory");
@@ -153,6 +164,7 @@ async fn a_failed_judge_keeps_the_mention_count() {
     let judge = ScriptedJudge {
         outcome: Err("judge down".into()),
         direction: Ok(0.1),
+        score: Err("judge down".into()),
         asks: std::sync::Mutex::new(Vec::new()),
     };
     let memory = Memory::in_memory().expect("memory");
@@ -180,6 +192,7 @@ async fn a_macro_news_read_carries_no_coin_count() {
     let judge = ScriptedJudge {
         outcome: Err("unused".into()),
         direction: Ok(0.1),
+        score: Ok(ScoreOutcome { probabilities: vec![0.0, 0.0, 0.0, 0.5, 0.5] }),
         asks: std::sync::Mutex::new(Vec::new()),
     };
     let memory = Memory::in_memory().expect("memory");
@@ -200,13 +213,8 @@ async fn a_macro_news_read_carries_no_coin_count() {
         out.0
     );
     assert_eq!(out.0["source"], json!("jev"), "the macro read is judged");
-    let asks = judge.asks();
-    assert_eq!(asks.len(), 1);
-    assert_eq!(asks[0].name, "macro");
-    let yes = asks[0].yes.as_deref().expect("the true side must be named");
-    let no = asks[0].no.as_deref().expect("the false side must be named");
-    assert!(yes.contains("bullish"), "yes names the bullish side: {yes}");
-    assert!(no.contains("bearish"), "no names the bearish side: {no}");
+    let sentiment = out.0["sentiment"].as_f64().expect("sentiment number");
+    assert!((-1.0..=1.0).contains(&sentiment), "signed scale: {sentiment}");
 }
 
 #[tokio::test]
@@ -218,6 +226,7 @@ async fn a_failed_macro_judgment_falls_back_to_keyword() {
     let judge = ScriptedJudge {
         outcome: Err("unused".into()),
         direction: Err("judge down".into()),
+        score: Err("judge down".into()),
         asks: std::sync::Mutex::new(Vec::new()),
     };
     let memory = Memory::in_memory().expect("memory");
@@ -262,6 +271,7 @@ async fn a_coin_with_no_reading_reports_zero() {
     let judge = ScriptedJudge {
         outcome: Err("no candidates".into()),
         direction: Ok(0.1),
+        score: Err("no candidates".into()),
         asks: std::sync::Mutex::new(Vec::new()),
     };
     let memory = Memory::in_memory().expect("memory");

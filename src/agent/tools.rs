@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::agent::levels::{GateParams, RECLAIM_EMA_BARS, breakdown_confirmed, reclaim_reading};
 use crate::agent::memory::Memory;
-use crate::agent::perception::{Judge, NoulAsk};
+use crate::agent::perception::Judge;
 use crate::agent::playbook_review::{higher_lows, lower_lows, volume_ratio_with};
 use crate::archive::Archive;
 use crate::events::EventBus;
@@ -672,32 +672,40 @@ async fn call_inner(
                 return Ok(ToolOutput(json!({
                     "items": [],
                     "note": "no news provider configured",
+                    "sentiment": 0.0,
+                    "source": "none",
                 })));
             };
             let items = news.headlines().await;
             let response = if topic == "macro" {
+                // Newest first (the fetch sorts that way); cap the state so a
+                // multi-feed fetch cannot hand the judge thousands of titles.
                 let text = items
                     .iter()
+                    .take(40)
                     .map(|h| h.title.as_str())
                     .collect::<Vec<_>>()
                     .join(" ");
-                // Both sides of the direction are named: a noul that asks
-                // whether the feed is "bullish" and names no options is the
-                // documented shape that can answer no for every state.
-                let (yes, no) = crate::agent::labels::macro_direction_criteria();
-                let asks = [NoulAsk::noul(
-                    "macro",
-                    "Is the overall sentiment of these crypto headlines bullish?",
-                )
-                .with_criteria(yes, no)];
+                // Macro is a sector-wide read, not coin evidence: sign is
+                // consistent by construction, magnitude is the market's, never a
+                // coin's.
                 let (sentiment, source) = match ctx.judge {
-                    Some(judge) if !text.is_empty() => match judge.nouls(&text, &asks).await {
-                        Ok(answers) => match answers.get("macro").copied() {
-                            Some(p) => (p, "jev"),
-                            None => (crate::market::rss_news::score_headlines(&text), "keyword"),
-                        },
-                        Err(_) => (crate::market::rss_news::score_headlines(&text), "keyword"),
-                    },
+                    Some(judge) if !text.is_empty() => {
+                        match judge
+                            .score(
+                                &text,
+                                "What direction does this news point for the crypto market overall?",
+                                &crate::agent::questions::NEWS_DIRECTION_LEVELS,
+                            )
+                            .await
+                        {
+                            Ok(outcome) => (
+                                crate::agent::perception::news_direction(&outcome.probabilities),
+                                "jev",
+                            ),
+                            Err(_) => (crate::market::rss_news::score_headlines(&text), "keyword"),
+                        }
+                    }
                     _ => (crate::market::rss_news::score_headlines(&text), "keyword"),
                 };
                 json!({

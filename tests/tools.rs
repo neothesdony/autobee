@@ -776,7 +776,7 @@ async fn news_tool_uses_jev_sentiment_when_judge_present() {
     let market = StubMarket;
     let news = StubNews;
     let judge = FakeJudge {
-        noul_p: 0.8,
+        score_probabilities: Some(vec![0.0, 0.0, 0.0, 0.0, 1.0]),
         ..Default::default()
     };
     let mut ctx = ctx(&memory, &market, &ledger, &marks);
@@ -784,7 +784,7 @@ async fn news_tool_uses_jev_sentiment_when_judge_present() {
     ctx.judge = Some(&judge);
 
     let out = call_named("news", json!({}), &ctx).await.unwrap();
-    assert!((out.0["sentiment"].as_f64().unwrap() - 0.8).abs() < 1e-9);
+    assert!((out.0["sentiment"].as_f64().unwrap() - 1.0).abs() < 1e-9);
     assert_eq!(out.0["source"], "jev");
 }
 
@@ -848,7 +848,7 @@ async fn the_per_coin_reading_uses_the_judge_when_one_is_present() {
             probabilities: HashMap::from([("h1".to_string(), 0.9)]),
         }),
         // P(bullish): a clear majority reads as a bullish direction.
-        noul_p: 0.9,
+        score_probabilities: Some(vec![0.0, 0.0, 0.0, 0.5, 0.5]),
         ..Default::default()
     };
     let mut ctx = ctx(&memory, &market, &ledger, &marks);

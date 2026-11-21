@@ -1893,6 +1893,17 @@ impl autobees::agent::perception::Judge for PerCoinJudge {
         }
         Err("no answer for this coin".into())
     }
+
+    async fn score(
+        &self,
+        _state: &str,
+        _instructions: &str,
+        levels: &[&str],
+    ) -> Result<autobees::agent::perception::ScoreOutcome, String> {
+        Ok(autobees::agent::perception::ScoreOutcome {
+            probabilities: vec![1.0 / levels.len() as f64; levels.len()],
+        })
+    }
 }
 
 /// A `HOLD` card is advice about a coin, not a per-trade veto. The board has

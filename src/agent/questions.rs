@@ -101,6 +101,15 @@ pub async fn engine_rule_sentences(
     Ok(guards)
 }
 
+/// The five levels a news direction is scored on, in wire order.
+pub const NEWS_DIRECTION_LEVELS: [&str; 5] = [
+    "strongly bearish",
+    "bearish",
+    "no directional view",
+    "bullish",
+    "strongly bullish",
+];
+
 /// A playbook rule the judge places at or above this probability is a
 /// breach of the contract.
 pub const CONTRACT_YES: f64 = 0.7;
