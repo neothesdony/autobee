@@ -100,6 +100,8 @@ pub struct HttpChat {
     trace: Option<Arc<Archive>>,
     reasoning_effort: ReasoningEffort,
     temperature: Option<f64>,
+    /// The most output tokens one step may return. `None` leaves the field out.
+    max_output_tokens: Option<u32>,
     /// How many extra attempts a transient failure gets. One by default.
     retries: u32,
 }
@@ -114,6 +116,7 @@ impl HttpChat {
             trace: None,
             reasoning_effort: ReasoningEffort::default(),
             temperature: None,
+            max_output_tokens: None,
             retries: 1,
         }
     }
@@ -152,6 +155,14 @@ impl HttpChat {
         self.temperature = Some(temperature);
         self
     }
+
+    /// Cap one step's output. `0` leaves the field off the request, so the
+    /// provider applies its own default.
+    #[must_use]
+    pub fn with_max_output_tokens(mut self, max_tokens: u32) -> Self {
+        self.max_output_tokens = (max_tokens > 0).then_some(max_tokens);
+        self
+    }
 }
 
 #[async_trait]
@@ -176,6 +187,9 @@ impl ChatTransport for HttpChat {
         }
         if let Some(temperature) = self.temperature {
             body["temperature"] = serde_json::json!(temperature);
+        }
+        if let Some(max_tokens) = self.max_output_tokens {
+            body["max_tokens"] = serde_json::json!(max_tokens);
         }
 
         // Retry only what is safe to retry: a transient status or a refused
@@ -585,6 +599,37 @@ fn compact_preview(body: &str) -> Value {
     Value::String(preview)
 }
 
+/// The first [`REPEAT_WINDOW_WORDS`]-word window that appears at least
+/// [`REPEAT_MIN_COUNT`] times, lowercased and stripped of punctuation.
+///
+/// On 2026-11-23 a turn spent 3,896 output tokens repeating "we could request
+/// with n=50" before asserting a cross it had no bars to check. The tooling
+/// that caused that loop is fixed; this is the backstop for the next one.
+#[must_use]
+pub fn repeated_phrase(content: &str) -> Option<String> {
+    let words: Vec<String> = content
+        .split_whitespace()
+        .map(|word| {
+            word.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.len() < REPEAT_WINDOW_WORDS * REPEAT_MIN_COUNT {
+        return None;
+    }
+    let mut counts: std::collections::HashMap<&[String], usize> =
+        std::collections::HashMap::new();
+    for window in words.windows(REPEAT_WINDOW_WORDS) {
+        let count = counts.entry(window).or_insert(0);
+        *count += 1;
+        if *count >= REPEAT_MIN_COUNT {
+            return Some(window.join(" "));
+        }
+    }
+    None
+}
+
 /// Keep scalar leaves, elide array middles, truncate long strings.
 fn compact_value(value: &Value, depth: usize) -> Value {
     match value {
@@ -633,6 +678,16 @@ fn compact_value(value: &Value, depth: usize) -> Value {
 pub const TRANSPORT_PREFIX: &str = "transport failure:";
 /// The hold returned when the daily spend cap refuses the turn.
 pub const DAILY_CAP_HOLD: &str = "daily cap";
+/// The hold returned when one step's reply repeats itself. A model that
+/// restates the same plan is not deciding; the turn ends instead of paying for
+/// the remaining steps.
+pub const DEGENERATE_HOLD: &str = "degenerate repetition";
+
+/// Words in the window a repetition check compares, and how many times the
+/// same window must appear before the reply is treated as degenerate. Ten
+/// words is long enough that JSON keys and short refrains do not trip it.
+const REPEAT_WINDOW_WORDS: usize = 10;
+const REPEAT_MIN_COUNT: usize = 3;
 /// The hold returned when a brain's own token ceiling refuses the next request.
 /// A caller that needs a judgement, not a reply, treats this as "no answer".
 pub const TOKEN_BUDGET_HOLD: &str = "token budget";
@@ -928,6 +983,20 @@ impl<T: ChatTransport> ChatToolBrain<T> {
                 }
             } else {
                 self.note_usage(response.usage, Decimal::ZERO);
+            }
+
+            // A reply that restates the same plan is a loop, not a decision.
+            // Ending the turn is cheaper than the remaining steps and stops
+            // the model from acting on a thought it has circled three times.
+            if let Some(phrase) = response.content.as_deref().and_then(repeated_phrase) {
+                tracing::warn!(
+                    target: BRAIN_LOG_TARGET,
+                    model = %session.model,
+                    step,
+                    phrase = %crate::redact::redact(&phrase),
+                    "brain reply repeated itself; ending the turn"
+                );
+                return QueenDecision::hold(DEGENERATE_HOLD);
             }
 
             if !response.tool_calls.is_empty() {
@@ -1341,6 +1410,7 @@ pub(crate) fn extract_json(text: &str) -> Option<&str> {
 mod tests {
     use super::{
         COMPACT_PREVIEW_CHARS, ChatMessage, ToolCall, compact_tool_history, parse_decision,
+        repeated_phrase,
     };
 
     /// The same malformed shape `tests/brain.rs::repairs_extra_actions_bracket`
@@ -1488,6 +1558,31 @@ mod tests {
         assert_eq!(preview["a_mid"], 7, "{preview}");
         assert_eq!(preview["z_trigger"], true, "{preview}");
         assert_eq!(preview["filler_padding_padding_19"], 19, "{preview}");
+    }
+
+    /// The 2026-11-23 shape: the same plan restated until the step budget
+    /// runs out. The words are lowercased and stripped of punctuation before
+    /// the window is compared, so a comma or a capital does not hide it.
+    #[test]
+    fn a_restated_plan_is_detected() {
+        let phrase = "we could request with n fifty but the preview is truncated so";
+        let content = format!("{phrase}. {phrase}. {phrase}.");
+        let found = repeated_phrase(&content).expect("the restatement is detected");
+        assert!(found.starts_with("we could request"), "{found}");
+    }
+
+    #[test]
+    fn ordinary_prose_is_not_a_repetition() {
+        let text = "BTC is short-ordered on the 5m pair and the 1m cross is two \
+                    bars old. The stop sits at 61150 and the target at 60500. No \
+                    flow reading supports the short, so the board is a pass.";
+        assert!(repeated_phrase(text).is_none(), "{text}");
+    }
+
+    #[test]
+    fn a_decision_json_is_not_a_repetition() {
+        let decision = r#"{"actions":[{"action":"hold","coin":"BTCUSDT","stop_px":"61000"},{"action":"hold","coin":"ETHUSDT","stop_px":"1700"}],"rationale":"no edge"}"#;
+        assert!(repeated_phrase(decision).is_none(), "{decision}");
     }
 
     #[test]

@@ -224,6 +224,11 @@ pub struct Config {
     /// which is what a local server that checks nothing expects.
     pub lmstudio_api_key: Option<String>,
     pub deep_timeout_ms: u64,
+    /// The most output tokens one deep-model step may return. `0` leaves the
+    /// field off the request and lets the provider decide. A turn that loops
+    /// on one thought is expensive at every step, and the decision JSON is a
+    /// few hundred tokens, so a cap costs nothing a real answer needs.
+    pub agent_max_output_tokens: u32,
     pub archive_enabled: bool,
     pub archive_retention_days: u64,
     pub agent_trace: bool,
@@ -450,6 +455,7 @@ impl Config {
             lmstudio_timeout_ms: parse_or("LMSTUDIO_TIMEOUT_MS", 10_000)?,
             lmstudio_api_key: get("LMSTUDIO_API_KEY"),
             deep_timeout_ms: parse_or("AGENT_DEEP_TIMEOUT_MS", 45_000)?,
+            agent_max_output_tokens: parse_or("AGENT_MAX_OUTPUT_TOKENS", 2_048)?,
             archive_enabled: parse_or("ARCHIVE_MARKET", true)?,
             archive_retention_days: parse_or("ARCHIVE_RETENTION_DAYS", 365)?,
             agent_trace: parse_or("AGENT_TRACE", false)?,

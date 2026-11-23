@@ -561,7 +561,8 @@ pub fn init(
         cfg.deep_timeout_ms,
     )
     .with_reasoning_effort(cfg.reasoning_effort)
-    .with_temperature(cfg.agent_deep_temperature);
+    .with_temperature(cfg.agent_deep_temperature)
+    .with_max_output_tokens(cfg.agent_max_output_tokens);
     if cfg.agent_trace {
         if let Some(archive) = &archive {
             chat = chat.with_trace(archive.clone());
