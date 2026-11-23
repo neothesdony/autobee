@@ -433,12 +433,78 @@ const KEEP_TOOL_BATCHES: usize = 2;
 /// the seam marker adds one character to the preview.
 const COMPACT_PREVIEW_CHARS: usize = 400;
 
+/// The newest `market` result for each `(coin, tf)` stays verbatim for the
+/// whole turn, however many batches back it landed.
+///
+/// `KEEP_TOOL_BATCHES` counts assistant messages carrying tool calls, and the
+/// model calls one tool per step, so "two batches" is two results. On
+/// 2026-11-23T18:19 that meant the 1m candle array (10.6 KB) was a 400-char
+/// preview two calls after it arrived, while the 620-char `indicators` result
+/// beside it survived: the Queen kept the small payload and lost the series.
+/// It then burned 3,896 output tokens repeating "we could request with n=50…"
+/// because 50 bars cannot be recovered from a truncated preview, and finished
+/// by asserting a 1m EMA cross it had no data to check. A candle series is not
+/// re-fetchable evidence in this loop; it is the evidence.
+fn protected_series(messages: &[ChatMessage]) -> std::collections::HashSet<usize> {
+    use std::collections::HashMap;
+
+    /// How many whole series a turn may carry at once. The playbook reads a
+    /// 1m and a 5m chart per card, so this covers three coins in full; past
+    /// that the oldest goes back to a preview rather than sending every array
+    /// the model ever fetched on every remaining step.
+    const KEEP_SERIES: usize = 6;
+
+    let mut calls: HashMap<&str, (String, Option<String>, Option<String>)> = HashMap::new();
+    for message in messages {
+        for call in &message.tool_calls {
+            calls.insert(
+                call.id.as_str(),
+                (
+                    call.name.clone(),
+                    call.arguments
+                        .get("coin")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    call.arguments
+                        .get("tf")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                ),
+            );
+        }
+    }
+
+    // Later messages overwrite earlier ones, so each key keeps its newest
+    // result; everything the model read before that is fair to compact.
+    let mut newest: HashMap<(String, Option<String>), usize> = HashMap::new();
+    for (index, message) in messages.iter().enumerate() {
+        let Some(id) = message.tool_call_id.as_deref() else {
+            continue;
+        };
+        let Some((name, coin, tf)) = calls.get(id) else {
+            continue;
+        };
+        if name != ToolName::Market.as_str() {
+            continue;
+        }
+        let Some(coin) = coin.clone() else {
+            continue;
+        };
+        newest.insert((coin, tf.clone()), index);
+    }
+    let mut kept: Vec<usize> = newest.into_values().collect();
+    kept.sort_unstable_by(|a, b| b.cmp(a));
+    kept.truncate(KEEP_SERIES);
+    kept.into_iter().collect()
+}
+
 /// Bound the tool history sent to the model without breaking the
 /// assistant/tool pairing. Every message keeps its order and every
 /// `tool_call_id` keeps its result; only the body of a result older than the
-/// last [`KEEP_TOOL_BATCHES`] batches becomes a short preview. The full
-/// result stays on `session.messages`, so parsing and metric extraction still
-/// read it.
+/// last [`KEEP_TOOL_BATCHES`] batches becomes a short preview — except the
+/// newest candle series per coin and timeframe (see [`protected_series`]),
+/// which stays whole. The full result stays on `session.messages`, so parsing
+/// and metric extraction still read it.
 fn compact_tool_history(messages: &[ChatMessage], keep_batches: usize) -> Vec<ChatMessage> {
     let mut cutoff = 0usize;
     let mut seen = 0usize;
@@ -451,11 +517,12 @@ fn compact_tool_history(messages: &[ChatMessage], keep_batches: usize) -> Vec<Ch
             }
         }
     }
+    let protected = protected_series(messages);
     messages
         .iter()
         .enumerate()
         .map(|(index, message)| {
-            if index >= cutoff || message.role != "tool" {
+            if index >= cutoff || message.role != "tool" || protected.contains(&index) {
                 return message.clone();
             }
             let Some(body) = message.content.as_deref() else {
@@ -1322,5 +1389,137 @@ mod tests {
         let (decision, repaired) = parse_decision(raw).expect("clean");
         assert!(decision.actions.is_empty());
         assert!(!repaired, "a clean parse is not a repair");
+    }
+
+    fn batch(id: &str, name: &str, args: serde_json::Value, body: &str) -> Vec<ChatMessage> {
+        vec![
+            ChatMessage {
+                role: "assistant".into(),
+                tool_calls: vec![ToolCall {
+                    id: id.into(),
+                    name: name.into(),
+                    arguments: args,
+                }],
+                ..Default::default()
+            },
+            ChatMessage {
+                role: "tool".into(),
+                content: Some(body.into()),
+                tool_call_id: Some(id.into()),
+                ..Default::default()
+            },
+        ]
+    }
+
+    fn series(id: &str, tool: &str, tf: &str, body: &str) -> Vec<ChatMessage> {
+        batch(
+            id,
+            tool,
+            serde_json::json!({"coin": "BTCUSDT", "tf": tf}),
+            body,
+        )
+    }
+
+    /// The 2026-11-23T18:19 shape: market(1m), indicators(1m), market(5m), news.
+    /// The 1m array is the oldest result, so batch-count retention had already
+    /// replaced it with a preview while the model was still trying to read the
+    /// entry pair out of it.
+    #[test]
+    fn the_newest_series_per_coin_and_timeframe_survives_compaction() {
+        let body = "z".repeat(10_000);
+        let messages: Vec<ChatMessage> = [
+            series("m1", "market", "1m", &body),
+            series("i1", "indicators", "1m", &body),
+            series("m5", "market", "5m", &body),
+            batch("n1", "news", serde_json::json!({"coin": "BTCUSDT"}), &body),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let wire = compact_tool_history(&messages, 2);
+        assert_eq!(wire.len(), messages.len(), "no message may be dropped");
+        assert_eq!(
+            wire[1].content.as_deref().map(str::len),
+            Some(body.len()),
+            "the 1m series stays whole four calls deep"
+        );
+        assert_eq!(
+            wire[5].content.as_deref().map(str::len),
+            Some(body.len()),
+            "and so does the newest 5m series"
+        );
+        assert!(
+            wire[3]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("\"compacted\":true"),
+            "the older scalar reading is still compacted"
+        );
+        assert_eq!(
+            wire[7].content.as_deref().map(str::len),
+            Some(body.len()),
+            "the newest batch is verbatim as before"
+        );
+    }
+
+    /// The protection is bounded: a turn carries six whole series, not every
+    /// array the model ever fetched. Past that the oldest is a preview again.
+    #[test]
+    fn a_turn_carries_only_the_newest_six_series() {
+        let body = "w".repeat(10_000);
+        let messages: Vec<ChatMessage> = ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h"]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(index, tf)| series(&format!("s{index}"), "market", tf, &body))
+            .collect();
+        let wire = compact_tool_history(&messages, 2);
+        for index in [1, 3] {
+            assert!(
+                wire[index]
+                    .content
+                    .as_deref()
+                    .unwrap()
+                    .contains("\"compacted\":true"),
+                "the two oldest series are compacted"
+            );
+        }
+        for index in [5, 7, 9, 11] {
+            assert_eq!(
+                wire[index].content.as_deref().map(str::len),
+                Some(body.len()),
+                "the six newest series stay whole"
+            );
+        }
+    }
+
+    /// Only the newest series for a key is evidence. Once the model re-reads
+    /// the same coin and timeframe, the earlier copy is stale and goes.
+    #[test]
+    fn an_older_series_of_the_same_key_is_still_compacted() {
+        let body = "q".repeat(10_000);
+        let messages: Vec<ChatMessage> = [
+            series("old", "market", "1m", &body),
+            series("new", "market", "1m", &body),
+            series("i1", "indicators", "1m", &body),
+            batch("n1", "news", serde_json::json!({"coin": "BTCUSDT"}), &body),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let wire = compact_tool_history(&messages, 2);
+        assert!(
+            wire[1]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("\"compacted\":true"),
+            "the superseded series is compacted"
+        );
+        assert_eq!(
+            wire[3].content.as_deref().map(str::len),
+            Some(body.len()),
+            "the newest series for the key is kept, though it is three batches back"
+        );
     }
 }

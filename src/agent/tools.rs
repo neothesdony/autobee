@@ -82,7 +82,10 @@ impl ToolName {
     pub fn description(self) -> &'static str {
         match self {
             Self::Market => "OHLCV candles for one perpetual, with completed-bar gate stats.",
-            Self::Indicators => "SMA20, EMA20, RSI14 and ATR14 for one symbol.",
+            Self::Indicators => {
+                "SMA20, EMA20, EMA10/EMA30 (completed bars) with the cross age, RSI14 and ATR14 \
+                 for one symbol."
+            }
             Self::Funding => "Read the current funding rate for one symbol.",
             Self::OpenInterest => "Read the current open interest for one symbol.",
             Self::News => "Recent crypto headlines with sentiment; omit coin for macro.",
@@ -281,10 +284,31 @@ fn indicator_payload(
     candles_1h: Option<&[Candle]>,
     trend: Option<&TrendReading>,
     tf: &str,
+    now_ms: i64,
 ) -> Value {
     let closes: Vec<Decimal> = candles.iter().map(|c| c.close).collect();
     let last = closes.last().copied().unwrap_or(Decimal::ZERO);
     let ema20 = crate::market::indicators::ema(&closes, 20);
+    // The playbook's entry trigger is a 1m EMA(10/30) cross inside the last
+    // five *completed* bars, and the venue's in-progress bar is in `candles`.
+    // Read the pair on the completed window only, so the answer does not move
+    // with a half-formed bar the gate never saw.
+    let completed_closes: Vec<Decimal> = match interval_ms(tf) {
+        Some(bar_ms) => completed_bars_with(candles, now_ms, bar_ms)
+            .iter()
+            .map(|candle| candle.close)
+            .collect(),
+        None => Vec::new(),
+    };
+    let ema10 = crate::market::indicators::ema(&completed_closes, 10);
+    let ema30 = crate::market::indicators::ema(&completed_closes, 30);
+    let ema_cross_age_bars = match (
+        crate::market::indicators::ema_path(&completed_closes, 10),
+        crate::market::indicators::ema_path(&completed_closes, 30),
+    ) {
+        (Some(fast), Some(slow)) => crate::market::indicators::cross_age(&fast, &slow),
+        _ => None,
+    };
     // The trend vote is 1h even when the caller asked for 15m setup numbers,
     // so slope and close-vs-EMA come from the 1h series, not the requested tf.
     let closes_1h: Option<Vec<Decimal>> = candles_1h.map(|cs| cs.iter().map(|c| c.close).collect());
@@ -338,6 +362,13 @@ fn indicator_payload(
         "close_1h": candles_1h.map(|_| last_1h.to_string()),
         "sma20": crate::market::indicators::sma(&closes, 20).map(|d| d.to_string()),
         "ema20": ema20.map(|d| d.to_string()),
+        // The entry trigger, on completed bars. `ema20` above is the legacy
+        // series-inclusive reading the slope block already carried; these three
+        // answer the playbook's question directly so a decision never depends on
+        // recomputing a pair from a candle array that compaction may shorten.
+        "ema10": ema10.map(|d| d.to_string()),
+        "ema30": ema30.map(|d| d.to_string()),
+        "ema_cross_age_bars": ema_cross_age_bars,
         "rsi14": crate::market::indicators::rsi(&closes, 14).map(|d| d.to_string()),
         "atr14": atr14.to_string(),
         "ema20_slope_pct": ema20_slope_pct.map(|d| d.to_string()),
@@ -660,6 +691,7 @@ async fn call_inner(
                 candles_1h.as_deref(),
                 trend.as_ref(),
                 tf,
+                ctx.now_ms,
             )))
         }
         ToolName::News => {
@@ -928,6 +960,7 @@ mod tests {
             Some(&walk(200, 0.006, 4)),
             None,
             "15m",
+            TEST_NOW_MS,
         );
         assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
         assert_eq!(payload["trend_misfit"], json!(false));
@@ -944,6 +977,7 @@ mod tests {
             Some(&walk(200, 0.006, 4)),
             Some(&reading()),
             "15m",
+            TEST_NOW_MS,
         );
         assert_eq!(payload["trend"]["level"], "100000");
         assert_eq!(payload["trend"]["target_bars"], json!(20.0));
@@ -960,6 +994,7 @@ mod tests {
             Some(&walk(200, 0.006, 4)),
             Some(&at_limit),
             "15m",
+            TEST_NOW_MS,
         );
         assert!(!payload["trend"].is_null(), "trend={}", payload["trend"]);
         assert_eq!(payload["trend_misfit"], json!(false));
@@ -974,6 +1009,7 @@ mod tests {
             Some(&walk(200, 0.006, 4)),
             Some(&hot),
             "15m",
+            TEST_NOW_MS,
         );
         assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
         assert!(payload["ema20_slope_pct"].is_string());
@@ -990,6 +1026,7 @@ mod tests {
                 Some(&walk(200, 0.006, 4)),
                 Some(&bad),
                 "15m",
+                TEST_NOW_MS,
             );
             assert!(payload["trend"].is_null(), "nis={nis}");
             assert_eq!(payload["trend_misfit"], json!(true), "nis={nis}");
@@ -998,7 +1035,7 @@ mod tests {
 
     #[test]
     fn a_total_feed_failure_is_absent_not_misfit() {
-        let payload = indicator_payload(&walk(200, 0.006, 3), None, None, "15m");
+        let payload = indicator_payload(&walk(200, 0.006, 3), None, None, "15m", TEST_NOW_MS);
         assert!(payload["trend"].is_null(), "trend={}", payload["trend"]);
         assert!(payload["ema20_slope_pct"].is_null());
         assert_eq!(payload["trend_misfit"], json!(false));
@@ -1007,7 +1044,7 @@ mod tests {
     #[test]
     fn every_range_reading_uses_the_gate_window() {
         let candles = walk(200, 0.006, 3);
-        let ind = indicator_payload(&candles, Some(&candles), None, "1h");
+        let ind = indicator_payload(&candles, Some(&candles), None, "1h", TEST_NOW_MS);
         let mkt = market_payload(
             "BTCUSDT",
             "1h",
@@ -1036,8 +1073,95 @@ mod tests {
             Some(&flat(100_000.0, 200)),
             None,
             "15m",
+            TEST_NOW_MS,
         );
         assert_eq!(payload["ema20_slope_pct"], "0");
+    }
+
+    const TEST_NOW_MS: i64 = 10_000_000;
+
+    fn bar(open_time: i64, price: f64) -> Candle {
+        let d = Decimal::from_f64(price).expect("finite");
+        Candle {
+            open_time,
+            open: d,
+            high: d,
+            low: d,
+            close: d,
+            volume: Decimal::ZERO,
+            quote_volume: Decimal::ZERO,
+            taker_buy_quote_volume: Decimal::ZERO,
+        }
+    }
+
+    /// The playbook's entry trigger is an EMA(10/30) cross read on completed
+    /// bars. On 2026-11-23 the Queen had no way to answer it: `indicators` only
+    /// exposed `ema20`, and the 1m candle array it would have had to recompute
+    /// from was compacted to a 400-char preview. Now the tool answers it
+    /// directly, and the live bar cannot move the answer.
+    #[test]
+    fn the_entry_pair_is_read_on_completed_bars() {
+        let mut candles = Vec::new();
+        let mut price = 200.0_f64;
+        for index in 0..80 {
+            price -= 1.0;
+            candles.push(bar(index * 60_000, price));
+        }
+        for index in 80..92 {
+            price += 5.0;
+            candles.push(bar(index * 60_000, price));
+        }
+        // The venue's in-progress bar: open at 92m, not closed at 92m.
+        candles.push(bar(92 * 60_000, 1_000.0));
+
+        let completed: Vec<Decimal> = candles[..92].iter().map(|c| c.close).collect();
+        let payload = indicator_payload(&candles, None, None, "1m", 92 * 60_000);
+
+        let ema10 = crate::market::indicators::ema(&completed, 10)
+            .expect("a pair")
+            .to_string();
+        let ema30 = crate::market::indicators::ema(&completed, 30)
+            .expect("a pair")
+            .to_string();
+        assert_eq!(payload["ema10"], json!(ema10));
+        assert_eq!(payload["ema30"], json!(ema30));
+
+        let with_live: Vec<Decimal> = candles.iter().map(|c| c.close).collect();
+        let live10 = crate::market::indicators::ema(&with_live, 10)
+            .expect("a pair")
+            .to_string();
+        assert_ne!(
+            payload["ema10"],
+            json!(live10),
+            "the live bar must not enter the pair"
+        );
+        let age = payload["ema_cross_age_bars"]
+            .as_u64()
+            .expect("the reversal prints a cross");
+        assert!(
+            age < 12,
+            "the cross sits inside the reversal, not {age} bars back"
+        );
+    }
+
+    #[test]
+    fn an_ordered_pair_reports_no_cross() {
+        let closes: Vec<Decimal> = (0..120).map(|i| Decimal::from(100 + i)).collect();
+        let candles: Vec<Candle> = closes
+            .iter()
+            .enumerate()
+            .map(|(index, close)| {
+                let mut candle = bar(i64::try_from(index).unwrap_or(0) * 60_000, 0.0);
+                candle.close = *close;
+                candle
+            })
+            .collect();
+        let payload = indicator_payload(&candles, None, None, "1m", 120 * 60_000);
+        assert!(
+            payload["ema_cross_age_bars"].is_null(),
+            "a monotone series keeps one order: {}",
+            payload["ema_cross_age_bars"]
+        );
     }
 
     struct FailingOneHour;

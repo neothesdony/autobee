@@ -12,16 +12,59 @@ pub fn sma(values: &[Decimal], period: usize) -> Option<Decimal> {
 }
 
 pub fn ema(values: &[Decimal], period: usize) -> Option<Decimal> {
+    ema_path(values, period).and_then(|path| path.last().copied())
+}
+
+/// The EMA at every bar from the seed onward: index `i` holds the EMA of
+/// `values[..=i + period - 1]`, so the path runs oldest-first and ends on the
+/// newest value. `None` when there are fewer than `period` values.
+///
+/// [`ema`] reads the last entry; this exists because an EMA(10/30) cross is a
+/// relationship between two *paths*, and the latest pair of values cannot say
+/// when the fast one crossed.
+pub fn ema_path(values: &[Decimal], period: usize) -> Option<Vec<Decimal>> {
     if period == 0 || values.len() < period {
         return None;
     }
     let seed: Decimal = values[..period].iter().sum::<Decimal>() / Decimal::from(period as u64);
     let k = Decimal::from(2) / Decimal::from(period as u64 + 1);
+    let mut path = Vec::with_capacity(values.len() - period + 1);
     let mut value = seed;
+    path.push(value);
     for v in &values[period..] {
         value = (*v - value) * k + value;
+        path.push(value);
     }
-    Some(value)
+    Some(path)
+}
+
+/// Bars since `fast` last crossed `slow`, on paths aligned at their newest
+/// entry. `Some(0)` means the newest aligned bar carries the cross; `Some(n)`
+/// means the cross printed `n` bars earlier. `None` when the pair is ordered
+/// across the whole shared window or never flips inside it.
+///
+/// Bars where the two are exactly equal are skipped rather than counted as a
+/// flip: a touch is not a cross, and the sign that survives is the last one
+/// that printed.
+pub fn cross_age(fast: &[Decimal], slow: &[Decimal]) -> Option<usize> {
+    let len = fast.len().min(slow.len());
+    if len < 2 {
+        return None;
+    }
+    let mut newest_above: Option<bool> = None;
+    for index in (0..len).rev() {
+        let delta = fast[fast.len() - len + index] - slow[slow.len() - len + index];
+        if delta.is_zero() {
+            continue;
+        }
+        let above = delta.is_sign_positive();
+        match newest_above {
+            None => newest_above = Some(above),
+            Some(previous) if previous != above => return Some(len - 1 - index),
+            Some(_) => {}
+        }
+    }
+    None
 }
 
 pub fn rsi(values: &[Decimal], period: usize) -> Option<Decimal> {
@@ -458,5 +501,78 @@ mod tests {
     fn range_position_spans_zero_to_one() {
         assert_eq!(range_position(&ramp(100.0, 1.0, 10)).unwrap(), Decimal::ONE);
         assert!(range_position(&ramp(100.0, 0.0, 10)).is_none()); // no range
+    }
+
+    #[test]
+    fn the_ema_path_ends_on_the_ema() {
+        let closes: Vec<Decimal> = walk(120, 0.006, 7).iter().map(|c| c.close).collect();
+        for period in [10, 30] {
+            let path = ema_path(&closes, period).expect("a path");
+            assert_eq!(path.len(), closes.len() - period + 1, "one entry per bar");
+            assert_eq!(
+                path.last().copied(),
+                ema(&closes, period),
+                "same newest value"
+            );
+        }
+        assert!(
+            ema_path(&closes, 2_000).is_none(),
+            "too few bars for the period"
+        );
+    }
+
+    /// A falling series crosses up on the bars that reverse it: the fast EMA
+    /// overtakes the slow one, and the age counts bars back from the newest.
+    #[test]
+    fn a_cross_is_dated_from_the_newest_bar() {
+        let mut closes = Vec::new();
+        let mut price = 200.0_f64;
+        for _ in 0..80 {
+            price -= 1.0;
+            closes.push(Decimal::from_f64(price).expect("finite"));
+        }
+        for _ in 0..12 {
+            price += 5.0;
+            closes.push(Decimal::from_f64(price).expect("finite"));
+        }
+        let fast = ema_path(&closes, 10).expect("fast path");
+        let slow = ema_path(&closes, 30).expect("slow path");
+        assert!(
+            fast.last() > slow.last(),
+            "the reversal must leave the fast EMA above"
+        );
+        let age = cross_age(&fast, &slow).expect("the reversal crosses");
+        assert!(
+            age < 12,
+            "the cross printed inside the reversal, not {age} bars back"
+        );
+
+        // Two quiet bars after the reversal: the cross is exactly two bars older.
+        let flat = Decimal::from_f64(price).expect("finite");
+        closes.extend([flat, flat]);
+        let fast = ema_path(&closes, 10).expect("fast path");
+        let slow = ema_path(&closes, 30).expect("slow path");
+        assert_eq!(cross_age(&fast, &slow), Some(age + 2));
+    }
+
+    #[test]
+    fn an_ordered_pair_has_no_cross() {
+        let closes: Vec<Decimal> = ramp(100.0, 1.0, 120).iter().map(|c| c.close).collect();
+        let fast = ema_path(&closes, 10).expect("fast path");
+        let slow = ema_path(&closes, 30).expect("slow path");
+        assert!(
+            cross_age(&fast, &slow).is_none(),
+            "a rising series keeps the fast EMA above the slow one"
+        );
+    }
+
+    #[test]
+    fn a_touch_is_not_a_cross() {
+        // Equal values all the way: the fast and slow EMAs sit on the same
+        // number and neither has crossed anything.
+        let closes = vec![Decimal::from(100); 60];
+        let fast = ema_path(&closes, 10).expect("fast path");
+        let slow = ema_path(&closes, 30).expect("slow path");
+        assert_eq!(cross_age(&fast, &slow), None);
     }
 }
