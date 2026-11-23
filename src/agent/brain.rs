@@ -501,9 +501,10 @@ fn protected_series(messages: &[ChatMessage]) -> std::collections::HashSet<usize
 /// Bound the tool history sent to the model without breaking the
 /// assistant/tool pairing. Every message keeps its order and every
 /// `tool_call_id` keeps its result; only the body of a result older than the
-/// last [`KEEP_TOOL_BATCHES`] batches becomes a short preview — except the
-/// newest candle series per coin and timeframe (see [`protected_series`]),
-/// which stays whole. The full result stays on `session.messages`, so parsing
+/// last [`KEEP_TOOL_BATCHES`] batches becomes a preview — except the newest
+/// candle series per coin and timeframe (see [`protected_series`]), which stays
+/// whole. The preview is field-preserving, not a character window: see
+/// [`compact_preview`]. The full result stays on `session.messages`, so parsing
 /// and metric extraction still read it.
 fn compact_tool_history(messages: &[ChatMessage], keep_batches: usize) -> Vec<ChatMessage> {
     let mut cutoff = 0usize;
@@ -531,24 +532,100 @@ fn compact_tool_history(messages: &[ChatMessage], keep_batches: usize) -> Vec<Ch
             if body.chars().count() <= COMPACT_PREVIEW_CHARS {
                 return message.clone();
             }
-            // A tool result's newest values sit at its end: OHLCV is
-            // oldest-first, so a head-only preview hides the bar that prices
-            // today's stop and leaves the model anchoring on stale structure.
-            // Keep both ends and name the seam.
-            let count = body.chars().count();
-            let half = COMPACT_PREVIEW_CHARS / 2;
-            let mut preview: String = body.chars().take(half).collect();
-            preview.push('…');
-            preview.extend(body.chars().skip(count - half));
             let mut compacted = message.clone();
-            compacted.content = Some(format!(
-                "{{\"compacted\":true,\"chars\":{},\"preview\":{}}}",
-                count,
-                serde_json::to_string(&preview).unwrap_or_else(|_| "\"\"".into())
-            ));
+            compacted.content = Some(
+                serde_json::json!({
+                    "compacted": true,
+                    "chars": body.chars().count(),
+                    "preview": compact_preview(body),
+                })
+                .to_string(),
+            );
             compacted
         })
         .collect()
+}
+
+/// Elements kept from each end of an array in a preview.
+const PREVIEW_ARRAY_ENDS: usize = 2;
+/// Characters kept from a string value in a preview.
+const PREVIEW_STRING_CHARS: usize = 160;
+/// How deep a preview recurses before eliding.
+const PREVIEW_DEPTH: usize = 6;
+/// The largest preview a semantic compaction may produce. Past this the body
+/// is not a reading with arrays, it is bulk, and the head/tail window is used.
+const PREVIEW_MAX_CHARS: usize = 1_200;
+
+/// A preview that keeps every field of a JSON result and drops only the bulk.
+///
+/// A character window is positional: the fields that survive are whichever
+/// happen to sit at the two ends, and a reading in the middle of a 700-char
+/// payload is destroyed even though the payload is small. On 2026-11-23 the
+/// `indicators` result was cut inside `ema_cross_age_bars`, so the entry
+/// trigger was unreadable for every call older than the last batch.
+///
+/// A JSON body is therefore compacted structurally: every scalar leaf is kept,
+/// arrays keep their first and last [`PREVIEW_ARRAY_ENDS`] elements with the
+/// count that was elided, and long strings are truncated. A non-JSON body (or
+/// one that is still too large) falls back to the head/tail window.
+fn compact_preview(body: &str) -> Value {
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
+        let compacted = compact_value(&value, 0);
+        let fits = serde_json::to_string(&compacted)
+            .is_ok_and(|text| text.chars().count() <= PREVIEW_MAX_CHARS);
+        if fits {
+            return compacted;
+        }
+    }
+    let count = body.chars().count();
+    let half = COMPACT_PREVIEW_CHARS / 2;
+    let mut preview: String = body.chars().take(half).collect();
+    preview.push('…');
+    preview.extend(body.chars().skip(count.saturating_sub(half)));
+    Value::String(preview)
+}
+
+/// Keep scalar leaves, elide array middles, truncate long strings.
+fn compact_value(value: &Value, depth: usize) -> Value {
+    match value {
+        Value::Object(map) => {
+            if depth >= PREVIEW_DEPTH {
+                return Value::String("…".into());
+            }
+            Value::Object(
+                map.iter()
+                    .map(|(key, value)| (key.clone(), compact_value(value, depth + 1)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => {
+            if items.len() <= PREVIEW_ARRAY_ENDS * 2 {
+                return Value::Array(
+                    items
+                        .iter()
+                        .map(|item| compact_value(item, depth + 1))
+                        .collect(),
+                );
+            }
+            let head: Vec<Value> = items
+                .iter()
+                .take(PREVIEW_ARRAY_ENDS)
+                .map(|item| compact_value(item, depth + 1))
+                .collect();
+            let tail: Vec<Value> = items
+                .iter()
+                .skip(items.len() - PREVIEW_ARRAY_ENDS)
+                .map(|item| compact_value(item, depth + 1))
+                .collect();
+            serde_json::json!({ "elided": items.len(), "head": head, "tail": tail })
+        }
+        Value::String(text) if text.chars().count() > PREVIEW_STRING_CHARS => {
+            let mut truncated: String = text.chars().take(PREVIEW_STRING_CHARS).collect();
+            truncated.push('…');
+            Value::String(truncated)
+        }
+        other => other.clone(),
+    }
 }
 
 /// The prefix every transport failure carries. The loop classifies a hold as
@@ -1360,19 +1437,57 @@ mod tests {
         let wire = compact_tool_history(&messages, 1);
         let compacted = wire[1].content.as_deref().expect("the result is present");
         let parsed: serde_json::Value = serde_json::from_str(compacted).expect("valid json");
-        let preview = parsed["preview"].as_str().expect("a preview string");
+        let preview = &parsed["preview"];
+        assert_eq!(preview["elided"], 20, "the array count is reported");
+        let rendered = preview.to_string();
         assert!(
-            preview.contains("\"close\":\"19\""),
-            "the newest bar must survive compaction: {preview}"
+            rendered.contains("\"close\":\"19\""),
+            "the newest bar must survive compaction: {rendered}"
         );
         assert!(
-            preview.contains("\"close\":\"0\""),
-            "the opening data must survive too: {preview}"
+            rendered.contains("\"close\":\"0\""),
+            "the opening data must survive too: {rendered}"
         );
         assert!(
             compacted.len() < body.len(),
             "a compacted result is still a preview"
         );
+    }
+
+    /// A character window keeps whichever fields happen to sit at the ends. On
+    /// 2026-11-23 the 720-char `indicators` result was cut inside
+    /// `ema_cross_age_bars`, so the entry trigger was unreadable for every call
+    /// older than the last batch. Every scalar field must survive, wherever it
+    /// sorts.
+    #[test]
+    fn every_scalar_field_survives_compaction() {
+        let mut payload = serde_json::Map::new();
+        for i in 0..20 {
+            payload.insert(format!("filler_padding_padding_{i:02}"), serde_json::json!(i));
+        }
+        payload.insert("a_mid".into(), serde_json::json!(7));
+        payload.insert("ema10".into(), serde_json::json!("61254.71"));
+        payload.insert("ema_cross_age_bars".into(), serde_json::json!(3));
+        payload.insert("z_trigger".into(), serde_json::json!(true));
+        let body = serde_json::Value::Object(payload).to_string();
+        assert!(body.chars().count() > COMPACT_PREVIEW_CHARS);
+
+        let messages: Vec<ChatMessage> = [
+            series("i1", "indicators", "1m", &body),
+            series("m2", "market", "5m", "{}"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let wire = compact_tool_history(&messages, 1);
+        let parsed: serde_json::Value =
+            serde_json::from_str(wire[1].content.as_deref().unwrap()).expect("valid json");
+        let preview = &parsed["preview"];
+        assert_eq!(preview["ema_cross_age_bars"], 3, "{preview}");
+        assert_eq!(preview["ema10"], "61254.71", "{preview}");
+        assert_eq!(preview["a_mid"], 7, "{preview}");
+        assert_eq!(preview["z_trigger"], true, "{preview}");
+        assert_eq!(preview["filler_padding_padding_19"], 19, "{preview}");
     }
 
     #[test]
