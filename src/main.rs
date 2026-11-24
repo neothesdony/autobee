@@ -271,13 +271,39 @@ async fn main() -> anyhow::Result<()> {
     let queen = runtime.queen.clone();
     let loop_shutdown = shutdown.clone();
     let mut server = tokio::spawn(async move { axum::serve(listener, router(state)).await });
-    let mut loop_task = tokio::spawn(queen.run(loop_shutdown));
+    // A panic in one cycle restart the cycle, not the process: `restart: always`
+    // would otherwise rebuild the engine (and re-adopt the venue book) for a
+    // bug that lives in one model call. `supervise` logs the panic and backs
+    // off; the guard inside `run` is aborted with the cycle it belonged to.
+    let cycle_queen = queen.clone();
+    let cycle_shutdown = loop_shutdown.clone();
+    let mut loop_task = tokio::spawn(autobees::supervise::supervise(
+        loop_shutdown.clone(),
+        move || {
+            let queen = cycle_queen.clone();
+            let token = cycle_shutdown.clone();
+            async move { queen.run(token).await }
+        },
+    ));
 
+    // Polling a finished `JoinHandle` a second time panics ("JoinHandle
+    // polled after completion"), which is how a swallowed cycle panic used to
+    // become a process abort. Track completion so the handle is awaited once.
+    let mut loop_finished = false;
     tokio::select! {
         () = shutdown_signal() => {
             tracing::info!("shutdown signal received");
         }
-        _ = &mut loop_task => {}
+        result = &mut loop_task => {
+            loop_finished = true;
+            match result {
+                Ok(()) => tracing::warn!("the loop supervisor returned by itself"),
+                Err(err) if err.is_panic() => {
+                    tracing::error!("the loop supervisor panicked: {err}");
+                }
+                Err(err) => tracing::error!("the loop supervisor failed: {err}"),
+            }
+        }
         _ = &mut server => {}
     }
 
@@ -285,7 +311,9 @@ async fn main() -> anyhow::Result<()> {
     // server, checkpoint the WAL, then let the connection drop so SQLite can
     // remove -wal/-shm.
     shutdown.cancel();
-    let _ = loop_task.await;
+    if !loop_finished {
+        let _ = loop_task.await;
+    }
     server.abort();
     if let Err(err) = runtime.queen.memory.checkpoint() {
         tracing::warn!("wal checkpoint failed: {err}");

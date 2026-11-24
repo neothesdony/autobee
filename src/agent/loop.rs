@@ -2063,7 +2063,11 @@ impl QueenLoop {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let guard = self.clone();
         let guard_shutdown = shutdown.clone();
-        let mut guard_task = tokio::spawn(guard.guard_loop(guard_shutdown));
+        // Abort-on-drop: if this cycle panics, the guard goes with it. A
+        // detached guard would outlive the restarted cycle and become a second
+        // writer willing to close the same position.
+        let mut guard_task =
+            crate::supervise::AbortOnDrop(tokio::spawn(guard.guard_loop(guard_shutdown)));
         // Catch up on any proposal left unreviewed by a restart (v8 on the
         // first boot after this feature ships). After the guard exists, so a
         // held position is protected while the analyzer thinks.
@@ -2083,7 +2087,7 @@ impl QueenLoop {
                 // A dead exit guard is worse than no engine: stop the loop
                 // rather than keep trading with stops that are no longer
                 // enforced.
-                result = &mut guard_task => {
+                result = &mut guard_task.0 => {
                     if let Err(err) = result {
                         tracing::error!("exit guard task failed: {err}");
                     }
@@ -2384,7 +2388,8 @@ impl QueenLoop {
                 }
             }
         }
-        guard_task.abort();
+        // The guard is aborted by `AbortOnDrop` here, on the shutdown path and
+        // on a panic unwind alike; one owner, one guard.
     }
 }
 
