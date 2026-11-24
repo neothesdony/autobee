@@ -34,6 +34,10 @@ use crate::agent::validate::{VenueView, partition_actions, partition_invalid};
 use crate::alerts;
 use crate::archive::Archive;
 use crate::events::EventBus;
+use crate::agent::tools::{
+    TRIGGER_1M_AGE, TRIGGER_1M_ATR, TRIGGER_1M_PAIR, TRIGGER_5M_AGE, TRIGGER_5M_ATR,
+    TRIGGER_5M_PAIR, TRIGGER_READING,
+};
 use crate::exchange::types::{Executor, Fill, MarketApi, Side, VenueAccount};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
@@ -70,15 +74,16 @@ pub trait DecisionMaker: Send + Sync {
     }
 
     /// Decide again with a correction appended to the system prompt. Used once
-    /// when a flat-book hold leaves a card unread. The default ignores the
-    /// nudge, so non-LLM makers stay inert.
+    /// when a flat-book hold leaves a card unread. `None` means the maker does
+    /// not honour nudges, so the loop neither re-asks nor journals a retry
+    /// that never happened.
     async fn decide_with_nudge(
         &self,
-        ctx: &ToolCtx<'_>,
-        cards: &[crate::agent::recommend::RecommendationCard],
+        _ctx: &ToolCtx<'_>,
+        _cards: &[crate::agent::recommend::RecommendationCard],
         _nudge: &str,
-    ) -> QueenDecision {
-        self.decide_with(ctx, cards).await
+    ) -> Option<QueenDecision> {
+        None
     }
 
     /// What the last `decide*` call examined. The default reports nothing,
@@ -542,16 +547,6 @@ impl QueenLoop {
         }
     }
 
-    /// Code-computed structure readings for `coins`.
-    ///
-    /// The v9 long entry is a 15m reading: a rising low sequence, a reclaim
-    /// above the 15m EMA20, and expanding volume. Computing it here,
-    /// deterministically and from completed bars, is what lets the card state
-    /// the setup the playbook describes.
-    ///
-    /// A coin whose 1h structure is still making lower lows gets the veto
-    /// reading instead of the reclaim, because the playbook refuses a new long
-    /// against that structure even when the 15m tape looks good.
     /// The 1m/5m entry trigger for one coin, as a card reading.
     ///
     /// A side the venue cannot read contributes no keys, so the card renders
@@ -566,18 +561,21 @@ impl QueenLoop {
         );
         let mut numbers = HashMap::new();
         let mut unreadable = Vec::new();
-        for (tf, candles) in [("1m", one), ("5m", five)] {
+        for (tf, pair, age, atr, candles) in [
+            ("1m", TRIGGER_1M_PAIR, TRIGGER_1M_AGE, TRIGGER_1M_ATR, one),
+            ("5m", TRIGGER_5M_PAIR, TRIGGER_5M_AGE, TRIGGER_5M_ATR, five),
+        ] {
             match candles {
                 Ok(candles) => match crate::agent::tools::trigger_from(&candles, tf, now) {
                     Some(trigger) => {
-                        numbers.insert(format!("pair_{tf}"), if trigger.up { 1.0 } else { 0.0 });
-                        if let Some(age) = trigger.cross_age {
-                            if let Ok(age) = u32::try_from(age) {
-                                numbers.insert(format!("cross_age_{tf}"), f64::from(age));
+                        numbers.insert(pair.to_string(), if trigger.up { 1.0 } else { 0.0 });
+                        if let Some(bars) = trigger.cross_age {
+                            if let Ok(bars) = u32::try_from(bars) {
+                                numbers.insert(age.to_string(), f64::from(bars));
                             }
                         }
-                        if let Some(atr) = trigger.atr_pct {
-                            numbers.insert(format!("atr_{tf}_pct"), atr);
+                        if let Some(value) = trigger.atr_pct {
+                            numbers.insert(atr.to_string(), value);
                         }
                     }
                     None => unreadable.push(format!("{tf}: short series")),
@@ -586,7 +584,7 @@ impl QueenLoop {
             }
         }
         Reading {
-            name: "trigger".into(),
+            name: TRIGGER_READING.into(),
             findings: if unreadable.is_empty() {
                 "1m/5m trigger read".to_string()
             } else {
@@ -597,6 +595,16 @@ impl QueenLoop {
         }
     }
 
+    /// Code-computed structure readings for `coins`.
+    ///
+    /// The v9 long entry is a 15m reading: a rising low sequence, a reclaim
+    /// above the 15m EMA20, and expanding volume. Computing it here,
+    /// deterministically and from completed bars, is what lets the card state
+    /// the setup the playbook describes.
+    ///
+    /// A coin whose 1h structure is still making lower lows gets the veto
+    /// reading instead of the reclaim, because the playbook refuses a new long
+    /// against that structure even when the 15m tape looks good.
     pub(crate) async fn structure_readings(
         &self,
         coins: &[String],
@@ -1147,8 +1155,10 @@ impl QueenLoop {
                     missing = missing_reviewed(&decision.reviewed, &card_coins).len(),
                     "coverage shortfall; asking once more"
                 );
-                decision = self.maker.decide_with_nudge(&ctx, &cards, &nudge).await;
-                retried_coverage = true;
+                if let Some(nudged) = self.maker.decide_with_nudge(&ctx, &cards, &nudge).await {
+                    decision = nudged;
+                    retried_coverage = true;
+                }
             }
             decision
         };
@@ -1164,13 +1174,20 @@ impl QueenLoop {
             coverage.coins = self.maker.last_coverage().coins;
             coverage.reviewed.clone_from(&decision.reviewed);
         }
+        let still_order_free = decision
+            .actions
+            .iter()
+            .all(|intent| intent.action == Action::Hold);
         tracing::debug!(
             cycle = round,
             reviewed = decision.reviewed.len(),
             gap = gap.len(),
+            unread = ?gap,
             "board coverage"
         );
-        if retried_coverage && !gap.is_empty() {
+        // Only a turn that is still a hold records a coverage gap. A second
+        // turn that turned into an order is not a hold failure.
+        if retried_coverage && !gap.is_empty() && still_order_free {
             let text = format!("coverage-gap: unread={}", gap.join(","));
             let _ = self
                 .memory
@@ -2464,9 +2481,9 @@ pub(crate) fn coverage_nudge(
         return None;
     }
     Some(format!(
-        "COVERAGE: this hold did not account for {}. Every card must appear in \
-         `reviewed`. Return the final JSON again with `reviewed` naming every \
-         card coin, whether you open it or not.",
+        "COVERAGE: this hold did not account for {}. Every card must be \
+         accounted for in `reviewed`. Return the final JSON again with \
+         `reviewed` naming every card coin, whether you open it or not.",
         missing.join(", ")
     ))
 }

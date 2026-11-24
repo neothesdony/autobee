@@ -120,18 +120,6 @@ impl DecisionMaker for CountingMaker {
         QueenDecision::hold("deep loop ran")
     }
 
-    // Account for the board so the coverage gate does not add a second turn:
-    // these tests pin that the perception gate reached the deep loop, once.
-    async fn decide_with(
-        &self,
-        _ctx: &ToolCtx<'_>,
-        cards: &[autobees::agent::recommend::RecommendationCard],
-    ) -> QueenDecision {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        let mut decision = QueenDecision::hold("deep loop ran");
-        decision.reviewed = cards.iter().map(|card| card.coin.clone()).collect();
-        decision
-    }
 }
 
 /// One answer over the three recommendation labels. `probability` is the

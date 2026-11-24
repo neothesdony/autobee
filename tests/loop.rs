@@ -4745,6 +4745,7 @@ async fn a_full_window_restored_from_a_crash_is_judged_not_frozen() {
 /// series.
 struct TriggerMarket {
     fail_1m: bool,
+    lower_lows: bool,
 }
 
 #[async_trait]
@@ -4765,8 +4766,13 @@ impl MarketApi for TriggerMarket {
             _ => 3_600_000,
         };
         let now = chrono::Utc::now().timestamp_millis();
-        let mut closes: Vec<i64> = (0..20).map(|i| 100 - i).collect();
-        closes.extend((0..20).map(|i| 80 + i));
+        let closes: Vec<i64> = if interval == "1h" && self.lower_lows {
+            (0..30).map(|i| 200 - 2 * i).collect()
+        } else {
+            let mut series: Vec<i64> = (0..20).map(|i| 100 - i).collect();
+            series.extend((0..20).map(|i| 80 + i));
+            series
+        };
         let n = i64::try_from(closes.len()).unwrap_or(i64::MAX);
         Ok(closes
             .iter()
@@ -4833,7 +4839,7 @@ async fn trigger_card(market: TriggerMarket) -> autobees::agent::recommend::Reco
 
 #[tokio::test]
 async fn the_card_carries_the_trigger_the_structure_pass_read() {
-    let btc = trigger_card(TriggerMarket { fail_1m: false }).await;
+    let btc = trigger_card(TriggerMarket { fail_1m: false, lower_lows: false }).await;
     assert_eq!(btc.readings.pair_1m, Some(true), "the fixture finishes rising");
     assert!(
         btc.readings.cross_age_1m.is_some(),
@@ -4845,7 +4851,7 @@ async fn the_card_carries_the_trigger_the_structure_pass_read() {
 
 #[tokio::test]
 async fn an_unreadable_1m_leaves_the_5m_on_the_card() {
-    let btc = trigger_card(TriggerMarket { fail_1m: true }).await;
+    let btc = trigger_card(TriggerMarket { fail_1m: true, lower_lows: false }).await;
     assert_eq!(btc.readings.pair_1m, None);
     assert!(btc.readings.pair_5m.is_some(), "the readable side stays");
     assert!(btc.readings.cross_age_5m.is_some());
@@ -4888,11 +4894,11 @@ impl DecisionMaker for NudgeMaker {
         _ctx: &ToolCtx<'_>,
         _cards: &[autobees::agent::recommend::RecommendationCard],
         nudge: &str,
-    ) -> QueenDecision {
+    ) -> Option<QueenDecision> {
         self.nudge_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.nudges.lock().unwrap().push(nudge.to_string());
-        self.next()
+        Some(self.next())
     }
 }
 
@@ -5052,5 +5058,49 @@ async fn a_held_book_is_not_asked_again() {
             .load(std::sync::atomic::Ordering::Relaxed),
         0,
         "a held book is the guard's, not the coverage gate's"
+    );
+}
+
+#[tokio::test]
+async fn the_trigger_survives_a_1h_lower_low_veto() {
+    let btc = trigger_card(TriggerMarket {
+        fail_1m: false,
+        lower_lows: true,
+    })
+    .await;
+    assert!(
+        btc.readings.pair_1m.is_some(),
+        "the trigger is pushed before the 1h veto"
+    );
+    assert!(btc.readings.cross_age_1m.is_some());
+    assert!(btc.readings.reclaim.is_none(), "the 15m reclaim was vetoed");
+}
+
+#[tokio::test]
+async fn a_second_turn_that_opens_does_not_journal_a_gap() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let harness = nudge_harness(
+        &memory,
+        vec![
+            serde_json::from_str(r#"{"actions":[],"rationale":"x"}"#).unwrap(),
+            serde_json::from_str(
+                r#"{"actions":[{"action":"open","coin":"BTCUSDT","side":"long","size_usd":"100","leverage":2,"stop_px":"95","edge_class":"trend","thesis":"t","invalidation":"i","confidence":0.6}],"rationale":"x"}"#,
+            )
+            .unwrap(),
+        ],
+    );
+    harness
+        .queen
+        .cycle(&StubVenue, Decimal::from(1_000))
+        .await;
+    assert_eq!(
+        harness
+            .nudge_calls
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert!(
+        memory.recent_journal(10, Some("coverage")).unwrap().is_empty(),
+        "an order is not a coverage failure"
     );
 }

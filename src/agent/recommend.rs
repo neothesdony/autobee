@@ -16,6 +16,10 @@ use std::fmt::Write as _;
 use crate::agent::metrics::ClassStat;
 use crate::agent::playbook_review::TapeRow;
 use crate::agent::readings::Reading;
+use crate::agent::tools::{
+    TRIGGER_1M_AGE, TRIGGER_1M_ATR, TRIGGER_1M_PAIR, TRIGGER_5M_AGE, TRIGGER_5M_ATR,
+    TRIGGER_5M_PAIR, TRIGGER_READING,
+};
 use crate::exchange::types::Side;
 use crate::market::indicators::RANGE_POSITION_BARS;
 
@@ -219,12 +223,14 @@ fn build_card(
         ),
     };
     let code_setup = setup_code(row.rsi_1h, range_pos_1h);
-    let pair_1m = number(readings, coin, "trigger", "pair_1m").map(|value| value > 0.0);
-    let cross_age_1m = number(readings, coin, "trigger", "cross_age_1m");
-    let atr_1m_pct = number(readings, coin, "trigger", "atr_1m_pct");
-    let pair_5m = number(readings, coin, "trigger", "pair_5m").map(|value| value > 0.0);
-    let cross_age_5m = number(readings, coin, "trigger", "cross_age_5m");
-    let atr_5m_pct = number(readings, coin, "trigger", "atr_5m_pct");
+    let pair_1m =
+        number(readings, coin, TRIGGER_READING, TRIGGER_1M_PAIR).map(|value| value > 0.0);
+    let cross_age_1m = number(readings, coin, TRIGGER_READING, TRIGGER_1M_AGE);
+    let atr_1m_pct = number(readings, coin, TRIGGER_READING, TRIGGER_1M_ATR);
+    let pair_5m =
+        number(readings, coin, TRIGGER_READING, TRIGGER_5M_PAIR).map(|value| value > 0.0);
+    let cross_age_5m = number(readings, coin, TRIGGER_READING, TRIGGER_5M_AGE);
+    let atr_5m_pct = number(readings, coin, TRIGGER_READING, TRIGGER_5M_ATR);
 
     let readings = Readings {
         last: Some(row.last),

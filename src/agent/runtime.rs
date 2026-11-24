@@ -128,9 +128,9 @@ impl DecisionMaker for BrainMaker {
         ctx: &ToolCtx<'_>,
         cards: &[crate::agent::recommend::RecommendationCard],
         nudge: &str,
-    ) -> QueenDecision {
+    ) -> Option<QueenDecision> {
         let system = self.system_with_cards(ctx, cards, Some(nudge));
-        self.run_with_system(ctx, system).await
+        Some(self.run_with_system(ctx, system).await)
     }
 
     fn last_coverage(&self) -> Coverage {
@@ -357,7 +357,8 @@ reading on the card, not a second opinion.
 7. Scan the board before holding: the trigger is on the card (the 1m/5m
    EMA10/30 pair, its cross age, and ATR14), so do not spend a tool call to
    read it. Every card must be accounted for: return `reviewed` naming every
-   card coin, whether you open it or not. A conclusion drawn from one coin is not a reading of the book;
+   card coin, whether you open it or not. Do not concentrate in one name when
+   other coins offer a separate, stated edge. A conclusion drawn from one coin is not a reading of the book;
    a flat-book hold that omits a card is refused once and asked again.
 8. Hold action: one hold with coin plus stop_px and/or take_profit_px, and no
    size_usd. A hold never opens a position. To change nothing, use empty actions.

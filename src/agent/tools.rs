@@ -292,6 +292,18 @@ pub struct Trigger {
     pub atr_pct: Option<f64>,
 }
 
+/// The reading name and keys the structure pass writes and the card reads.
+///
+/// One spelling on both sides: a rename that misses one leaves the card
+/// silently `?`, which is the failure these constants exist to prevent.
+pub const TRIGGER_READING: &str = "trigger";
+pub const TRIGGER_1M_PAIR: &str = "pair_1m";
+pub const TRIGGER_1M_AGE: &str = "cross_age_1m";
+pub const TRIGGER_1M_ATR: &str = "atr_1m_pct";
+pub const TRIGGER_5M_PAIR: &str = "pair_5m";
+pub const TRIGGER_5M_AGE: &str = "cross_age_5m";
+pub const TRIGGER_5M_ATR: &str = "atr_5m_pct";
+
 /// Read the 1m/5m trigger the playbook times an entry with.
 ///
 /// This is the same arithmetic the `indicators` payload carries, extracted so
@@ -336,13 +348,12 @@ fn indicator_payload(
     // five *completed* bars, and the venue's in-progress bar is in `candles`.
     // Read the pair on the completed window only, so the answer does not move
     // with a half-formed bar the gate never saw.
-    let completed_closes: Vec<Decimal> = match interval_ms(tf) {
-        Some(bar_ms) => completed_bars_with(candles, now_ms, bar_ms)
-            .iter()
-            .map(|candle| candle.close)
-            .collect(),
-        None => Vec::new(),
-    };
+    // The pair and the ATR read the same completed window the card does; an
+    // ATR over the in-progress bar would make the tool and the card disagree.
+    let completed = interval_ms(tf).map(|bar_ms| completed_bars_with(candles, now_ms, bar_ms));
+    let completed_closes: Vec<Decimal> = completed
+        .map(|bars| bars.iter().map(|candle| candle.close).collect())
+        .unwrap_or_default();
     let ema10 = crate::market::indicators::ema(&completed_closes, 10);
     let ema30 = crate::market::indicators::ema(&completed_closes, 30);
     let ema_cross_age_bars = match (
@@ -374,10 +385,13 @@ fn indicator_payload(
     let close_vs_ema_pct = ema20_1h.and_then(|a| crate::market::indicators::pct_change(last_1h, a));
     let range_position =
         crate::market::indicators::range_position(crate::market::indicators::range_window(candles));
-    let atr14 = crate::market::indicators::atr(candles, 14);
+    let atr_bars = completed.unwrap_or(candles);
+    let atr14 = crate::market::indicators::atr(atr_bars, 14);
     // ATR as a share of price, not a change: `pct_change(atr, price)` would
-    // subtract the price and report a near -100% reading.
-    let atr_pct = (!last.is_zero()).then(|| atr14 / last * Decimal::from(100));
+    // subtract the price and report a near -100% reading. The denominator is
+    // the completed close, so this matches the card's trigger reading.
+    let atr_close = atr_bars.last().map_or(last, |candle| candle.close);
+    let atr_pct = (!atr_close.is_zero()).then(|| atr14 / atr_close * Decimal::from(100));
     let (trend_json, trend_misfit) = match trend {
         Some(t) if !t.nis_mean.is_finite() || t.nis_mean > NIS_MISFIT_MAX => (Value::Null, true),
         Some(t) => (
