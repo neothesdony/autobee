@@ -1225,9 +1225,12 @@ fn parse_decision(content: &str) -> Option<(QueenDecision, bool)> {
 fn rebuild_decision_json(content: &str) -> Option<String> {
     let actions = rebuild_actions(content)?;
     let rationale = field_value(content, "rationale")?;
-    Some(format!(
-        r#"{{"actions":{actions},"rationale":{rationale}}}"#
-    ))
+    Some(match field_value(content, "reviewed") {
+        Some(reviewed) => format!(
+            r#"{{"actions":{actions},"reviewed":{reviewed},"rationale":{rationale}}}"#
+        ),
+        None => format!(r#"{{"actions":{actions},"rationale":{rationale}}}"#),
+    })
 }
 
 /// The action objects from the `actions` array, scanned one `{...}` at a time.
@@ -1409,9 +1412,19 @@ pub(crate) fn extract_json(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMPACT_PREVIEW_CHARS, ChatMessage, ToolCall, compact_tool_history, parse_decision,
-        repeated_phrase,
+        COMPACT_PREVIEW_CHARS, ChatMessage, ToolCall, compact_tool_history, parse_candidate,
+        parse_decision, rebuild_decision_json, repeated_phrase,
     };
+
+    #[test]
+    fn the_rebuild_keeps_the_reviewed_list() {
+        // The rebuild path is for a reply whose delimiters broke, not for an
+        // empty actions array (that parses without a repair).
+        let malformed = r#"{"actions":[{"action":"hold","coin":"BTCUSDT","take_profit_px":"110"}],"reviewed":["BTCUSDT"],"rationale":"x""#;
+        let rebuilt = rebuild_decision_json(malformed).expect("the fields are all present");
+        let decision = parse_candidate(&rebuilt).expect("valid after the rebuild");
+        assert_eq!(decision.reviewed, ["BTCUSDT"]);
+    }
 
     /// The same malformed shape `tests/brain.rs::repairs_extra_actions_bracket`
     /// already proves the brain recovers from. Reused verbatim so this test

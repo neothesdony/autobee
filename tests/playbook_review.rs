@@ -491,6 +491,7 @@ impl DecisionMaker for ShadowMaker {
 
     async fn decide_under(&self, _ctx: &ToolCtx<'_>, _playbook: &str) -> QueenDecision {
         QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![intent(Action::Close, None)],
             rationale: "candidate".into(),
         }

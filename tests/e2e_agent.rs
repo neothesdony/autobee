@@ -71,6 +71,7 @@ async fn e2e_open_lands_on_sim() {
             confidence: 0.6,
             evidence: vec!["market".into()],
         }],
+        reviewed: Vec::new(),
         rationale: "go".into(),
     };
 

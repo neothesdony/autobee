@@ -180,10 +180,12 @@ fn shadow_window_is_full_and_evaluates() {
 
     window.record(
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open.clone()],
             rationale: "open".into(),
         },
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open.clone()],
             rationale: "open".into(),
         },
@@ -191,10 +193,12 @@ fn shadow_window_is_full_and_evaluates() {
     );
     window.record(
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close.clone()],
             rationale: "close".into(),
         },
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close],
             rationale: "close".into(),
         },
@@ -381,10 +385,12 @@ fn shadow_replay_attributes_pnl_to_the_edge_that_earned_it() {
     let mut window = ShadowWindow::new(9, "candidate body", 2);
     window.record(
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open.clone()],
             rationale: "open".into(),
         },
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open.clone()],
             rationale: "open".into(),
         },
@@ -392,10 +398,12 @@ fn shadow_replay_attributes_pnl_to_the_edge_that_earned_it() {
     );
     window.record(
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close.clone()],
             rationale: "close".into(),
         },
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close],
             rationale: "close".into(),
         },
@@ -624,10 +632,12 @@ fn a_seeded_window_books_the_close_of_a_position_it_started_with() {
     let mut window = ShadowWindow::new(1, "body", 2).seeded_with(&start, 0);
     window.record(
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close],
             rationale: "close".into(),
         },
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![hold.clone()],
             rationale: "hold".into(),
         },
@@ -635,10 +645,12 @@ fn a_seeded_window_books_the_close_of_a_position_it_started_with() {
     );
     window.record(
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![hold.clone()],
             rationale: "hold".into(),
         },
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![hold],
             rationale: "hold".into(),
         },
@@ -679,10 +691,12 @@ fn the_replay_vetoes_the_close_the_live_floor_vetoes() {
     let mut window = ShadowWindow::new(1, "body", 2).with_floor(1.0, 8);
     window.record(
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open],
             rationale: "open".into(),
         },
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![hold.clone()],
             rationale: "hold".into(),
         },
@@ -690,10 +704,12 @@ fn the_replay_vetoes_the_close_the_live_floor_vetoes() {
     );
     window.record(
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close],
             rationale: "exit".into(),
         },
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![hold],
             rationale: "hold".into(),
         },
@@ -763,10 +779,12 @@ fn a_stop_on_a_position_that_is_not_a_lot_multiple_still_clears_it() {
         .seeded_with(&start, 1);
     window.record(
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![hold.clone()],
             rationale: "hold".into(),
         },
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![hold],
             rationale: "hold".into(),
         },
@@ -820,10 +838,12 @@ fn a_coin_first_traded_inside_the_window_is_stepped_like_paper() {
     window.learn_lots(&LotVenue, &["BTCUSDT".to_string()]);
     window.record(
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open],
             rationale: "open".into(),
         },
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![],
             rationale: "hold".into(),
         },
@@ -865,10 +885,12 @@ fn a_stop_on_a_seeded_position_keeps_the_edge_that_opened_it() {
         .seeded_with(&start, 1);
     window.record(
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![hold.clone()],
             rationale: "hold".into(),
         },
         &QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![hold],
             rationale: "hold".into(),
         },

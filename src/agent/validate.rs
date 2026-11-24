@@ -30,6 +30,7 @@ pub fn schema_validate_with_drops(
     let (kept, mut dropped) = partition_actions(&decision);
     let (kept, invalid) = partition_invalid(&QueenDecision {
         actions: kept,
+        reviewed: Vec::new(),
         rationale: String::new(),
     });
     dropped.extend(invalid);
@@ -39,6 +40,7 @@ pub fn schema_validate_with_drops(
     Ok((
         QueenDecision {
             actions: kept,
+            reviewed: decision.reviewed,
             rationale: decision.rationale,
         },
         dropped,

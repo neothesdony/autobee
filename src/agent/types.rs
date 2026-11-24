@@ -69,6 +69,12 @@ pub enum Action {
 pub struct QueenDecision {
     #[serde(default)]
     pub actions: Vec<QueenIntent>,
+    /// The card coins this decision accounts for.
+    ///
+    /// A flat-book hold must name every card; the loop refuses once and asks
+    /// again when one is missing. An order is never gated by this list.
+    #[serde(default)]
+    pub reviewed: Vec<String>,
     #[serde(default)]
     pub rationale: String,
 }
@@ -77,6 +83,7 @@ impl QueenDecision {
     pub fn hold(reason: impl Into<String>) -> Self {
         Self {
             actions: Vec::new(),
+            reviewed: Vec::new(),
             rationale: reason.into(),
         }
     }

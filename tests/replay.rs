@@ -54,6 +54,7 @@ async fn run_once() -> (Vec<(i64, String, String)>, Vec<String>, String) {
     let sim = Arc::new(SimExecutor::new(marks.clone()));
 
     let decision = QueenDecision {
+        reviewed: Vec::new(),
         actions: vec![QueenIntent {
             action: Action::Open,
             coin: Some("BTCUSDT".into()),

@@ -386,6 +386,7 @@ async fn an_open_persists_the_stated_confidence() {
         memory.clone(),
         exec.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         })),
@@ -429,6 +430,7 @@ async fn an_advisory_card_is_not_a_code_veto() {
         memory.clone(),
         exec.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         })),
@@ -508,6 +510,7 @@ async fn a_physical_refusal_is_a_code_veto() {
         memory.clone(),
         exec.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         })),
@@ -523,6 +526,7 @@ async fn a_physical_refusal_is_a_code_veto() {
         memory.clone(),
         exec.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         })),
@@ -558,6 +562,7 @@ async fn a_code_veto_is_in_the_decision_ledger() {
         memory.clone(),
         exec.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         })),
@@ -594,6 +599,7 @@ async fn a_code_veto_is_published_to_the_live_feed() {
         memory.clone(),
         exec.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         })),
@@ -642,6 +648,7 @@ async fn a_physical_refusal_records_the_prices_it_was_judged_against() {
         memory.clone(),
         exec.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![wrong_side],
             rationale: "open".into(),
         })),

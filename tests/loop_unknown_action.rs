@@ -93,6 +93,7 @@ impl DecisionMaker for MixedMaker {
                     evidence: Vec::new(),
                 },
             ],
+            reviewed: vec!["BTCUSDT".into()],
             rationale: "mixed".into(),
         }
     }

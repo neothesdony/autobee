@@ -358,10 +358,12 @@ async fn open_upserts_thesis_and_close_closes_it() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let maker = QueueMaker(Mutex::new(VecDeque::from([
         QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         },
         QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close(50)],
             rationale: "close".into(),
         },
@@ -407,10 +409,12 @@ async fn a_close_is_attributed_and_scored_at_entry() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let maker = QueueMaker(Mutex::new(VecDeque::from([
         QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         },
         QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![QueenIntent {
                 edge_class: EdgeClass::MeanReversion,
                 confidence: 0.95,
@@ -455,6 +459,7 @@ async fn a_close_is_attributed_and_scored_at_entry() {
 async fn a_live_engine_refuses_new_risk_until_the_venue_book_is_known() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let maker = QueueMaker(Mutex::new(VecDeque::from([QueenDecision {
+        reviewed: Vec::new(),
         actions: vec![open(50)],
         rationale: "open".into(),
     }])));
@@ -498,10 +503,12 @@ async fn close_without_size_closes_the_full_position() {
     });
     let maker = QueueMaker(Mutex::new(VecDeque::from([
         QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         },
         QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![unpriced_close()],
             rationale: "close".into(),
         },
@@ -544,6 +551,7 @@ async fn close_without_position_is_rejected_and_not_recorded() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![unpriced_close()],
             rationale: "close".into(),
         })),
@@ -582,10 +590,12 @@ async fn evolution_promotes_a_better_candidate() {
     let maker = EvolvingMaker {
         cand: Mutex::new(VecDeque::from([
             QueenDecision {
+                reviewed: Vec::new(),
                 actions: vec![open(100)],
                 rationale: "open".into(),
             },
             QueenDecision {
+                reviewed: Vec::new(),
                 actions: vec![close(110)],
                 rationale: "close".into(),
             },
@@ -646,10 +656,12 @@ async fn a_queen_proposal_is_not_active_until_the_shadow_completes() {
     let maker = EvolvingMaker {
         cand: Mutex::new(VecDeque::from([
             QueenDecision {
+                reviewed: Vec::new(),
                 actions: vec![open(100)],
                 rationale: "open".into(),
             },
             QueenDecision {
+                reviewed: Vec::new(),
                 actions: vec![close(110)],
                 rationale: "close".into(),
             },
@@ -742,10 +754,12 @@ async fn a_degraded_calibration_still_reaches_the_proposal() {
     let maker = EvolvingMaker {
         cand: Mutex::new(VecDeque::from([
             QueenDecision {
+                reviewed: Vec::new(),
                 actions: vec![open(100)],
                 rationale: "open".into(),
             },
             QueenDecision {
+                reviewed: Vec::new(),
                 actions: vec![close(110)],
                 rationale: "close".into(),
             },
@@ -800,6 +814,7 @@ async fn evolution_does_not_repropose_after_restart() {
         Arc::new(NoopExec),
         Box::new(EvolvingMaker {
             cand: Mutex::new(VecDeque::from([QueenDecision {
+                reviewed: Vec::new(),
                 actions: vec![open(100)],
                 rationale: "open".into(),
             }])),
@@ -983,6 +998,7 @@ async fn a_hold_on_a_non_symbol_is_not_a_code_veto() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![hold],
             rationale: "hold the macro read".into(),
         })),
@@ -1012,6 +1028,7 @@ async fn decision_persisted_before_execute() {
         price: Decimal::from(100),
     });
     let decision = QueenDecision {
+        reviewed: Vec::new(),
         actions: vec![open(50)],
         rationale: "go".into(),
     };
@@ -1039,6 +1056,7 @@ async fn sequential_margin() {
         price: Decimal::from(100),
     });
     let decision = QueenDecision {
+        reviewed: Vec::new(),
         actions: vec![open(50), open(50)],
         rationale: "two".into(),
     };
@@ -1068,6 +1086,7 @@ async fn two_closes_place_one_order_and_leave_no_phantom() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![unpriced_close(), unpriced_close()],
             rationale: "close twice".into(),
         })),
@@ -1122,6 +1141,7 @@ async fn a_close_releases_margin_and_a_slot_for_the_next_open() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close(50), open_coin("ETHUSDT", 50)],
             rationale: "rotate".into(),
         })),
@@ -1196,6 +1216,7 @@ async fn a_trim_sizes_at_the_mark_after_the_decision_returns() {
         marks: queen.marks.clone(),
         mark: Decimal::from(200),
         decision: QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![trim(100)],
             rationale: "trim at the new mark".into(),
         },
@@ -1249,6 +1270,7 @@ async fn a_trim_records_partial_pnl_and_keeps_the_thesis() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![trim(600)],
             rationale: "bank half".into(),
         })),
@@ -1320,6 +1342,7 @@ async fn a_drawdown_during_the_turn_shrinks_the_margin() {
         marks: queen.marks.clone(),
         mark: Decimal::from(40),
         decision: QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open_coin("ETHUSDT", 400)],
             rationale: "size against last cycle's margin".into(),
         },
@@ -1374,6 +1397,7 @@ async fn an_exit_for_a_coin_the_guard_already_closed_is_not_a_veto() {
     queen.maker = Box::new(PositionGoneMaker {
         ledger: queen.ledger.clone(),
         decision: QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close(100)],
             rationale: "close the breached position".into(),
         },
@@ -1441,6 +1465,7 @@ async fn a_schema_rejection_still_refreshes_the_board() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![bad],
             rationale: "bad confidence".into(),
         })),
@@ -1502,6 +1527,7 @@ async fn hold_updates_protection_without_ordering() {
         price: Decimal::from(100),
     });
     let maker = FakeMaker(QueenDecision {
+        reviewed: Vec::new(),
         actions: vec![QueenIntent {
             action: Action::Hold,
             coin: Some("BTCUSDT".into()),
@@ -1559,6 +1585,7 @@ async fn open_stores_protection_on_the_position() {
         price: Decimal::from(100),
     });
     let maker = FakeMaker(QueenDecision {
+        reviewed: Vec::new(),
         actions: vec![QueenIntent {
             action: Action::Open,
             coin: Some("BTCUSDT".into()),
@@ -1721,6 +1748,7 @@ async fn neutral_evidence_advises_and_the_queens_open_lands() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         })),
@@ -1754,6 +1782,7 @@ async fn close_executes_under_neutral_evidence() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close(50)],
             rationale: "exit".into(),
         })),
@@ -1810,6 +1839,7 @@ async fn close_works_without_a_mark() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![unpriced_close()],
             rationale: "exit".into(),
         })),
@@ -1922,6 +1952,7 @@ async fn a_hold_card_does_not_veto_the_queens_open() {
     let mut queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "I disagree with the card".into(),
         })),
@@ -1963,6 +1994,7 @@ async fn a_failing_judge_does_not_change_the_verdict() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(100)],
             rationale: "oversold".into(),
         })),
@@ -2001,6 +2033,7 @@ async fn the_judge_does_not_rewrite_the_queens_edge_class() {
         price: Decimal::from(100),
     });
     let maker = FakeMaker(QueenDecision {
+        reviewed: Vec::new(),
         actions: vec![QueenIntent {
             edge_class: EdgeClass::MeanReversion,
             ..open(50)
@@ -2050,6 +2083,7 @@ async fn an_add_on_an_unheld_coin_cannot_exceed_the_position_cap() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![add_coin("ETHUSDT", 50)],
             rationale: "add".into(),
         })),
@@ -2116,6 +2150,7 @@ async fn an_unchanged_protection_hold_writes_one_row() {
         price: Decimal::from(100),
     });
     let hold = QueenDecision {
+        reviewed: Vec::new(),
         actions: vec![QueenIntent {
             action: Action::Hold,
             coin: Some("BTCUSDT".into()),
@@ -2183,6 +2218,7 @@ async fn the_2026_11_04_hype_protection_change_is_refused() {
         price: Decimal::new(837, 1),
     });
     let decision = QueenDecision {
+        reviewed: Vec::new(),
         actions: vec![QueenIntent {
             action: Action::Hold,
             coin: Some("HYPEUSDT".into()),
@@ -2292,6 +2328,7 @@ impl Executor for RefusingProtection {
 async fn a_refused_venue_protection_is_journaled_not_hidden() {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let hold = QueenDecision {
+        reviewed: Vec::new(),
         actions: vec![QueenIntent {
             action: Action::Hold,
             coin: Some("BTCUSDT".into()),
@@ -2383,6 +2420,7 @@ async fn an_unpriced_fill_is_not_booked_and_is_journalled_as_unbooked() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         })),
@@ -2562,6 +2600,7 @@ async fn close_fixture(fill: Option<VenueFill>) -> (Arc<Memory>, QueenLoop, Arc<
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close(1)],
             rationale: "x".into(),
         })),
@@ -3267,6 +3306,7 @@ fn missing_range_cycle() -> (Arc<Memory>, Arc<RecordingExec>, QueenLoop) {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "long".into(),
         })),
@@ -3339,6 +3379,7 @@ async fn a_zero_hit_record_still_gets_the_full_cap() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(60)],
             rationale: "x".into(),
         })),
@@ -3379,6 +3420,7 @@ async fn a_winning_record_keeps_the_full_risk_cap() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(75)],
             rationale: "x".into(),
         })),
@@ -3433,6 +3475,7 @@ async fn a_losing_live_record_still_gets_the_full_cap() {
     let queen = build(
         live.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(60)],
             rationale: "x".into(),
         })),
@@ -3464,6 +3507,7 @@ async fn a_winning_live_record_keeps_the_full_cap() {
     let queen = build(
         live.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(75)],
             rationale: "x".into(),
         })),
@@ -3497,6 +3541,7 @@ async fn paper_losses_cannot_halve_a_cap_with_no_live_record() {
     let queen = build(
         live.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(75)],
             rationale: "x".into(),
         })),
@@ -3532,6 +3577,7 @@ async fn an_add_can_exceed_the_old_one_percent_on_one_coin() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(60), add],
             rationale: "stack".into(),
         })),
@@ -3580,6 +3626,7 @@ async fn an_invalid_open_does_not_block_a_risk_reducing_close() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close(1), bad],
             rationale: "reduce".into(),
         })),
@@ -3663,6 +3710,7 @@ async fn a_close_without_a_thesis_is_attributed_to_other() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![exit],
             rationale: "close".into(),
         })),
@@ -3820,6 +3868,7 @@ async fn a_generic_close_failure_does_not_book_an_old_fill() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close(1)],
             rationale: "x".into(),
         })),
@@ -3864,10 +3913,12 @@ async fn exit_cycle(
     });
     let maker = QueueMaker(Mutex::new(VecDeque::from([
         QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         },
         QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![intent],
             rationale: "exit".into(),
         },
@@ -4152,6 +4203,7 @@ async fn correlation_loop(
         memory,
         exec,
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "long".into(),
         })),
@@ -4384,6 +4436,7 @@ async fn an_open_fetches_a_missing_mark() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open_coin("ETHUSDT", 10)],
             rationale: "x".into(),
         })),
@@ -4413,6 +4466,7 @@ async fn an_open_without_a_mark_is_missing_mark() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open_coin("ETHUSDT", 10)],
             rationale: "x".into(),
         })),
@@ -4448,6 +4502,7 @@ async fn risk_above_the_old_cap_is_executed() {
     let queen = build(
         memory.clone(),
         Box::new(FakeMaker(QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(110)],
             rationale: "x".into(),
         })),
@@ -4612,10 +4667,12 @@ async fn a_close_without_a_thesis_is_still_held_to_the_floor() {
     });
     let maker = QueueMaker(Mutex::new(VecDeque::from([
         QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![open(50)],
             rationale: "open".into(),
         },
         QueenDecision {
+            reviewed: Vec::new(),
             actions: vec![close(50)],
             rationale: "exit".into(),
         },

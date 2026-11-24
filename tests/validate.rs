@@ -271,3 +271,15 @@ fn the_schema_layer_reports_the_actions_it_dropped() {
         "the drop must be reported, not swallowed: {dropped:?}"
     );
 }
+
+#[test]
+fn validation_preserves_the_reviewed_list() {
+    let raw = json!({
+        "actions": [],
+        "reviewed": ["BTCUSDT", "ETHUSDT"],
+        "rationale": "board read"
+    });
+    let (decision, dropped) = schema_validate_with_drops(raw).unwrap();
+    assert!(dropped.is_empty());
+    assert_eq!(decision.reviewed, ["BTCUSDT", "ETHUSDT"]);
+}

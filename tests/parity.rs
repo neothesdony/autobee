@@ -30,6 +30,7 @@ fn replay_reproduces_decisions() {
         QueenDecision::hold("b"),
         QueenDecision {
             actions: Vec::new(),
+            reviewed: Vec::new(),
             rationale: "c".into(),
         },
     ];
