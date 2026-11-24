@@ -540,6 +540,49 @@ impl QueenLoop {
     /// A coin whose 1h structure is still making lower lows gets the veto
     /// reading instead of the reclaim, because the playbook refuses a new long
     /// against that structure even when the 15m tape looks good.
+    /// The 1m/5m entry trigger for one coin, as a card reading.
+    ///
+    /// A side the venue cannot read contributes no keys, so the card renders
+    /// `?` rather than a default pair. This is read before the 1h structure so
+    /// a dead window or a lower-low run cannot leave a card without its
+    /// trigger.
+    async fn trigger_reading(&self, market: &dyn MarketApi, coin: &str, now: i64) -> Reading {
+        const TRIGGER_BARS: usize = 120;
+        let (one, five) = tokio::join!(
+            market.candles(coin, "1m", TRIGGER_BARS),
+            market.candles(coin, "5m", TRIGGER_BARS)
+        );
+        let mut numbers = HashMap::new();
+        let mut unreadable = Vec::new();
+        for (tf, candles) in [("1m", one), ("5m", five)] {
+            match candles {
+                Ok(candles) => match crate::agent::tools::trigger_from(&candles, tf, now) {
+                    Some(trigger) => {
+                        numbers.insert(format!("pair_{tf}"), if trigger.up { 1.0 } else { 0.0 });
+                        if let Some(age) = trigger.cross_age {
+                            numbers.insert(format!("cross_age_{tf}"), age as f64);
+                        }
+                        if let Some(atr) = trigger.atr_pct {
+                            numbers.insert(format!("atr_{tf}_pct"), atr);
+                        }
+                    }
+                    None => unreadable.push(format!("{tf}: short series")),
+                },
+                Err(err) => unreadable.push(format!("{tf}: {err}")),
+            }
+        }
+        Reading {
+            name: "trigger".into(),
+            findings: if unreadable.is_empty() {
+                "1m/5m trigger read".to_string()
+            } else {
+                format!("trigger unreadable: {}", unreadable.join("; "))
+            },
+            numbers,
+            coin: coin.to_string(),
+        }
+    }
+
     pub(crate) async fn structure_readings(
         &self,
         coins: &[String],
@@ -551,6 +594,7 @@ impl QueenLoop {
         };
         let mut out = Vec::new();
         for coin in coins {
+            out.push(self.trigger_reading(market, coin, now).await);
             let hourly = match market
                 .candles(coin, "1h", crate::market::indicators::RANGE_POSITION_BARS)
                 .await

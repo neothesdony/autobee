@@ -4681,3 +4681,114 @@ async fn a_full_window_restored_from_a_crash_is_judged_not_frozen() {
         "the verdict is journalled"
     );
 }
+
+/// A market that serves a falling-then-rising series on every interval, so the
+/// 1m/5m trigger has a real cross to read. `fail_1m` models an unreadable fast
+/// series.
+struct TriggerMarket {
+    fail_1m: bool,
+}
+
+#[async_trait]
+impl MarketApi for TriggerMarket {
+    async fn candles(
+        &self,
+        _symbol: &str,
+        interval: &str,
+        _limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        if interval == "1m" && self.fail_1m {
+            return Err(ExchangeError::Other("1m feed down".into()));
+        }
+        let bar = match interval {
+            "1m" => 60_000,
+            "5m" => 300_000,
+            "15m" => 900_000,
+            _ => 3_600_000,
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut closes: Vec<i64> = (0..20).map(|i| 100 - i).collect();
+        closes.extend((0..20).map(|i| 80 + i));
+        let n = i64::try_from(closes.len()).unwrap_or(i64::MAX);
+        Ok(closes
+            .iter()
+            .enumerate()
+            .map(|(i, close)| Candle {
+                open_time: now - (n - i64::try_from(i).unwrap_or(0) + 1) * bar,
+                open: Decimal::from(*close),
+                high: Decimal::from(*close + 1),
+                low: Decimal::from(*close - 1),
+                close: Decimal::from(*close),
+                volume: Decimal::from(100),
+                quote_volume: Decimal::ZERO,
+                taker_buy_quote_volume: Decimal::ZERO,
+            })
+            .collect())
+    }
+
+    async fn instruments(&self) -> Result<Vec<Instrument>, ExchangeError> {
+        Ok(Vec::new())
+    }
+
+    async fn funding(&self, _symbol: &str) -> Result<Funding, ExchangeError> {
+        Ok(Funding {
+            rate: Decimal::ZERO,
+        })
+    }
+
+    async fn open_interest(&self, _symbol: &str) -> Result<Decimal, ExchangeError> {
+        Ok(Decimal::ZERO)
+    }
+
+    async fn ticker(&self, _symbol: &str) -> Result<Ticker, ExchangeError> {
+        Ok(Ticker {
+            last: Decimal::from(100),
+            mark: Some(Decimal::from(100)),
+        })
+    }
+}
+
+async fn trigger_card(market: TriggerMarket) -> autobees::agent::recommend::RecommendationCard {
+    let captured: Arc<Mutex<Vec<autobees::agent::recommend::RecommendationCard>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let queen = QueenLoop::new(
+        Arc::new(Memory::in_memory().unwrap()),
+        Arc::new(NoopExec),
+        Box::new(CaptureCardsMaker {
+            cards: captured.clone(),
+        }),
+        LoopConfig {
+            agent_enabled: true,
+            watchlist: vec!["BTCUSDT".into()],
+            ..LoopConfig::default()
+        },
+    )
+    .with_market(Arc::new(market));
+    let _ = queen.cycle(&StubVenue, Decimal::from(1_000)).await;
+    let cards = captured.lock().unwrap();
+    cards
+        .iter()
+        .find(|card| card.coin == "BTCUSDT")
+        .expect("a card for the watched coin")
+        .clone()
+}
+
+#[tokio::test]
+async fn the_card_carries_the_trigger_the_structure_pass_read() {
+    let btc = trigger_card(TriggerMarket { fail_1m: false }).await;
+    assert_eq!(btc.readings.pair_1m, Some(true), "the fixture finishes rising");
+    assert!(
+        btc.readings.cross_age_1m.is_some(),
+        "the fixture crossed inside the window"
+    );
+    assert!(btc.readings.pair_5m.is_some());
+    assert!(btc.readings.atr_1m_pct.is_some_and(|pct| pct > 0.0));
+}
+
+#[tokio::test]
+async fn an_unreadable_1m_leaves_the_5m_on_the_card() {
+    let btc = trigger_card(TriggerMarket { fail_1m: true }).await;
+    assert_eq!(btc.readings.pair_1m, None);
+    assert!(btc.readings.pair_5m.is_some(), "the readable side stays");
+    assert!(btc.readings.cross_age_5m.is_some());
+}
