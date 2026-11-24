@@ -431,3 +431,32 @@ fn the_hold_card_is_the_whole_board_line() {
     assert!(line.contains("no closed"), "{line}");
     assert!(!line.contains("why:"), "{line}");
 }
+
+#[test]
+fn the_card_prints_the_trigger_it_was_given() {
+    let readings = vec![memo(
+        "trigger",
+        "BTCUSDT",
+        &[
+            ("pair_1m", 1.0),
+            ("cross_age_1m", 2.0),
+            ("atr_1m_pct", 0.11),
+            ("pair_5m", 1.0),
+            ("cross_age_5m", 7.0),
+            ("atr_5m_pct", 0.31),
+        ],
+    )];
+    let card = build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &readings, &[], &[], 0.35).remove(0);
+    let line = render(std::slice::from_ref(&card));
+    assert!(line.contains("1m up age 2 atr 0.11%"), "{line}");
+    assert!(line.contains("5m up age 7 atr 0.31%"), "{line}");
+}
+
+#[test]
+fn an_unread_trigger_renders_unknown() {
+    let readings = vec![memo("trigger", "BTCUSDT", &[("pair_5m", 0.0)])];
+    let card = build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &readings, &[], &[], 0.35).remove(0);
+    let line = render(std::slice::from_ref(&card));
+    assert!(line.contains("1m ? age ? atr ?%"), "{line}");
+    assert!(line.contains("5m down age ? atr ?%"), "{line}");
+}

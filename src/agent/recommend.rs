@@ -73,6 +73,16 @@ pub struct Readings {
     pub volume_ratio_bars: usize,
     pub atr_15m_pct: Option<f64>,
     pub funding: Option<f64>,
+    /// The entry trigger the playbook times with, on completed 1m bars:
+    /// `ema10` above `ema30` is `true` (up), and `cross_age_1m` is the number
+    /// of completed bars since the pair last crossed.
+    pub pair_1m: Option<bool>,
+    pub cross_age_1m: Option<f64>,
+    pub atr_1m_pct: Option<f64>,
+    /// The same trigger one rung up, on completed 5m bars.
+    pub pair_5m: Option<bool>,
+    pub cross_age_5m: Option<f64>,
+    pub atr_5m_pct: Option<f64>,
     /// What the code reads as the setup: `+1` washed out (long), `-1`
     /// overbought (short), `0` neither.
     pub setup_code: Option<f64>,
@@ -209,6 +219,12 @@ fn build_card(
         ),
     };
     let code_setup = setup_code(row.rsi_1h, range_pos_1h);
+    let pair_1m = number(readings, coin, "trigger", "pair_1m").map(|value| value > 0.0);
+    let cross_age_1m = number(readings, coin, "trigger", "cross_age_1m");
+    let atr_1m_pct = number(readings, coin, "trigger", "atr_1m_pct");
+    let pair_5m = number(readings, coin, "trigger", "pair_5m").map(|value| value > 0.0);
+    let cross_age_5m = number(readings, coin, "trigger", "cross_age_5m");
+    let atr_5m_pct = number(readings, coin, "trigger", "atr_5m_pct");
 
     let readings = Readings {
         last: Some(row.last),
@@ -224,6 +240,12 @@ fn build_card(
         volume_ratio_bars,
         atr_15m_pct: row.atr_15m_pct,
         funding: row.funding,
+        pair_1m,
+        cross_age_1m,
+        atr_1m_pct,
+        pair_5m,
+        cross_age_5m,
+        atr_5m_pct,
         setup_code: code_setup,
     };
 
@@ -299,6 +321,15 @@ fn count(value: Option<f64>) -> String {
     value.map_or_else(|| "?".to_string(), |v| format!("{}", v.round() as i64))
 }
 
+/// `up` when `ema10` is above `ema30`, `down` below, `?` when unread.
+fn pair_label(pair: Option<bool>) -> &'static str {
+    match pair {
+        Some(true) => "up",
+        Some(false) => "down",
+        None => "?",
+    }
+}
+
 /// `1h`, or `45m` when the horizon is not a whole number of hours.
 fn horizon_label() -> String {
     let minutes = crate::agent::labels::DIRECTION_HORIZON_MINUTES;
@@ -350,6 +381,7 @@ fn compact_line(card: &RecommendationCard) -> String {
         "{} | Laya {} ({}) \
          | 1h rsi {} range {}/{} slope {} lower_lows {} \
          | 15m rsi {} hl {} vol {}/{} reclaim {} setup {} atr {}% \
+         | 1m {} age {} atr {}% | 5m {} age {} atr {}% \
          | {} | {}{}",
         card.coin,
         side,
@@ -366,6 +398,12 @@ fn compact_line(card: &RecommendationCard) -> String {
         reclaim_label(readings.reclaim),
         code_setup(readings.setup_code),
         hundredths(readings.atr_15m_pct),
+        pair_label(readings.pair_1m),
+        count(readings.cross_age_1m),
+        hundredths(readings.atr_1m_pct),
+        pair_label(readings.pair_5m),
+        count(readings.cross_age_5m),
+        hundredths(readings.atr_5m_pct),
         class_summary(&card.class_stats),
         cost_label(card),
         ""
