@@ -27,3 +27,4 @@ pub mod redact;
 pub mod replay;
 pub mod server;
 pub mod snapshot;
+pub mod strategy;
