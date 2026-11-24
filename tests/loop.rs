@@ -335,6 +335,7 @@ async fn the_cycle_reports_its_board_and_the_coins_it_read() {
         coverage: Coverage {
             cards: 99,
             coins: vec!["BTCUSDT".into(), "ETHUSDT".into()],
+            reviewed: Vec::new(),
         },
     };
     let queen = build(memory, Box::new(maker), Arc::new(NoopExec), true);
@@ -4848,4 +4849,208 @@ async fn an_unreadable_1m_leaves_the_5m_on_the_card() {
     assert_eq!(btc.readings.pair_1m, None);
     assert!(btc.readings.pair_5m.is_some(), "the readable side stays");
     assert!(btc.readings.cross_age_5m.is_some());
+}
+
+/// A maker that queues decisions and records the coverage re-asks.
+struct NudgeMaker {
+    decisions: Mutex<VecDeque<QueenDecision>>,
+    nudges: Arc<Mutex<Vec<String>>>,
+    decided: Arc<std::sync::atomic::AtomicUsize>,
+    nudge_calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl NudgeMaker {
+    fn next(&self) -> QueenDecision {
+        self.decisions.lock().unwrap().pop_front().expect("queued")
+    }
+}
+
+#[async_trait]
+impl DecisionMaker for NudgeMaker {
+    async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
+        self.decided
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.next()
+    }
+
+    async fn decide_with(
+        &self,
+        _ctx: &ToolCtx<'_>,
+        _cards: &[autobees::agent::recommend::RecommendationCard],
+    ) -> QueenDecision {
+        self.decided
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.next()
+    }
+
+    async fn decide_with_nudge(
+        &self,
+        _ctx: &ToolCtx<'_>,
+        _cards: &[autobees::agent::recommend::RecommendationCard],
+        nudge: &str,
+    ) -> QueenDecision {
+        self.nudge_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.nudges.lock().unwrap().push(nudge.to_string());
+        self.next()
+    }
+}
+
+struct NudgeHarness {
+    queen: QueenLoop,
+    nudges: Arc<Mutex<Vec<String>>>,
+    decided: Arc<std::sync::atomic::AtomicUsize>,
+    nudge_calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+fn nudge_harness(memory: &Arc<Memory>, decisions: Vec<QueenDecision>) -> NudgeHarness {
+    let nudges = Arc::new(Mutex::new(Vec::new()));
+    let decided = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let nudge_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let maker = NudgeMaker {
+        decisions: Mutex::new(VecDeque::from(decisions)),
+        nudges: nudges.clone(),
+        decided: decided.clone(),
+        nudge_calls: nudge_calls.clone(),
+    };
+    let queen = QueenLoop::new(
+        memory.clone(),
+        Arc::new(NoopExec),
+        Box::new(maker),
+        LoopConfig {
+            agent_enabled: true,
+            watchlist: vec!["BTCUSDT".into()],
+            ..LoopConfig::default()
+        },
+    )
+    .with_market(Arc::new(StructureMarket {
+        lower_lows: false,
+        reclaim: false,
+        breakdown: false,
+        fail_15m: false,
+    }));
+    NudgeHarness {
+        queen,
+        nudges,
+        decided,
+        nudge_calls,
+    }
+}
+
+#[tokio::test]
+async fn a_flat_hold_with_unread_cards_is_asked_once() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let harness = nudge_harness(
+        &memory,
+        vec![
+            serde_json::from_str(r#"{"actions":[],"rationale":"x"}"#).unwrap(),
+            serde_json::from_str(r#"{"actions":[],"reviewed":["BTCUSDT"],"rationale":"x"}"#)
+                .unwrap(),
+        ],
+    );
+    harness
+        .queen
+        .cycle(&StubVenue, Decimal::from(1_000))
+        .await;
+    assert_eq!(
+        harness
+            .decided
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        harness
+            .nudge_calls
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    let nudges = harness.nudges.lock().unwrap();
+    assert!(nudges[0].contains("BTCUSDT"), "{:?}", *nudges);
+}
+
+#[tokio::test]
+async fn a_second_shortfall_persists_and_journals_coverage_gap() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let harness = nudge_harness(
+        &memory,
+        vec![
+            serde_json::from_str(r#"{"actions":[],"rationale":"x"}"#).unwrap(),
+            serde_json::from_str(r#"{"actions":[],"rationale":"still x"}"#).unwrap(),
+        ],
+    );
+    harness
+        .queen
+        .cycle(&StubVenue, Decimal::from(1_000))
+        .await;
+    assert_eq!(
+        harness
+            .nudge_calls
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "one re-ask, never a loop"
+    );
+    let gaps = memory.recent_journal(10, Some("coverage")).unwrap();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(gaps[0].text.starts_with("coverage-gap:"), "{:?}", gaps[0]);
+}
+
+#[tokio::test]
+async fn an_open_with_unread_cards_is_not_asked_again() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let harness = nudge_harness(
+        &memory,
+        vec![serde_json::from_str(
+            r#"{"actions":[{"action":"open","coin":"BTCUSDT","side":"long","size_usd":"100","leverage":2,"stop_px":"95","edge_class":"trend","thesis":"t","invalidation":"i","confidence":0.6}],"rationale":"x"}"#,
+        )
+        .unwrap()],
+    );
+    harness
+        .queen
+        .cycle(&StubVenue, Decimal::from(1_000))
+        .await;
+    assert_eq!(
+        harness
+            .nudge_calls
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "an order is never gated by coverage"
+    );
+}
+
+#[tokio::test]
+async fn a_held_book_is_not_asked_again() {
+    let memory = Arc::new(Memory::in_memory().unwrap());
+    let harness = nudge_harness(
+        &memory,
+        vec![serde_json::from_str(r#"{"actions":[],"rationale":"x"}"#).unwrap()],
+    );
+    harness.queen.ledger.write().await.positions.insert(
+        "BTCUSDT".into(),
+        autobees::ledger::Position {
+            symbol: "BTCUSDT".into(),
+            side: Side::Long,
+            qty: Decimal::ONE,
+            entry: Decimal::from(82_700),
+            leverage: 5.0,
+            stop_px: None,
+            take_profit_px: None,
+        },
+    );
+    harness
+        .queen
+        .marks
+        .write()
+        .await
+        .insert("BTCUSDT".into(), Decimal::from(82_700));
+    harness
+        .queen
+        .cycle(&StubVenue, Decimal::from(10_000))
+        .await;
+    assert_eq!(
+        harness
+            .nudge_calls
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "a held book is the guard's, not the coverage gate's"
+    );
 }

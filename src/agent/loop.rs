@@ -69,6 +69,18 @@ pub trait DecisionMaker: Send + Sync {
         self.decide(ctx).await
     }
 
+    /// Decide again with a correction appended to the system prompt. Used once
+    /// when a flat-book hold leaves a card unread. The default ignores the
+    /// nudge, so non-LLM makers stay inert.
+    async fn decide_with_nudge(
+        &self,
+        ctx: &ToolCtx<'_>,
+        cards: &[crate::agent::recommend::RecommendationCard],
+        _nudge: &str,
+    ) -> QueenDecision {
+        self.decide_with(ctx, cards).await
+    }
+
     /// What the last `decide*` call examined. The default reports nothing,
     /// which is honest for a maker that reads no tools. A maker that does
     /// read tools reports the coins it asked about, so the cycle row can show
@@ -560,7 +572,9 @@ impl QueenLoop {
                     Some(trigger) => {
                         numbers.insert(format!("pair_{tf}"), if trigger.up { 1.0 } else { 0.0 });
                         if let Some(age) = trigger.cross_age {
-                            numbers.insert(format!("cross_age_{tf}"), age as f64);
+                            if let Ok(age) = u32::try_from(age) {
+                                numbers.insert(format!("cross_age_{tf}"), f64::from(age));
+                            }
                         }
                         if let Some(atr) = trigger.atr_pct {
                             numbers.insert(format!("atr_{tf}_pct"), atr);
@@ -1105,6 +1119,8 @@ impl QueenLoop {
             "recommendation board built"
         );
 
+        let card_coins: Vec<String> = cards.iter().map(|card| card.coin.clone()).collect();
+        let mut retried_coverage = false;
         let mut decision = {
             let ctx = ToolCtx {
                 memory: &self.memory,
@@ -1122,11 +1138,23 @@ impl QueenLoop {
                 gate,
                 now_ms,
             };
-            self.maker.decide_with(&ctx, &cards).await
+            let mut decision = self.maker.decide_with(&ctx, &cards).await;
+            // A flat-book hold must account for every card. One refusal, then
+            // the turn proceeds whatever it says; an order is never gated.
+            if let Some(nudge) = coverage_nudge(&decision, &card_coins, !open_positions) {
+                tracing::debug!(
+                    cycle = round,
+                    missing = missing_reviewed(&decision.reviewed, &card_coins).len(),
+                    "coverage shortfall; asking once more"
+                );
+                decision = self.maker.decide_with_nudge(&ctx, &cards, &nudge).await;
+                retried_coverage = true;
+            }
+            decision
         };
-        // The board was shown; the coins are what the maker actually read.
-        // Recorded together so a turn that saw ten cards and read one is a
-        // number on the row, not an inference from its prose.
+        // The board was shown; the coins are what the maker actually read, and
+        // the cards the decision accounted for.
+        let gap = missing_reviewed(&decision.reviewed, &card_coins);
         {
             let mut coverage = self
                 .last_coverage
@@ -1134,6 +1162,24 @@ impl QueenLoop {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             coverage.cards = cards.len();
             coverage.coins = self.maker.last_coverage().coins;
+            coverage.reviewed.clone_from(&decision.reviewed);
+        }
+        tracing::debug!(
+            cycle = round,
+            reviewed = decision.reviewed.len(),
+            gap = gap.len(),
+            "board coverage"
+        );
+        if retried_coverage && !gap.is_empty() {
+            let text = format!("coverage-gap: unread={}", gap.join(","));
+            let _ = self
+                .memory
+                .append_journal("hold", None, &text, "coverage", None);
+            tracing::warn!(
+                cycle = round,
+                unread = ?gap,
+                "coverage shortfall persisted after the re-ask"
+            );
         }
         tracing::debug!(
             cycle = round,
@@ -2379,6 +2425,52 @@ fn engine_hold(decision: &QueenDecision) -> Option<&'static str> {
     }
 }
 
+/// The card coins a decision did not name.
+///
+/// A subset check: every card must appear, extras are ignored. Order follows
+/// the board so the nudge names coins in the order the Queen read them.
+#[must_use]
+pub(crate) fn missing_reviewed(reviewed: &[String], card_coins: &[String]) -> Vec<String> {
+    card_coins
+        .iter()
+        .filter(|coin| !reviewed.iter().any(|seen| seen == *coin))
+        .cloned()
+        .collect()
+}
+
+/// The one-shot coverage nudge for a flat-book, order-free hold.
+///
+/// `None` when the book is held, when any action changes it, or when every
+/// card is named. `Action::Unknown` is not `Hold`, so a malformed action never
+/// triggers a re-ask; the partition drops it instead.
+#[must_use]
+pub(crate) fn coverage_nudge(
+    decision: &QueenDecision,
+    card_coins: &[String],
+    flat: bool,
+) -> Option<String> {
+    if !flat {
+        return None;
+    }
+    if decision
+        .actions
+        .iter()
+        .any(|intent| intent.action != Action::Hold)
+    {
+        return None;
+    }
+    let missing = missing_reviewed(&decision.reviewed, card_coins);
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "COVERAGE: this hold did not account for {}. Every card must appear in \
+         `reviewed`. Return the final JSON again with `reviewed` naming every \
+         card coin, whether you open it or not.",
+        missing.join(", ")
+    ))
+}
+
 /// True when the watchlist sweep may write a coin's mark.
 ///
 /// A held coin is the guard's to mark while the guard runs: it reads the
@@ -2554,6 +2646,36 @@ mod tests {
 
         assert_eq!(engine_hold(&QueenDecision::hold("no edge")), None);
     }
+
+    #[test]
+    fn a_flat_hold_missing_a_card_gets_a_nudge_naming_it() {
+        let cards = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
+        let decision: QueenDecision =
+            serde_json::from_str(r#"{"actions":[],"reviewed":["BTCUSDT"],"rationale":"x"}"#)
+                .unwrap();
+        let nudge = coverage_nudge(&decision, &cards, true).expect("a shortfall");
+        assert!(nudge.contains("ETHUSDT"));
+        assert!(!nudge.contains("BTCUSDT"));
+    }
+
+    #[test]
+    fn an_order_an_unknown_action_or_a_held_book_is_never_nudged() {
+        let cards = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
+        let open: QueenDecision = serde_json::from_str(
+            r#"{"actions":[{"action":"open","coin":"BTCUSDT"}],"reviewed":[],"rationale":"x"}"#,
+        )
+        .unwrap();
+        assert!(coverage_nudge(&open, &cards, true).is_none());
+        let unknown: QueenDecision = serde_json::from_str(
+            r#"{"actions":[{"action":"wat","coin":"BTCUSDT"}],"reviewed":[],"rationale":"x"}"#,
+        )
+        .unwrap();
+        assert!(coverage_nudge(&unknown, &cards, true).is_none());
+        let hold: QueenDecision =
+            serde_json::from_str(r#"{"actions":[],"reviewed":[],"rationale":"x"}"#).unwrap();
+        assert!(coverage_nudge(&hold, &cards, false).is_none());
+    }
+
     /// Event-driven cycles must not move the review timer. If they do, a
     /// market that wakes the Queen every 15 minutes can starve the one review
     /// the perception gate is not allowed to veto.

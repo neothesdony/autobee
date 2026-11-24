@@ -1040,14 +1040,15 @@ fn trigger_series(interval: &str, closes: &[f64], now_ms: i64) -> Vec<Candle> {
         "5m" => 300_000,
         _ => 900_000,
     };
-    let n = closes.len() as i64;
+    let n = i64::try_from(closes.len()).unwrap_or(i64::MAX);
     closes
         .iter()
         .enumerate()
         .map(|(i, c)| {
             let close = Decimal::try_from(*c).unwrap();
+            let i = i64::try_from(i).unwrap_or(i64::MAX);
             Candle {
-                open_time: now_ms - (n - i as i64) * bar,
+                open_time: now_ms - (n - i) * bar,
                 open: close,
                 high: close + Decimal::ONE,
                 low: close - Decimal::ONE,
@@ -1063,8 +1064,8 @@ fn trigger_series(interval: &str, closes: &[f64], now_ms: i64) -> Vec<Candle> {
 #[test]
 fn the_trigger_reads_a_cross_on_completed_bars() {
     let now = 1_800_000_000_000;
-    let mut closes: Vec<f64> = (0..20).map(|i| 100.0 - i as f64).collect();
-    closes.extend((0..20).map(|i| 80.0 + i as f64));
+    let mut closes: Vec<f64> = (0..20).map(|i| 100.0 - f64::from(i)).collect();
+    closes.extend((0..20).map(|i| 80.0 + f64::from(i)));
     let trigger =
         autobees::agent::tools::trigger_from(&trigger_series("1m", &closes, now), "1m", now)
             .expect("full series");
@@ -1086,8 +1087,8 @@ fn a_short_trigger_series_is_unknown() {
 #[test]
 fn a_forming_bar_does_not_move_the_trigger() {
     let now = 1_800_000_000_000;
-    let mut closes: Vec<f64> = (0..20).map(|i| 100.0 - i as f64).collect();
-    closes.extend((0..20).map(|i| 80.0 + i as f64));
+    let mut closes: Vec<f64> = (0..20).map(|i| 100.0 - f64::from(i)).collect();
+    closes.extend((0..20).map(|i| 80.0 + f64::from(i)));
     let mut candles = trigger_series("1m", &closes, now);
     let before = autobees::agent::tools::trigger_from(&candles, "1m", now).expect("reading");
     candles.push(Candle {

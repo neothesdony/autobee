@@ -119,26 +119,17 @@ impl DecisionMaker for BrainMaker {
         ctx: &ToolCtx<'_>,
         cards: &[crate::agent::recommend::RecommendationCard],
     ) -> QueenDecision {
-        let pack = self.pack(ctx);
-        let cards_block = cards_block(cards);
-        let base = self.system_for(ctx);
-        let mut sections = vec![base];
-        if !pack.is_empty() {
-            sections.push(format!("MEMORY:\n{pack}"));
-        }
-        if !cards_block.is_empty() {
-            sections.push(cards_block.clone());
-        }
-        let system = sections.join("\n\n");
-        tracing::debug!(
-            target: crate::agent::brain::BRAIN_LOG_TARGET,
-            prompt_kind = "decide_with",
-            cards = cards.len(),
-            pack_chars = pack.chars().count(),
-            card_chars = cards_block.chars().count(),
-            system_chars = system.chars().count(),
-            "brain prompt assembled"
-        );
+        let system = self.system_with_cards(ctx, cards, None);
+        self.run_with_system(ctx, system).await
+    }
+
+    async fn decide_with_nudge(
+        &self,
+        ctx: &ToolCtx<'_>,
+        cards: &[crate::agent::recommend::RecommendationCard],
+        nudge: &str,
+    ) -> QueenDecision {
+        let system = self.system_with_cards(ctx, cards, Some(nudge));
         self.run_with_system(ctx, system).await
     }
 
@@ -207,6 +198,45 @@ impl BrainMaker {
         self.memory.context_pack(None, budget).unwrap_or_default()
     }
 
+    /// The decision prompt: the rules, the memory pack, the board, and an
+    /// optional correction. The nudge is the last section so it reads as the
+    /// newest instruction.
+    fn system_with_cards(
+        &self,
+        ctx: &ToolCtx<'_>,
+        cards: &[crate::agent::recommend::RecommendationCard],
+        extra: Option<&str>,
+    ) -> String {
+        let pack = self.pack(ctx);
+        let cards_block = cards_block(cards);
+        let base = self.system_for(ctx);
+        let mut sections = vec![base];
+        if !pack.is_empty() {
+            sections.push(format!("MEMORY:\n{pack}"));
+        }
+        if !cards_block.is_empty() {
+            sections.push(cards_block.clone());
+        }
+        if let Some(extra) = extra {
+            sections.push(extra.to_string());
+        }
+        let system = sections.join("\n\n");
+        tracing::debug!(
+            target: crate::agent::brain::BRAIN_LOG_TARGET,
+            prompt_kind = if extra.is_some() {
+                "decide_with_nudge"
+            } else {
+                "decide_with"
+            },
+            cards = cards.len(),
+            pack_chars = pack.chars().count(),
+            card_chars = cards_block.chars().count(),
+            system_chars = system.chars().count(),
+            "brain prompt assembled"
+        );
+        system
+    }
+
     async fn run_with_system(&self, ctx: &ToolCtx<'_>, system: String) -> QueenDecision {
         if self.spend.remaining() <= Decimal::ZERO {
             tracing::debug!(
@@ -263,7 +293,7 @@ const SYSTEM_TEMPLATE: &str = r#"You are the Queen, an autonomous trader on Bina
 OUTPUT
 Return ONLY one valid JSON object when you are done. Tool calls may come first;
 no prose, markdown, or text before or after the final object.
-Empty actions are valid: {"actions":[],"rationale":"..."}
+Empty actions are valid: {"actions":[],"reviewed":["BTCUSDT"],"rationale":"..."}
 Close every action object with } and add no trailing commas.
 
 SCHEMA
@@ -271,7 +301,8 @@ SCHEMA
 "size_usd":"<notional>","leverage":5,"stop_px":"90","take_profit_px":null,
 "edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
 "thesis":"one sentence naming the structure reading and the flow reading",
-"invalidation":"one sentence","confidence":0.6,"evidence":[]}],"rationale":"..."}
+"invalidation":"one sentence","confidence":0.6,"evidence":[]}],
+"reviewed":["BTCUSDT"],"rationale":"..."}
 
 PRECEDENCE
 The CORE RULES are the contract. The PLAYBOOK in MEMORY may add selection or
@@ -323,10 +354,11 @@ if you choose it, it goes, and only the order-integrity checks can refuse it.
 Your 15m read is one
 reading on the card, not a second opinion.
 6. Do not open a coin you already hold on the opposite side. Close it first.
-7. Scan the universe for edges beyond your holdings; do not concentrate in one
-   name when other coins offer a separate, stated edge. A macro "no edge" hold
-   must name the board rows you inspected: a conclusion drawn from one coin is
-   not a reading of the book.
+7. Scan the board before holding: the trigger is on the card (the 1m/5m
+   EMA10/30 pair, its cross age, and ATR14), so do not spend a tool call to
+   read it. Every card must be accounted for: return `reviewed` naming every
+   card coin, whether you open it or not. A conclusion drawn from one coin is not a reading of the book;
+   a flat-book hold that omits a card is refused once and asked again.
 8. Hold action: one hold with coin plus stop_px and/or take_profit_px, and no
    size_usd. A hold never opens a position. To change nothing, use empty actions.
 9. stop_px and take_profit_px are absolute prices, not percentages. On an open,
@@ -777,11 +809,19 @@ mod tests {
     fn the_system_prompt_demands_board_coverage_for_a_hold() {
         let system = system_prompt(false);
         assert!(
-            system.contains("must name the board rows you inspected"),
-            "a hold drawn from one coin must say so: {system}"
+            system.contains("\"reviewed\""),
+            "the schema names the reviewed list: {system}"
         );
         assert!(
-            system.contains("a conclusion drawn from one coin"),
+            system.contains("Every card must be accounted for"),
+            "the prompt must require every card: {system}"
+        );
+        assert!(
+            system.contains("the trigger is on the card"),
+            "the prompt must point at the card trigger: {system}"
+        );
+        assert!(
+            system.contains("conclusion drawn from one coin is not a reading of the book"),
             "the prompt must say why one coin is not the book: {system}"
         );
     }

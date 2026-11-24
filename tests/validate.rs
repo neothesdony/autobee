@@ -280,6 +280,6 @@ fn validation_preserves_the_reviewed_list() {
         "rationale": "board read"
     });
     let (decision, dropped) = schema_validate_with_drops(raw).unwrap();
-    assert!(dropped.is_empty());
+    assert_eq!(dropped.len(), 0);
     assert_eq!(decision.reviewed, ["BTCUSDT", "ETHUSDT"]);
 }

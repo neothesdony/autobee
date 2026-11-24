@@ -89,19 +89,21 @@ impl QueenDecision {
     }
 }
 
-/// What one decision turn examined: the board it was shown and the coins it
-/// asked a tool about.
+/// What one decision turn examined: the board it was shown, the coins it asked
+/// a tool about, and the cards its decision accounted for.
 ///
-/// Telemetry only. It says how much of the board a turn actually read, so a
-/// cycle that saw ten cards and read one coin is visible instead of inferred
-/// from the rationale. Nothing in the execution path reads it, and a maker
-/// that does not track coverage reports the empty default honestly.
+/// `cards` and `coins` are telemetry: a cycle that saw ten cards and read one
+/// coin is visible instead of inferred from the rationale. `reviewed` is the
+/// hold gate's accounting: a flat-book, order-free hold must name every card,
+/// and the loop refuses it once when one is missing. An order is never gated.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Coverage {
     /// Recommendation cards the turn was shown.
     pub cards: usize,
     /// Distinct coins the turn asked a tool about, in first-seen order.
     pub coins: Vec<String>,
+    /// The card coins the decision named in `reviewed`.
+    pub reviewed: Vec<String>,
 }
 
 impl Coverage {

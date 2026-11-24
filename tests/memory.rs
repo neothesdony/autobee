@@ -582,6 +582,7 @@ fn a_cycle_cost_row_round_trips() {
             &Coverage {
                 cards: 10,
                 coins: vec!["BTCUSDT".into()],
+                reviewed: vec!["BTCUSDT".into()],
             },
         )
         .unwrap();
