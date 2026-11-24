@@ -175,10 +175,11 @@ impl BinanceExecutor {
                     // The url is part of the message because a transport
                     // failure is often the base itself being wrong, and the
                     // client's own text ("builder error") names nothing.
+                    let text = failure_text(&err);
                     return Err(if err.is_timeout() {
-                        ExchangeError::Timeout(format!("GET {url}: {err}"))
+                        ExchangeError::Timeout(format!("GET {url}: {text}"))
                     } else {
-                        ExchangeError::Other(format!("GET {url}: {err}"))
+                        ExchangeError::Other(format!("GET {url}: {text}"))
                     });
                 }
             }
@@ -225,16 +226,22 @@ impl BinanceExecutor {
         let resp = match request.header("X-MBX-APIKEY", &self.api_key).send().await {
             Ok(resp) => resp,
             Err(err) => {
+                let text = failure_text(&err);
                 tracing::debug!(
                     method = ?method,
                     path,
-                    error = %err,
+                    error = %text,
                     "venue transport failure"
                 );
                 // Name the method and the url: the client's own text for a bad
                 // base or a bad header is just "builder error", which points at
-                // nothing.
-                return Err(ExchangeError::Transport(format!("{method:?} {url}: {err}")));
+                // nothing. A connect timeout is named a timeout — the venue did
+                // not answer, which is not the same fact as a refusal.
+                return Err(if err.is_timeout() {
+                    ExchangeError::Timeout(format!("{method:?} {url}: {text}"))
+                } else {
+                    ExchangeError::Transport(format!("{method:?} {url}: {text}"))
+                });
             }
         };
         let status = resp.status();
@@ -579,7 +586,7 @@ impl BinanceExecutor {
                     if duplicate_client_id(&err) {
                         return Ok(());
                     }
-                    if !retryable(&err) || attempt == 2 {
+                    if !err.is_transient() || attempt == 2 {
                         return Err(err);
                     }
                     if self.protective_resting(symbol, client_id).await {
@@ -620,15 +627,21 @@ async fn backoff(attempt: u32) {
     tokio::time::sleep(Duration::from_millis(ms)).await;
 }
 
-/// True for a failure that can succeed on a second attempt. A `4xx` body is
-/// the venue refusing the parameters; retrying it just repeats the refusal.
-fn retryable(err: &ExchangeError) -> bool {
-    match err {
-        ExchangeError::Timeout(_) | ExchangeError::Transport(_) => true,
-        ExchangeError::Other(message) => message.contains(" 429 ") || message.contains(" 418 "),
-        // A fully-known fill outcome never comes from the algo-leg path.
-        ExchangeError::FilledWithoutPrice { .. } => false,
+/// The client's error text plus its source chain.
+///
+/// `error sending request for url (…)` is the same sentence for a refused
+/// connect, a DNS failure, a TLS handshake and a reset — the cause is the only
+/// part that says which. Without it a transport failure in the log or an alert
+/// cannot be diagnosed, only restarted.
+fn failure_text(err: &reqwest::Error) -> String {
+    let mut text = err.to_string();
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
     }
+    text
 }
 
 /// True when the venue refused the order because its client id is already in
@@ -871,7 +884,7 @@ impl Executor for BinanceExecutor {
                     cancel_err = None;
                     break;
                 }
-                Err(err) if retryable(&err) && attempt < 2 => {
+                Err(err) if err.is_transient() && attempt < 2 => {
                     backoff(attempt).await;
                     cancel_err = Some(err);
                 }

@@ -73,7 +73,8 @@ pub struct ReconcilerContext {
 #[async_trait::async_trait]
 pub trait Reconciler: Send + Sync {
     /// Reconcile the local book with the venue.
-    /// Returns true on success, false if the venue could not be read.
+    /// Returns true when the book was read and the account is operable, false
+    /// otherwise (the venue could not be read, or it refused the account).
     async fn reconcile(&self) -> bool;
 
     /// Force a reconciliation (e.g., after a guard close failure).
@@ -187,6 +188,40 @@ impl Reconciler for LiveReconciler {
             orphan_orders = ?account.orphan_orders,
             "venue account read"
         );
+
+        // The book is only trustworthy if the account can be operated with the
+        // orders this engine sends. Checking it here is what makes a resumed or
+        // long-running engine safe when the mode changed at the venue, and it is
+        // how a boot that could not ask gets its answer later.
+        //
+        // A venue that does not answer is not a verdict: the last one stands
+        // until something answers, because `venue_ok` also gates the exit guard
+        // and a blip must not take the stop backstop offline. An engine that has
+        // never had a verdict keeps none — an unanswered check on the way up
+        // must not turn into permission at the end of the read.
+        let mode_verified = match self.ctx.exec.ensure_tradeable().await {
+            Ok(()) => true,
+            Err(err) if err.is_transient() => {
+                tracing::debug!("account mode unverified: {err}; keeping the last verdict");
+                self.venue_ok.load(Ordering::Relaxed)
+            }
+            Err(err) => {
+                let was_ok = self.venue_ok.swap(false, Ordering::Relaxed);
+                let text = format!("venue account is not tradeable: {err}; refusing new risk");
+                tracing::warn!("{text}");
+                let _ = self
+                    .ctx
+                    .memory
+                    .append_journal("reconcile", None, &text, "", None);
+                if was_ok {
+                    alerts::send(format!("autobees: {text}"));
+                }
+                // The book may have been read, but an account this engine
+                // cannot operate is not a reconciled state: `false` keeps the
+                // retry pressure on and the caller unable to call it ready.
+                return false;
+            }
+        };
 
         // Cancel orphan orders on flat coins
         for symbol in &account.orphan_orders {
@@ -386,7 +421,7 @@ impl Reconciler for LiveReconciler {
         // Wallet parity audit
         self.audit_wallet_parity(account.wallet);
 
-        self.venue_ok.store(true, Ordering::Relaxed);
+        self.venue_ok.store(mode_verified, Ordering::Relaxed);
         self.ctx.bus.publish(
             "reconcile",
             serde_json::json!({
@@ -394,7 +429,9 @@ impl Reconciler for LiveReconciler {
                 "equity": account.equity.to_string(),
             }),
         );
-        true
+        // The book was read; the account is only usable if its mode was
+        // verified by this read or by an earlier answered one.
+        mode_verified
     }
 
     async fn force_reconcile(&self) {

@@ -4839,8 +4839,16 @@ async fn trigger_card(market: TriggerMarket) -> autobees::agent::recommend::Reco
 
 #[tokio::test]
 async fn the_card_carries_the_trigger_the_structure_pass_read() {
-    let btc = trigger_card(TriggerMarket { fail_1m: false, lower_lows: false }).await;
-    assert_eq!(btc.readings.pair_1m, Some(true), "the fixture finishes rising");
+    let btc = trigger_card(TriggerMarket {
+        fail_1m: false,
+        lower_lows: false,
+    })
+    .await;
+    assert_eq!(
+        btc.readings.pair_1m,
+        Some(true),
+        "the fixture finishes rising"
+    );
     assert!(
         btc.readings.cross_age_1m.is_some(),
         "the fixture crossed inside the window"
@@ -4851,7 +4859,11 @@ async fn the_card_carries_the_trigger_the_structure_pass_read() {
 
 #[tokio::test]
 async fn an_unreadable_1m_leaves_the_5m_on_the_card() {
-    let btc = trigger_card(TriggerMarket { fail_1m: true, lower_lows: false }).await;
+    let btc = trigger_card(TriggerMarket {
+        fail_1m: true,
+        lower_lows: false,
+    })
+    .await;
     assert_eq!(btc.readings.pair_1m, None);
     assert!(btc.readings.pair_5m.is_some(), "the readable side stays");
     assert!(btc.readings.cross_age_5m.is_some());
@@ -4954,14 +4966,9 @@ async fn a_flat_hold_with_unread_cards_is_asked_once() {
                 .unwrap(),
         ],
     );
-    harness
-        .queen
-        .cycle(&StubVenue, Decimal::from(1_000))
-        .await;
+    harness.queen.cycle(&StubVenue, Decimal::from(1_000)).await;
     assert_eq!(
-        harness
-            .decided
-            .load(std::sync::atomic::Ordering::Relaxed),
+        harness.decided.load(std::sync::atomic::Ordering::Relaxed),
         1
     );
     assert_eq!(
@@ -4984,10 +4991,7 @@ async fn a_second_shortfall_persists_and_journals_coverage_gap() {
             serde_json::from_str(r#"{"actions":[],"rationale":"still x"}"#).unwrap(),
         ],
     );
-    harness
-        .queen
-        .cycle(&StubVenue, Decimal::from(1_000))
-        .await;
+    harness.queen.cycle(&StubVenue, Decimal::from(1_000)).await;
     assert_eq!(
         harness
             .nudge_calls
@@ -5010,10 +5014,7 @@ async fn an_open_with_unread_cards_is_not_asked_again() {
         )
         .unwrap()],
     );
-    harness
-        .queen
-        .cycle(&StubVenue, Decimal::from(1_000))
-        .await;
+    harness.queen.cycle(&StubVenue, Decimal::from(1_000)).await;
     assert_eq!(
         harness
             .nudge_calls
@@ -5048,10 +5049,7 @@ async fn a_held_book_is_not_asked_again() {
         .write()
         .await
         .insert("BTCUSDT".into(), Decimal::from(82_700));
-    harness
-        .queen
-        .cycle(&StubVenue, Decimal::from(10_000))
-        .await;
+    harness.queen.cycle(&StubVenue, Decimal::from(10_000)).await;
     assert_eq!(
         harness
             .nudge_calls
@@ -5089,10 +5087,7 @@ async fn a_second_turn_that_opens_does_not_journal_a_gap() {
             .unwrap(),
         ],
     );
-    harness
-        .queen
-        .cycle(&StubVenue, Decimal::from(1_000))
-        .await;
+    harness.queen.cycle(&StubVenue, Decimal::from(1_000)).await;
     assert_eq!(
         harness
             .nudge_calls
@@ -5100,7 +5095,368 @@ async fn a_second_turn_that_opens_does_not_journal_a_gap() {
         1
     );
     assert!(
-        memory.recent_journal(10, Some("coverage")).unwrap().is_empty(),
+        memory
+            .recent_journal(10, Some("coverage"))
+            .unwrap()
+            .is_empty(),
         "an order is not a coverage failure"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Live boot verification
+// ---------------------------------------------------------------------------
+
+/// An account that answers reads, with a scripted answer for the mode check.
+/// A boot can fail on one leg while the account itself is fine; that is the
+/// distinction the boot path has to keep.
+struct ScriptedGateExec {
+    account: VenueAccount,
+    gate: Mutex<VecDeque<GateAnswer>>,
+    calls: Mutex<usize>,
+}
+
+#[derive(Clone)]
+enum GateAnswer {
+    OneWay,
+    /// What a blip looks like: the request never reached the venue.
+    Transport,
+    Timeout,
+    /// What hedge mode looks like: the venue answered and said no.
+    Refused(String),
+}
+
+impl ScriptedGateExec {
+    fn new(account: VenueAccount, gate: Vec<GateAnswer>) -> Self {
+        Self {
+            account,
+            gate: Mutex::new(gate.into()),
+            calls: Mutex::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        *self.calls.lock().unwrap()
+    }
+}
+
+#[async_trait]
+impl Executor for ScriptedGateExec {
+    async fn place(&self, _req: OrderReq) -> Result<Fill, ExchangeError> {
+        Err(ExchangeError::Other("no orders".into()))
+    }
+
+    fn has_venue(&self) -> bool {
+        true
+    }
+
+    async fn account(&self) -> Result<Option<VenueAccount>, ExchangeError> {
+        Ok(Some(self.account.clone()))
+    }
+
+    async fn ensure_tradeable(&self) -> Result<(), ExchangeError> {
+        *self.calls.lock().unwrap() += 1;
+        let mut queue = self.gate.lock().unwrap();
+        // The last scripted answer repeats, so a test can say "never answers".
+        let answer = if queue.len() > 1 {
+            queue.pop_front().expect("scripted answer")
+        } else {
+            queue.front().cloned().unwrap_or(GateAnswer::OneWay)
+        };
+        match answer {
+            GateAnswer::OneWay => Ok(()),
+            GateAnswer::Transport => Err(ExchangeError::Transport(
+                "GET https://fapi.binance.com/fapi/v1/positionSide/dual: \
+                 error sending request for url: connect error: timed out"
+                    .into(),
+            )),
+            GateAnswer::Timeout => Err(ExchangeError::Timeout(
+                "GET https://fapi.binance.com/fapi/v1/positionSide/dual: timed out".into(),
+            )),
+            GateAnswer::Refused(reason) => Err(ExchangeError::Other(format!(
+                "binance /fapi/v1/positionSide/dual 400 Bad Request: {reason}"
+            ))),
+        }
+    }
+}
+
+/// One connect timeout at boot used to read as a verdict on the account: the
+/// engine paused live trading for the life of the process and alerted that the
+/// account was not tradeable. The venue answered five seconds later.
+#[tokio::test]
+async fn a_transport_blip_at_boot_does_not_end_live_verification() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(ScriptedGateExec::new(
+        venue_account(371),
+        vec![
+            GateAnswer::Transport,
+            GateAnswer::Timeout,
+            GateAnswer::OneWay,
+        ],
+    ));
+    let queen = live_queen(memory, exec.clone(), Some(Arc::new(StubVenue)), None);
+
+    let outcome = autobees::agent::runtime::verify_live_account(
+        &queen,
+        std::time::Duration::from_millis(900),
+    )
+    .await;
+
+    match outcome {
+        autobees::agent::runtime::BootOutcome::Ready(wallet) => {
+            assert_eq!(
+                wallet,
+                Decimal::from(371),
+                "the venue's wallet is the opening equity"
+            );
+        }
+        other => panic!("a blip must not end verification: {other:?}"),
+    }
+    assert!(
+        exec.calls() >= 3,
+        "two blips, then the answer: {} gate calls",
+        exec.calls()
+    );
+}
+
+/// Hedge mode is the venue answering no. Retrying it wastes the boot window
+/// and turns "you must change an account setting" into "the venue is down".
+#[tokio::test]
+async fn a_hedge_mode_account_is_a_refusal_not_a_retry() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(ScriptedGateExec::new(
+        venue_account(371),
+        vec![GateAnswer::Refused(
+            r#"{"code":-4061,"msg":"position side does not match"}"#.into(),
+        )],
+    ));
+    let queen = live_queen(memory, exec.clone(), Some(Arc::new(StubVenue)), None);
+
+    let outcome =
+        autobees::agent::runtime::verify_live_account(&queen, std::time::Duration::from_secs(5))
+            .await;
+
+    match outcome {
+        autobees::agent::runtime::BootOutcome::Refused(reason) => {
+            assert!(
+                reason.contains("-4061"),
+                "the refusal is reported: {reason}"
+            );
+        }
+        other => panic!("a refusal must not be retried or reworded: {other:?}"),
+    }
+    assert_eq!(
+        exec.calls(),
+        1,
+        "the venue answered; asking again changes nothing"
+    );
+}
+
+/// A venue that never answers is unverified. The engine has learned nothing
+/// about the account, and the boot must say so instead of claiming a verdict.
+#[tokio::test]
+async fn a_venue_that_never_answers_is_unverified_not_untradeable() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(ScriptedGateExec::new(
+        venue_account(371),
+        vec![GateAnswer::Transport],
+    ));
+    let queen = live_queen(memory, exec.clone(), Some(Arc::new(StubVenue)), None);
+
+    let outcome = autobees::agent::runtime::verify_live_account(
+        &queen,
+        std::time::Duration::from_millis(300),
+    )
+    .await;
+
+    assert!(
+        matches!(
+            outcome,
+            autobees::agent::runtime::BootOutcome::Unverified(_)
+        ),
+        "an unreachable venue is not a verdict: {outcome:?}"
+    );
+    assert!(
+        exec.calls() > 1,
+        "the boot window is spent retrying, not spent on one attempt"
+    );
+}
+
+/// A boot that could not read the venue leaves the baseline at configured
+/// start cash. The first verified read is the boot read it missed, and the
+/// wallet it reports is the opening equity the run measures from.
+#[tokio::test]
+async fn the_first_verified_live_reconcile_adopts_the_venue_baseline() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(ScriptedGateExec::new(
+        venue_account(371),
+        vec![GateAnswer::OneWay],
+    ));
+    let queen = QueenLoop::new(
+        memory.clone(),
+        exec,
+        Box::new(FakeMaker(QueenDecision::hold("x"))),
+        LoopConfig {
+            agent_enabled: true,
+            mode: "live".into(),
+            start_cash: Decimal::from(500),
+            ..LoopConfig::default()
+        },
+    )
+    .with_venue(Arc::new(StubVenue));
+    // What `load_boot_ledger` leaves in live: the configured cash, not the
+    // account's.
+    queen.ledger.write().await.cash = Decimal::from(500);
+    {
+        let mut snap = queen.snapshot.write().await;
+        snap.start_equity = Decimal::from(500);
+    }
+
+    assert!(queen.reconcile().await);
+
+    let snap = queen.snapshot.read().await.clone();
+    assert_eq!(
+        snap.start_equity,
+        Decimal::from(371),
+        "the venue's wallet is the opening equity, not the configured cash"
+    );
+    assert_eq!(
+        *queen.peak_equity.lock().unwrap(),
+        Decimal::from(371),
+        "a peak that only ever came from configured cash is replaced"
+    );
+    assert_eq!(
+        memory
+            .meta("metrics:peak_equity:live")
+            .unwrap()
+            .as_deref(),
+        Some("371"),
+        "and the correction is persisted, or the phantom peak returns on restart"
+    );
+}
+
+/// A stored peak is the run's own history: adopting the baseline must not
+/// lower it, or a restart would erase a drawdown the account really took.
+#[tokio::test]
+async fn adopting_the_baseline_keeps_a_stored_peak() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    memory
+        .set_meta("metrics:peak_equity:live", "900")
+        .expect("store a peak");
+    let exec = Arc::new(ScriptedGateExec::new(
+        venue_account(371),
+        vec![GateAnswer::OneWay],
+    ));
+    let queen = QueenLoop::new(
+        memory,
+        exec,
+        Box::new(FakeMaker(QueenDecision::hold("x"))),
+        LoopConfig {
+            agent_enabled: true,
+            mode: "live".into(),
+            start_cash: Decimal::from(500),
+            ..LoopConfig::default()
+        },
+    )
+    .with_venue(Arc::new(StubVenue));
+    queen.ledger.write().await.cash = Decimal::from(500);
+
+    assert!(queen.reconcile().await);
+
+    assert_eq!(queen.snapshot.read().await.start_equity, Decimal::from(371));
+    assert_eq!(
+        *queen.peak_equity.lock().unwrap(),
+        Decimal::from(900),
+        "the stored high-water mark is history, not a floor to reset"
+    );
+}
+
+/// The baseline is taken once per process: a later reconcile that finds a
+/// different wallet is a trade, not a new opening balance.
+#[tokio::test]
+async fn the_venue_baseline_is_adopted_once() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(ScriptedGateExec::new(
+        venue_account(371),
+        vec![GateAnswer::OneWay],
+    ));
+    let queen = live_queen(memory, exec, Some(Arc::new(StubVenue)), None);
+    queen.ledger.write().await.cash = Decimal::from(371);
+
+    assert!(queen.reconcile().await);
+    assert_eq!(queen.snapshot.read().await.start_equity, Decimal::from(371));
+
+    queen.ledger.write().await.cash = Decimal::from(400);
+    assert!(queen.reconcile().await);
+    assert_eq!(
+        queen.snapshot.read().await.start_equity,
+        Decimal::from(371),
+        "a later wallet is PnL, not a restart"
+    );
+}
+
+/// The reconcile loop is what makes a resumed engine safe: a hedge-mode
+/// account is read but never trusted, so new risk stays blocked.
+#[tokio::test]
+async fn a_hedge_mode_account_never_earns_venue_ok() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(ScriptedGateExec::new(
+        venue_account(371),
+        vec![GateAnswer::Refused(
+            r#"{"code":-4061,"msg":"position side does not match"}"#.into(),
+        )],
+    ));
+    let queen = live_queen(memory, exec, Some(Arc::new(StubVenue)), None);
+
+    assert!(
+        !queen.reconcile().await,
+        "an account this engine cannot operate is not a reconciled state"
+    );
+    assert!(
+        !queen.venue_ok(),
+        "an account this engine cannot operate must not open risk"
+    );
+}
+
+/// A gate call the venue did not answer says nothing about the book. The last
+/// verdict stands, because `venue_ok` also gates the stop guard and a blip
+/// must not take the backstop offline.
+#[tokio::test]
+async fn an_unanswered_gate_keeps_the_last_verdict() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(ScriptedGateExec::new(
+        venue_account(371),
+        vec![GateAnswer::OneWay, GateAnswer::Transport],
+    ));
+    let queen = live_queen(memory, exec, Some(Arc::new(StubVenue)), None);
+
+    assert!(queen.reconcile().await);
+    assert!(queen.venue_ok(), "the venue answered one-way");
+
+    assert!(queen.reconcile().await);
+    assert!(
+        queen.venue_ok(),
+        "a request that never arrived is not a verdict on the account"
+    );
+}
+
+/// An unanswered mode check on the way up must not become permission at the
+/// end of the read. The book was read; the account was never verified.
+#[tokio::test]
+async fn an_unanswered_first_gate_never_earns_venue_ok() {
+    let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+    let exec = Arc::new(ScriptedGateExec::new(
+        venue_account(371),
+        vec![GateAnswer::Transport],
+    ));
+    let queen = live_queen(memory, exec, Some(Arc::new(StubVenue)), None);
+
+    assert!(
+        !queen.reconcile().await,
+        "nothing has verified the account, so nothing is reconciled"
+    );
+    assert!(
+        !queen.venue_ok(),
+        "new risk stays blocked until the venue answers"
     );
 }

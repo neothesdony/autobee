@@ -165,18 +165,32 @@ async fn main() -> anyhow::Result<()> {
     // holds and leave the guard blind to every existing stop.
     let mut start_equity = start_cash;
     if cfg.mode == "live" {
-        if let Err(err) = runtime.queen.exec.ensure_tradeable().await {
-            tracing::error!("live account is not tradeable: {err}");
-            runtime.queen.paused.store(true, Ordering::Relaxed);
-            alerts::send(format!("autobees: live account is not tradeable: {err}"));
-        } else if runtime.queen.reconcile().await {
-            start_equity = runtime.queen.ledger.read().await.cash;
-            runtime.queen.seed_peak(start_equity);
-            tracing::info!("live account reconciled: wallet {start_equity}");
-        } else {
-            tracing::error!("live boot could not read the venue account; trading paused");
-            runtime.queen.paused.store(true, Ordering::Relaxed);
-            alerts::send("autobees: live boot could not read the venue account; trading paused");
+        match runtime::verify_live_account(&runtime.queen, runtime::BOOT_VERIFY_WINDOW).await {
+            runtime::BootOutcome::Ready(wallet) => {
+                if wallet > rust_decimal::Decimal::ZERO {
+                    start_equity = wallet;
+                }
+                tracing::info!("live account reconciled: wallet {start_equity}");
+            }
+            runtime::BootOutcome::Refused(reason) => {
+                // The venue answered. Waiting cannot change an account's mode.
+                tracing::error!("live account refuses trading: {reason}");
+                runtime.queen.paused.store(true, Ordering::Relaxed);
+                alerts::send(format!("autobees: live account refuses trading: {reason}"));
+            }
+            runtime::BootOutcome::Unverified(reason) => {
+                // The venue never answered, so nothing is known about the
+                // account. Do not report a verdict the evidence does not
+                // support, and do not stop the run: new risk stays blocked by
+                // the reconciler until a verified read lands, and the first
+                // one to land is what sets the baseline.
+                tracing::warn!(
+                    "live boot could not verify the account: {reason}; new risk stays blocked"
+                );
+                alerts::send(format!(
+                    "autobees: live boot could not verify the account ({reason}); new risk stays blocked until the venue answers"
+                ));
+            }
         }
     }
 

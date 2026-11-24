@@ -870,3 +870,40 @@ async fn a_history_that_never_reaches_the_window_yields_no_fill() {
         "a short page ends the read"
     );
 }
+
+/// A request that never reaches the venue has to say why. The client's own
+/// text — "error sending request for url (…)" — is identical for a refused
+/// connect, a DNS failure and a TLS handshake, so the cause chain is the only
+/// part that names the fault.
+#[tokio::test]
+async fn a_transport_failure_carries_the_cause() {
+    // A port nothing listens on: the connect is refused, not timed out.
+    let exec = BinanceExecutor::with_limiter(
+        "http://127.0.0.1:1".to_string(),
+        "key",
+        RequestSigner::hmac("secret"),
+        "isolated",
+        Arc::new(RateLimiter::unlimited()),
+        std::collections::HashMap::new(),
+    );
+
+    let err = exec
+        .ensure_tradeable()
+        .await
+        .expect_err("nothing listens on port 1");
+
+    assert!(
+        matches!(err, ExchangeError::Transport(_) | ExchangeError::Timeout(_)),
+        "a refused connect is not the venue refusing the account: {err:?}"
+    );
+    let text = err.to_string();
+    assert!(
+        text.contains("positionSide/dual"),
+        "the failing call is named: {text}"
+    );
+    assert!(
+        text.to_lowercase().contains("connection refused")
+            || text.to_lowercase().contains("tcp connect error"),
+        "the cause chain is part of the message: {text}"
+    );
+}

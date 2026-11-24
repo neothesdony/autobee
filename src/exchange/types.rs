@@ -208,6 +208,24 @@ impl ExchangeError {
     pub fn is_ambiguous(&self) -> bool {
         matches!(self, Self::Timeout(_) | Self::Transport(_))
     }
+
+    /// True when the same call may succeed if it is made again.
+    ///
+    /// A `4xx` body is the venue refusing the request, and repeating it
+    /// repeats the refusal. The exceptions are the answers that name a
+    /// transient condition rather than a bad parameter: `-1021` is clock skew
+    /// (the signer drops its cached offset on that error, so the next attempt
+    /// re-measures), and `429`/`418` are rate limits.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Timeout(_) | Self::Transport(_) => true,
+            Self::Other(message) => {
+                message.contains("-1021") || message.contains(" 429 ") || message.contains(" 418 ")
+            }
+            Self::FilledWithoutPrice { .. } => false,
+        }
+    }
 }
 
 #[async_trait]

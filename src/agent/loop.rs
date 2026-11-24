@@ -265,6 +265,13 @@ pub struct QueenLoop {
     /// sample is written even when it equals the starting floor, because an
     /// unpersisted floor would be reseeded from `start_cash` on restart.
     pub peak_persisted: AtomicBool,
+    /// True until a live run has taken its opening equity from the venue. Set
+    /// by construction, cleared by the first verified reconcile.
+    pub(crate) baseline_pending: AtomicBool,
+    /// Whether the peak came out of the database at boot. A peak that only
+    /// ever came from the configured floor is not a measurement of the
+    /// account, so a deferred baseline may replace it.
+    peak_from_store: bool,
     pub funding: Arc<RwLock<HashMap<String, Decimal>>>,
     pub spend: Option<Arc<SpendTracker>>,
     pub shadow: Arc<tokio::sync::Mutex<Option<evolution::ShadowWindow>>>,
@@ -318,6 +325,8 @@ impl QueenLoop {
             .flatten()
             .and_then(|value| value.parse::<Decimal>().ok());
         let peak_persisted = stored_peak.is_some();
+        // A live run owes the account a baseline until the venue has been read.
+        let baseline_pending = cfg.mode != "paper";
         let peak_equity = stored_peak.unwrap_or(cfg.start_cash).max(cfg.start_cash);
         // A shadow window for a candidate that is already the active
         // playbook is not a comparison; resume nothing. Activation abandons it.
@@ -385,6 +394,8 @@ impl QueenLoop {
             last_due_notified: AtomicU64::new(0),
             peak_equity: std::sync::Mutex::new(peak_equity),
             peak_persisted: AtomicBool::new(peak_persisted),
+            baseline_pending: AtomicBool::new(baseline_pending),
+            peak_from_store: peak_persisted,
             funding: Arc::new(RwLock::new(HashMap::new())),
             spend: None,
             shadow: Arc::new(tokio::sync::Mutex::new(shadow)),
@@ -737,9 +748,52 @@ impl QueenLoop {
 
     /// Reconcile the local book with the venue.
     ///
-    /// Delegates to the reconciler implementation.
+    /// Delegates to the reconciler implementation. A successful read is also
+    /// the only moment a deferred boot can learn what the account opened with.
     pub async fn reconcile(&self) -> bool {
-        self.reconciler.reconcile().await
+        let ok = self.reconciler.reconcile().await;
+        if ok {
+            self.adopt_venue_baseline().await;
+        }
+        ok
+    }
+
+    /// Adopt the venue's wallet as this run's opening equity.
+    ///
+    /// Live boot normally reconciles before the first cycle, so this is a
+    /// no-op there. When the boot could not reach the venue — a network blip,
+    /// not a verdict on the account — the baseline was left at the configured
+    /// start cash, and every PnL and drawdown number would be measured from a
+    /// balance the account never had. The first verified read is the boot read
+    /// it missed, so it takes the baseline then, once per process.
+    async fn adopt_venue_baseline(&self) {
+        if self.cfg.mode == "paper" || !self.baseline_pending.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let cash = self.ledger.read().await.cash;
+        if cash <= Decimal::ZERO {
+            // An empty answer is not a baseline; ask again next reconcile.
+            self.baseline_pending.store(true, Ordering::Relaxed);
+            return;
+        }
+        self.snapshot.write().await.start_equity = cash;
+        tracing::info!(wallet = %cash, "live baseline adopted from the venue");
+        // A peak that did not come from the database can only have been
+        // measured from configured cash, so the first real reading replaces
+        // it. A stored peak is the run's own history and stays.
+        if !self.peak_from_store {
+            *self
+                .peak_equity
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = cash;
+            // Persist the correction: a peak sampled from configured cash
+            // before the venue answered would otherwise come back on the next
+            // restart and show the same drawdown that never happened.
+            let _ = self.memory.set_meta(
+                &format!("metrics:peak_equity:{}", self.cfg.mode),
+                &cash.to_string(),
+            );
+        }
     }
 
     /// Close every open position at market. The owner's last resort: it does

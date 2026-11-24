@@ -53,6 +53,89 @@ pub fn load_boot_ledger(
     }
 }
 
+/// What a live boot learned about the account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BootOutcome {
+    /// The venue answered one-way and the book was adopted. The wallet is the
+    /// opening equity the run measures from.
+    Ready(Decimal),
+    /// The venue answered and said no: hedge mode, a rejected key, a `4xx`.
+    /// Retrying cannot change an account's configuration.
+    Refused(String),
+    /// The venue never answered. Nothing about the account is known — this is
+    /// not a verdict, and it must not be reported as one.
+    Unverified(String),
+}
+
+/// How long a live boot keeps asking the venue to verify the account. A boot
+/// that races a network blip must not fail on it; a venue that is genuinely
+/// unreachable leaves the answer to the reconcile loop, which retries for the
+/// life of the process.
+pub const BOOT_VERIFY_WINDOW: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Verify the live account before any cycle is allowed to trade it.
+///
+/// Only the venue saying no is a verdict. A request that never arrived proves
+/// nothing, so it is retried for `window` and then reported as `Unverified` —
+/// the caller keeps the engine up and the reconcile loop re-runs the same
+/// check until the venue answers. A single connect timeout at boot used to
+/// pause live trading for the life of the process.
+pub async fn verify_live_account(queen: &QueenLoop, window: std::time::Duration) -> BootOutcome {
+    let deadline = tokio::time::Instant::now() + window;
+    let mut attempt = 0_u32;
+    loop {
+        let failure = if let Err(err) = queen.exec.ensure_tradeable().await {
+            classify_boot_failure(&err)
+        } else if queen.reconcile().await {
+            return BootOutcome::Ready(queen.ledger.read().await.cash);
+        } else {
+            // The book could not be read, or the reconciler's own gate refused
+            // the account while it was reading. Ask which, so the answer is
+            // not a guess about which one happened.
+            match queen.exec.ensure_tradeable().await {
+                Err(err) => classify_boot_failure(&err),
+                Ok(()) => BootOutcome::Unverified("the venue book could not be read".into()),
+            }
+        };
+        // Only a refusal is final. Everything that reaches the retry is an
+        // unanswered request, so the last one is the honest report.
+        if matches!(failure, BootOutcome::Refused(_)) {
+            return failure;
+        }
+        tracing::warn!(attempt, reason = %describe(&failure), "live boot verification failed");
+        attempt += 1;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return failure;
+        }
+        tokio::time::sleep(boot_retry_pause(attempt).min(remaining)).await;
+    }
+}
+
+fn describe(outcome: &BootOutcome) -> String {
+    match outcome {
+        BootOutcome::Ready(wallet) => format!("ready ({wallet})"),
+        BootOutcome::Refused(reason) | BootOutcome::Unverified(reason) => reason.clone(),
+    }
+}
+
+fn classify_boot_failure(err: &crate::exchange::types::ExchangeError) -> BootOutcome {
+    // A transient condition is not a verdict: the signer re-measures on
+    // -1021, and a timeout or rate limit can clear on the next call.
+    if err.is_transient() {
+        BootOutcome::Unverified(err.to_string())
+    } else {
+        BootOutcome::Refused(err.to_string())
+    }
+}
+
+/// Short, bounded waits: a blip clears in seconds, and a call that burns its
+/// five-second connect timeout has already spent most of the gap.
+fn boot_retry_pause(attempt: u32) -> std::time::Duration {
+    let ms = 250_u64.saturating_mul(1_u64 << attempt.min(4));
+    std::time::Duration::from_millis(ms.min(4_000))
+}
+
 struct HoldMaker;
 
 #[async_trait]
