@@ -293,7 +293,9 @@ const SYSTEM_TEMPLATE: &str = r#"You are the Queen, an autonomous trader on Bina
 OUTPUT
 Return ONLY one valid JSON object when you are done. Tool calls may come first;
 no prose, markdown, or text before or after the final object.
-Empty actions are valid: {"actions":[],"reviewed":["BTCUSDT"],"rationale":"..."}
+Empty actions are valid: {"actions":[],"reviewed":["BTCUSDT","ETHUSDT"],"rationale":"..."}
+`reviewed` names every coin in the RECOMMENDATION block, not the ones you
+examined. A two-coin list is the shape; the count is the board.
 Close every action object with } and add no trailing commas.
 
 SCHEMA
@@ -302,7 +304,7 @@ SCHEMA
 "edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
 "thesis":"one sentence naming the structure reading and the flow reading",
 "invalidation":"one sentence","confidence":0.6,"evidence":[]}],
-"reviewed":["BTCUSDT"],"rationale":"..."}
+"reviewed":["BTCUSDT","ETHUSDT"],"rationale":"..."}
 
 PRECEDENCE
 The CORE RULES are the contract. The PLAYBOOK in MEMORY may add selection or
@@ -411,10 +413,16 @@ fn cards_block(cards: &[crate::agent::recommend::RecommendationCard]) -> String 
     if cards.is_empty() {
         return String::new();
     }
+    // The board ends with the explicit list the answer must name. The rule is
+    // stated in CORE RULES too, but a smaller model copies the nearest example
+    // instead of following prose two paragraphs up: with the list only in the
+    // schema example it answered `reviewed: ["BTCUSDT"]` for a ten-coin board.
+    let coins: Vec<&str> = cards.iter().map(|c| c.coin.as_str()).collect();
     format!(
-        "{}\n{}",
+        "{}\n{}\n\n`reviewed` must name every coin above — all of them, whether you\nopen them or not: {}.",
         crate::agent::recommend::HEADER,
-        crate::agent::recommend::render(cards)
+        crate::agent::recommend::render(cards),
+        coins.join(", ")
     )
 }
 
@@ -1109,7 +1117,13 @@ mod tests {
         let block = cards_block(std::slice::from_ref(&card));
         assert!(block.contains("RECOMMENDATION (code + Laya"), "{block}");
         assert!(block.contains("why: 1h RSI 77.9"), "{block}");
-        assert_eq!(block.lines().count(), 3, "header plus a two-line card");
+        assert_eq!(
+            block.lines().count(),
+            6,
+            "header, two-line card, blank line, wrapped coverage line"
+        );
+        assert!(block.contains("must name every coin above"), "{block}");
+        assert!(block.contains("XRPUSDT"), "{block}");
     }
 
     #[test]
