@@ -37,8 +37,13 @@ pub fn redact_inline(input: &str) -> String {
         // Walk back over the key: it runs to the nearest delimiter.
         let head = &rest[..eq];
         let key_start = head
-            .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .map_or(0, |i| i + 1);
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+            // `char_indices` yields byte offsets: advance by the delimiter's
+            // UTF-8 length, never by one byte, or a `×`/`÷`/`—` in the prose
+            // splits the key mid-character and the slice below panics.
+            .map_or(0, |(i, c)| i + c.len_utf8());
         let key = &rest[key_start..eq];
         if key.is_empty() {
             out.push_str(&rest[..=eq]);
@@ -103,6 +108,23 @@ mod tests {
         let out = redact(line);
         assert_eq!(out, line, "a non-secret = must not cut the record");
         serde_json::from_str::<serde_json::Value>(&out).expect("the redacted line is still JSON");
+    }
+
+    #[test]
+    fn a_multibyte_delimiter_before_a_key_does_not_panic() {
+        // The playbook and the model both write `2×ATR`, `1% × equity ÷ stop`.
+        // rfind returns a byte index, so walking back over a multi-byte
+        // delimiter must advance by its UTF-8 length, not by one byte.
+        let line = "risk at the stop 1%×equity=371.85 and 2×ATR=0.47";
+        let out = redact_inline(line);
+        assert_eq!(out, line, "no secret here, so the line survives intact");
+    }
+
+    #[test]
+    fn a_secret_after_a_multibyte_delimiter_is_still_scrubbed() {
+        let out = redact_inline("queue×API_KEY=abc123 end");
+        assert!(!out.contains("abc123"), "got: {out}");
+        assert!(out.contains("API_KEY=***"), "got: {out}");
     }
 
     #[test]
