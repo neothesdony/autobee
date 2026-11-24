@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use autobees::exchange::binance::parse::parse_klines;
 use autobees::exchange::types::Candle;
-use autobees::strategy::{BeMode, ExitReason, Params, SameBar, run};
+use autobees::strategy::{BeMode, ExitReason, Params, SameBar, Side, StopTf, run};
 use chrono::{DateTime, Utc};
 
 const BASE: &str = "https://fapi.binance.com";
@@ -135,6 +135,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if let Some(v) = arg(&args, "--rr").and_then(|v| v.parse().ok()) {
         params.rr = v;
     }
+    if let Some(v) = arg(&args, "--be-trigger-atr").and_then(|v| v.parse().ok()) {
+        params.be_trigger_atr = v;
+    }
+    if let Some(v) = arg(&args, "--vol-filter").and_then(|v| v.parse().ok()) {
+        params.vol_ratio_min = v;
+    }
     if let Some(v) = arg(&args, "--be-lock").and_then(|v| v.parse().ok()) {
         params.be_lock_pct = v;
     }
@@ -144,6 +150,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if arg(&args, "--same-bar").as_deref() == Some("close") {
         params.same_bar = SameBar::CloseOnly;
     }
+    match arg(&args, "--stop-tf").as_deref() {
+        Some("5m") => params.stop_tf = StopTf::FiveMinute,
+        Some("auto") => params.stop_tf = StopTf::Auto,
+        _ => {}
+    }
+    params.side_filter = match arg(&args, "--side").as_deref() {
+        Some("long") => Some(Side::Long),
+        Some("short") => Some(Side::Short),
+        _ => None,
+    };
     if arg(&args, "--be-mode").as_deref() == Some("guard") {
         params.be_mode = BeMode::Protective;
     }
@@ -224,9 +240,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         params.same_bar
     );
     println!(
-        "breakeven:       {:?}  (literal fills the lock level even on the wrong side of the mark)",
-        params.be_mode
+        "breakeven:       {:?}  trigger {:.2}xATR, lock {:.1}%",
+        params.be_mode,
+        params.be_trigger_atr,
+        params.be_lock_pct * 100.0
     );
+    println!("volume filter:   {:.2}x (0 = off)", params.vol_ratio_min);
+    println!("stop basis:      {} ATR, side {:?}", params.stop_tf.label(), params.side_filter);
     println!("start equity:    {:.2}", params.start_capital);
     println!("end equity:      {:.2}", report.final_equity);
     println!("net pnl:         {:.2}", report.net_pnl);
@@ -275,6 +295,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "funding_bps_8h": params.funding_bps_8h,
                 "same_bar": format!("{:?}", params.same_bar),
                 "be_mode": format!("{:?}", params.be_mode),
+                "be_trigger_atr": params.be_trigger_atr,
+                "vol_ratio_min": params.vol_ratio_min,
             },
             "result": {
                 "final_equity": report.final_equity,
@@ -289,6 +311,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "win_rate": report.win_rate,
                 "avg_trade": report.avg_trade,
             },
+            "daily_equity": report.daily_equity.iter().map(|(day, eq)| serde_json::json!({"day": day, "equity": eq})).collect::<Vec<_>>(),
             "trade_log": report.trades.iter().map(|t| serde_json::json!({
                 "symbol": t.symbol,
                 "side": t.side.label(),

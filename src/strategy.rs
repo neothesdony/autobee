@@ -38,6 +38,8 @@ pub const ATR_PERIOD: usize = 14;
 const MS_1M: i64 = 60_000;
 const MS_5M: i64 = 300_000;
 const MS_8H: i64 = 28_800_000;
+/// Bars in the volume filter's trailing mean.
+const VOLUME_WINDOW: usize = 20;
 
 /// Which 5m bar carries the confirming cross.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,26 @@ pub enum SameBar {
     /// completed bar. Far stricter: both crosses must print on the same
     /// closing minute.
     CloseOnly,
+}
+
+/// Which timeframe's ATR sets the stop distance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopTf {
+    OneMinute,
+    FiveMinute,
+    /// 2×ATR(1m) unless it is inside ~0.25% of price, then 2×ATR(5m).
+    Auto,
+}
+
+impl StopTf {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OneMinute => "1m",
+            Self::FiveMinute => "5m",
+            Self::Auto => "auto",
+        }
+    }
 }
 
 /// How the breakeven ratchet treats a level on the wrong side of the market.
@@ -85,6 +107,12 @@ pub struct Params {
     pub taker_bps: f64,
     pub funding_bps_8h: f64,
     pub min_qty: f64,
+    pub stop_tf: StopTf,
+    /// Restrict entries to one side (None = both).
+    pub side_filter: Option<Side>,
+    /// Minimum volume over the trailing 20-bar mean required on the signal
+    /// bar. 0 disables the filter.
+    pub vol_ratio_min: f64,
     pub same_bar: SameBar,
     pub be_mode: BeMode,
 }
@@ -103,6 +131,9 @@ impl Default for Params {
             taker_bps: 4.0,
             funding_bps_8h: 1.0,
             min_qty: 0.001,
+            stop_tf: StopTf::OneMinute,
+            side_filter: None,
+            vol_ratio_min: 0.0,
             same_bar: SameBar::InProgress,
             be_mode: BeMode::Literal,
         }
@@ -209,10 +240,14 @@ struct Series {
     bars: Vec<Candle>,
     close: Vec<f64>,
     atr: Vec<Option<f64>>,
+    /// ATR14 of the last completed 5m bar at each 1m bar.
+    atr5: Vec<Option<f64>>,
     cross_long: Vec<bool>,
     cross_short: Vec<bool>,
     confirm_long: Vec<bool>,
     confirm_short: Vec<bool>,
+    /// Signal bar volume over the trailing 20-bar mean clears the filter.
+    volume_ok: Vec<bool>,
 }
 
 fn dec(value: rust_decimal::Decimal) -> f64 {
@@ -310,7 +345,26 @@ fn partial_cross(
     )
 }
 
-fn build_series(symbol: &str, bars: Vec<Candle>, same_bar: SameBar) -> Series {
+/// The ATR that sets the stop distance for this bar.
+fn pick_atr(atr1: Option<f64>, atr5: Option<f64>, price: f64, tf: StopTf) -> Option<f64> {
+    match tf {
+        StopTf::OneMinute => atr1,
+        StopTf::FiveMinute => atr5,
+        StopTf::Auto => {
+            if let Some(a1) = atr1 {
+                // A 2xATR(1m) stop that is already 0.25% wide is worth keeping;
+                // below that the round trip eats it, so the 5m bar sets it.
+                if a1 * 2.0 >= 0.0025 * price {
+                    return Some(a1);
+                }
+            }
+            atr5.or(atr1)
+        }
+    }
+}
+
+fn build_series(symbol: &str, bars: Vec<Candle>, params: &Params) -> Series {
+    let same_bar = params.same_bar;
     let close: Vec<f64> = bars.iter().map(|b| dec(b.close)).collect();
     let atr = wilder_atr(&bars, ATR_PERIOD);
 
@@ -342,6 +396,17 @@ fn build_series(symbol: &str, bars: Vec<Candle>, same_bar: SameBar) -> Series {
         .map(|(i, b)| (b.open_time, i))
         .collect();
 
+    let atr5_bars = wilder_atr(&bars5, ATR_PERIOD);
+    let mut atr5 = vec![None; bars.len()];
+    for (i, bar) in bars.iter().enumerate() {
+        let bucket = bar.open_time - bar.open_time.rem_euclid(MS_5M);
+        if let Some(&b) = index5.get(&bucket) {
+            if b > 0 {
+                atr5[i] = atr5_bars[b - 1];
+            }
+        }
+    }
+
     let mut confirm_long = vec![false; bars.len()];
     let mut confirm_short = vec![false; bars.len()];
     let k_fast = 2.0 / (EMA_FAST as f64 + 1.0);
@@ -366,15 +431,26 @@ fn build_series(symbol: &str, bars: Vec<Candle>, same_bar: SameBar) -> Series {
             partial_cross(prev_fast, prev_slow, close[i], k_fast, k_slow);
     }
 
+    let mut volume_ok = vec![true; bars.len()];
+    if params.vol_ratio_min > 0.0 {
+        let volumes: Vec<f64> = bars.iter().map(|b| dec(b.volume)).collect();
+        for i in VOLUME_WINDOW..bars.len() {
+            let mean = volumes[i - VOLUME_WINDOW..i].iter().sum::<f64>() / VOLUME_WINDOW as f64;
+            volume_ok[i] = mean > 0.0 && volumes[i] >= params.vol_ratio_min * mean;
+        }
+    }
+
     Series {
         symbol: symbol.to_string(),
         bars,
         close,
         atr,
+        atr5,
         cross_long,
         cross_short,
         confirm_long,
         confirm_short,
+        volume_ok,
     }
 }
 
@@ -419,7 +495,7 @@ fn book_exit(
 pub fn run(symbols: &[(String, Vec<Candle>)], params: &Params) -> Report {
     let series: Vec<Series> = symbols
         .iter()
-        .map(|(symbol, bars)| build_series(symbol, bars.clone(), params.same_bar))
+        .map(|(symbol, bars)| build_series(symbol, bars.clone(), params))
         .collect();
     simulate(&series, params)
 }
@@ -553,13 +629,16 @@ fn simulate(series: &[Series], params: &Params) -> Report {
         }
 
         // Signals.
-        let want = if series[s].cross_long[i] && series[s].confirm_long[i] {
+        let want = if !series[s].volume_ok[i] {
+            None
+        } else if series[s].cross_long[i] && series[s].confirm_long[i] {
             Some(Side::Long)
         } else if series[s].cross_short[i] && series[s].confirm_short[i] {
             Some(Side::Short)
         } else {
             None
         };
+        let want = want.filter(|w| params.side_filter.is_none_or(|f| f == *w));
         if let Some(want) = want {
             signals += 1;
             if let Some(p) = positions[s] {
@@ -578,7 +657,7 @@ fn simulate(series: &[Series], params: &Params) -> Report {
                 }
             }
             if positions[s].is_none() {
-                if let Some(atr) = series[s].atr[i] {
+                if let Some(atr) = pick_atr(series[s].atr[i], series[s].atr5[i], mark, params.stop_tf) {
                     let stop_dist = params.stop_atr * atr;
                     if stop_dist > 0.0 {
                         let equity = equity_now(cash, &positions, &last_close);
@@ -609,7 +688,7 @@ fn simulate(series: &[Series], params: &Params) -> Report {
         }
 
         let equity = equity_now(cash, &positions, &last_close);
-        daily.insert(ts.div_euclid(86_400), equity);
+        daily.insert(ts.div_euclid(86_400_000), equity);
     }
 
     // Close whatever is still open at the final price.
@@ -739,10 +818,12 @@ mod tests {
             bars,
             close,
             atr: vec![Some(atr); n],
+            atr5: vec![Some(atr); n],
             cross_long: vec![false; n],
             cross_short: vec![false; n],
             confirm_long: vec![false; n],
             confirm_short: vec![false; n],
+            volume_ok: vec![true; n],
         }
     }
 
@@ -884,6 +965,26 @@ mod tests {
     }
 
     #[test]
+    fn auto_stop_switches_to_five_minutes_inside_the_cost_band() {
+        // 0.05% ATR on a 60,000 price: 2xATR is 0.10%, inside the band.
+        assert_eq!(pick_atr(Some(30.0), Some(120.0), 60_000.0, StopTf::Auto), Some(120.0));
+        // 0.5% ATR: the 1m stop is already wide, keep it.
+        assert_eq!(pick_atr(Some(150.0), Some(600.0), 60_000.0, StopTf::Auto), Some(150.0));
+        assert_eq!(pick_atr(None, Some(120.0), 60_000.0, StopTf::Auto), Some(120.0));
+        assert_eq!(pick_atr(Some(30.0), None, 60_000.0, StopTf::Auto), Some(30.0));
+    }
+
+    #[test]
+    fn daily_equity_has_one_row_per_utc_day() {
+        // Three days of minute bars; the map must key on days, not minutes.
+        let bars: Vec<Candle> = (0..(3 * 1440))
+            .map(|i| candle(i, 100.0, 100.1, 99.9, 100.0))
+            .collect();
+        let report = simulate(&[flat(bars, 1.0)], &Params::default());
+        assert_eq!(report.daily_equity.len(), 3, "rows: {}", report.daily_equity.len());
+    }
+
+    #[test]
     fn margin_above_ninety_five_percent_of_capital_is_rejected() {
         let bars = vec![
             candle(0, 100.0, 100.0, 100.0, 100.0),
@@ -982,7 +1083,7 @@ mod tests {
             let price = 70.0 + (i - 300) as f64 * 0.5;
             bars.push(candle(i, price, price + 0.02, price - 0.02, price));
         }
-        let series = build_series("TESTUSDT", bars, SameBar::InProgress);
+        let series = build_series("TESTUSDT", bars, &Params::default());
         let crosses = series.cross_long.iter().filter(|x| **x).count();
         let confirms = series.confirm_long.iter().filter(|x| **x).count();
         assert!(crosses > 0, "1m path never crossed");
