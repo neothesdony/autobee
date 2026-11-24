@@ -293,9 +293,10 @@ const SYSTEM_TEMPLATE: &str = r#"You are the Queen, an autonomous trader on Bina
 OUTPUT
 Return ONLY one valid JSON object when you are done. Tool calls may come first;
 no prose, markdown, or text before or after the final object.
-Empty actions are valid: {"actions":[],"reviewed":["BTCUSDT","ETHUSDT"],"rationale":"..."}
-`reviewed` names every coin in the RECOMMENDATION block, not the ones you
-examined. A two-coin list is the shape; the count is the board.
+Empty actions are valid: {"actions":[],"reviewed":[{"coin":"BTCUSDT","gate":"1m cross age 12 > 4"},{"coin":"ETHUSDT","gate":"no 1m cross"}],"rationale":"..."}
+`reviewed` carries one entry per coin in the RECOMMENDATION block — all of
+them, not the ones you examined. `gate` is the single reading that decided
+that coin: the cross age, the missing cross, the range floor, the flow.
 Close every action object with } and add no trailing commas.
 
 SCHEMA
@@ -304,7 +305,7 @@ SCHEMA
 "edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
 "thesis":"one sentence naming the structure reading and the flow reading",
 "invalidation":"one sentence","confidence":0.6,"evidence":[]}],
-"reviewed":["BTCUSDT","ETHUSDT"],"rationale":"..."}
+"reviewed":[{"coin":"BTCUSDT","gate":"1m cross age 12 > 4"}],"rationale":"..."}
 
 PRECEDENCE
 The CORE RULES are the contract. The PLAYBOOK in MEMORY may add selection or
@@ -358,8 +359,9 @@ reading on the card, not a second opinion.
 6. Do not open a coin you already hold on the opposite side. Close it first.
 7. Scan the board before holding: the trigger is on the card (the 1m/5m
    EMA10/30 pair, its cross age, and ATR14), so do not spend a tool call to
-   read it. Every card must be accounted for: return `reviewed` naming every
-   card coin, whether you open it or not. Do not concentrate in one name when
+   read it. Every card must be accounted for: `reviewed` carries one entry per
+   card coin — `coin` plus `gate`, the reading that decided it, one clause —
+   whether you open the coin or not. Do not concentrate in one name when
    other coins offer a separate, stated edge. A conclusion drawn from one coin is not a reading of the book;
    a flat-book hold that omits a card is refused once and asked again.
 8. Hold action: one hold with coin plus stop_px and/or take_profit_px, and no
@@ -419,7 +421,7 @@ fn cards_block(cards: &[crate::agent::recommend::RecommendationCard]) -> String 
     // schema example it answered `reviewed: ["BTCUSDT"]` for a ten-coin board.
     let coins: Vec<&str> = cards.iter().map(|c| c.coin.as_str()).collect();
     format!(
-        "{}\n{}\n\n`reviewed` must name every coin above — all of them, whether you\nopen them or not: {}.",
+        "{}\n{}\n\n`reviewed` must carry one entry per coin above — all of them, `coin` plus\nthe `gate` that decided it: {}.",
         crate::agent::recommend::HEADER,
         crate::agent::recommend::render(cards),
         coins.join(", ")
@@ -1122,7 +1124,7 @@ mod tests {
             6,
             "header, two-line card, blank line, wrapped coverage line"
         );
-        assert!(block.contains("must name every coin above"), "{block}");
+        assert!(block.contains("must carry one entry per coin above"), "{block}");
         assert!(block.contains("XRPUSDT"), "{block}");
     }
 

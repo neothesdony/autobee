@@ -1423,7 +1423,8 @@ mod tests {
         let malformed = r#"{"actions":[{"action":"hold","coin":"BTCUSDT","take_profit_px":"110"}],"reviewed":["BTCUSDT"],"rationale":"x""#;
         let rebuilt = rebuild_decision_json(malformed).expect("the fields are all present");
         let decision = parse_candidate(&rebuilt).expect("valid after the rebuild");
-        assert_eq!(decision.reviewed, ["BTCUSDT"]);
+        assert_eq!(decision.reviewed[0].coin(), "BTCUSDT");
+        assert!(!decision.reviewed[0].has_gate());
     }
 
     /// The same malformed shape `tests/brain.rs::repairs_extra_actions_bracket`

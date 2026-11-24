@@ -74,7 +74,7 @@ pub struct QueenDecision {
     /// A flat-book hold must name every card; the loop refuses once and asks
     /// again when one is missing. An order is never gated by this list.
     #[serde(default)]
-    pub reviewed: Vec<String>,
+    pub reviewed: Vec<ReviewedCoin>,
     #[serde(default)]
     pub rationale: String,
 }
@@ -86,6 +86,42 @@ impl QueenDecision {
             reviewed: Vec::new(),
             rationale: reason.into(),
         }
+    }
+}
+
+/// One card coin a decision accounted for.
+///
+/// The older shape is a bare symbol; it still parses so old decisions read,
+/// but a flat-book hold that uses it has not said which reading gated the
+/// coin, so the coverage gate treats it as a shortfall.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReviewedCoin {
+    Name(String),
+    Gate { coin: String, gate: String },
+}
+
+impl ReviewedCoin {
+    #[must_use]
+    pub fn coin(&self) -> &str {
+        match self {
+            Self::Name(coin) => coin,
+            Self::Gate { coin, .. } => coin,
+        }
+    }
+
+    #[must_use]
+    pub fn gate(&self) -> Option<&str> {
+        match self {
+            Self::Name(_) => None,
+            Self::Gate { gate, .. } => Some(gate),
+        }
+    }
+
+    /// True when the entry carries a non-blank gate clause.
+    #[must_use]
+    pub fn has_gate(&self) -> bool {
+        self.gate().is_some_and(|gate| !gate.trim().is_empty())
     }
 }
 

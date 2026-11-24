@@ -1172,7 +1172,11 @@ impl QueenLoop {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             coverage.cards = cards.len();
             coverage.coins = self.maker.last_coverage().coins;
-            coverage.reviewed.clone_from(&decision.reviewed);
+            coverage.reviewed = decision
+                .reviewed
+                .iter()
+                .map(|entry| entry.coin().to_string())
+                .collect();
         }
         let still_order_free = decision
             .actions
@@ -2447,10 +2451,17 @@ fn engine_hold(decision: &QueenDecision) -> Option<&'static str> {
 /// A subset check: every card must appear, extras are ignored. Order follows
 /// the board so the nudge names coins in the order the Queen read them.
 #[must_use]
-pub(crate) fn missing_reviewed(reviewed: &[String], card_coins: &[String]) -> Vec<String> {
+pub(crate) fn missing_reviewed(
+    reviewed: &[crate::agent::types::ReviewedCoin],
+    card_coins: &[String],
+) -> Vec<String> {
     card_coins
         .iter()
-        .filter(|coin| !reviewed.iter().any(|seen| seen == *coin))
+        .filter(|coin| {
+            !reviewed
+                .iter()
+                .any(|seen| seen.coin() == coin.as_str() && seen.has_gate())
+        })
         .cloned()
         .collect()
 }
@@ -2482,8 +2493,10 @@ pub(crate) fn coverage_nudge(
     }
     Some(format!(
         "COVERAGE: this hold did not account for {}. Every card must be \
-         accounted for in `reviewed`. Return the final JSON again with \
-         `reviewed` naming every card coin, whether you open it or not.",
+         accounted for in `reviewed` as one entry per coin — `{{\"coin\",\"gate\"}}`, \
+         the gate being the single reading that decided that coin. Return the \
+         final JSON again with an entry for every card coin, whether you open it \
+         or not.",
         missing.join(", ")
     ))
 }
@@ -2667,12 +2680,34 @@ mod tests {
     #[test]
     fn a_flat_hold_missing_a_card_gets_a_nudge_naming_it() {
         let cards = vec!["BTCUSDT".to_string(), "ETHUSDT".to_string()];
-        let decision: QueenDecision =
-            serde_json::from_str(r#"{"actions":[],"reviewed":["BTCUSDT"],"rationale":"x"}"#)
-                .unwrap();
+        let decision: QueenDecision = serde_json::from_str(
+            r#"{"actions":[],"reviewed":[{"coin":"BTCUSDT","gate":"1m cross age 12 > 4"}],"rationale":"x"}"#,
+        )
+        .unwrap();
         let nudge = coverage_nudge(&decision, &cards, true).expect("a shortfall");
         assert!(nudge.contains("ETHUSDT"));
         assert!(!nudge.contains("BTCUSDT"));
+    }
+
+    #[test]
+    fn a_bare_coin_without_a_gate_is_still_a_shortfall() {
+        let cards = vec!["BTCUSDT".to_string()];
+        let bare: QueenDecision =
+            serde_json::from_str(r#"{"actions":[],"reviewed":["BTCUSDT"],"rationale":"x"}"#)
+                .unwrap();
+        assert!(coverage_nudge(&bare, &cards, true).is_some());
+
+        let empty_gate: QueenDecision = serde_json::from_str(
+            r#"{"actions":[],"reviewed":[{"coin":"BTCUSDT","gate":"  "}],"rationale":"x"}"#,
+        )
+        .unwrap();
+        assert!(coverage_nudge(&empty_gate, &cards, true).is_some());
+
+        let gated: QueenDecision = serde_json::from_str(
+            r#"{"actions":[],"reviewed":[{"coin":"BTCUSDT","gate":"1m cross age 12 > 4"}],"rationale":"x"}"#,
+        )
+        .unwrap();
+        assert!(coverage_nudge(&gated, &cards, true).is_none());
     }
 
     #[test]

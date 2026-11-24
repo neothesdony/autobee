@@ -93,7 +93,7 @@ impl DecisionMaker for MixedMaker {
                     evidence: Vec::new(),
                 },
             ],
-            reviewed: vec!["BTCUSDT".into()],
+            reviewed: vec![autobees::agent::types::ReviewedCoin::Name("BTCUSDT".into())],
             rationale: "mixed".into(),
         }
     }

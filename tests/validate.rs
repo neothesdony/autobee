@@ -281,5 +281,6 @@ fn validation_preserves_the_reviewed_list() {
     });
     let (decision, dropped) = schema_validate_with_drops(raw).unwrap();
     assert_eq!(dropped.len(), 0);
-    assert_eq!(decision.reviewed, ["BTCUSDT", "ETHUSDT"]);
+    let coins: Vec<&str> = decision.reviewed.iter().map(|r| r.coin()).collect();
+    assert_eq!(coins, ["BTCUSDT", "ETHUSDT"]);
 }
