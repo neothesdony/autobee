@@ -149,6 +149,14 @@ pub struct LoopConfig {
     /// Hours after which the floor stops applying, so a stale thesis can
     /// leave. `0` disables the escape.
     pub stale_bars: u64,
+    /// Whether the Queen may close or trim. Off, the stop and the target own
+    /// the exit; a hold may only move protection.
+    pub queen_close: bool,
+    /// Distance floor for a protection move, in ATR(5m) from the mark. `0`
+    /// disables the ATR term.
+    pub protect_min_atr: f64,
+    /// Distance floor backstop, percent of the mark. `0` disables the term.
+    pub protect_min_pct: f64,
     /// Kept for compatibility. Queen proposals always shadow; this flag does
     /// not permit activating one without the A/B window.
     pub playbook_auto_approve: bool,
@@ -213,6 +221,9 @@ impl Default for LoopConfig {
             supersede_min_samples: 5,
             min_profit_r: 0.0,
             stale_bars: 8,
+            queen_close: true,
+            protect_min_atr: 0.0,
+            protect_min_pct: 0.0,
             playbook_auto_approve: false,
             playbook_review: true,
             playbook_review_coins: 10,

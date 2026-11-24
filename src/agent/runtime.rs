@@ -158,6 +158,10 @@ struct BrainMaker {
     /// True when the engine is trading the venue for real. The leverage rule
     /// differs: live states the owner's 20x ceiling, paper models the same rule.
     live: bool,
+    /// Whether the schema and rule 9 offer a close. `execute.rs` is the
+    /// authority; this only keeps the prompt from asking for an action the
+    /// engine will refuse.
+    queen_close: bool,
 }
 
 #[async_trait]
@@ -262,7 +266,7 @@ impl BrainMaker {
     /// tool returns, so the example never disagrees with the tool the prompt
     /// tells the model to call.
     fn system_for(&self, _ctx: &ToolCtx<'_>) -> String {
-        system_prompt(self.live)
+        system_prompt_with(self.live, self.queen_close)
     }
 
     /// The memory pack. The budget is what the whole request leaves after the
@@ -383,7 +387,7 @@ that coin: the cross age, the missing cross, the range floor, the flow.
 Close every action object with } and add no trailing commas.
 
 SCHEMA
-{"actions":[{"action":"open|add|trim|close|hold","coin":"BTCUSDT","side":"long|short",
+{"actions":[{"action":"{{ACTIONS}}","coin":"BTCUSDT","side":"long|short",
 "size_usd":"<notional>","leverage":5,"stop_px":"90","take_profit_px":null,
 "edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
 "thesis":"one sentence naming the structure reading and the flow reading",
@@ -439,7 +443,8 @@ open it, and you must say why in the thesis. Nothing in a card refuses a trade;
 if you choose it, it goes, and only the order-integrity checks can refuse it.
 Your 15m read is one
 reading on the card, not a second opinion.
-6. Do not open a coin you already hold on the opposite side. Close it first.
+6. Do not open a coin you already hold on the opposite side: an opposing
+   open would flip the position and clear its protection, so it is refused.
 7. Scan the board before holding: the trigger is on the card (the 1m/5m
    EMA10/30 pair, its cross age, and ATR14), so do not spend a tool call to
    read it. Every card must be accounted for: `reviewed` carries one entry per
@@ -451,9 +456,7 @@ reading on the card, not a second opinion.
    size_usd. A hold never opens a position. To change nothing, use empty actions.
 9. stop_px and take_profit_px are absolute prices, not percentages. On an open,
    a long's stop is below the mark and a short's stop is above it: a stop on
-   the profit side protects nothing and is refused. The guard enforces stop_px;
-   it does not close at take_profit_px. Return a close or trim when the mark
-   reaches your target.
+   the profit side protects nothing and is refused. {{EXIT_RULE}}
 10. Confidence is recorded, never a veto. The card states Laya's direction
     over the next hour only when both option orders named it; when they
     disagree or the lead is thin the card says HOLD. Its probability is
@@ -511,19 +514,49 @@ fn cards_block(cards: &[crate::agent::recommend::RecommendationCard]) -> String 
     )
 }
 
+/// Rule 9's tail, per exit policy. The two strings are the whole behavioural
+/// difference between "the Queen may close" and "the stop and the target own
+/// the exit"; the rule is enforced in `execute.rs`, not by this text.
+const EXIT_RULE_QUEEN: &str = "The guard enforces stop_px; it does not close at \
+take_profit_px. Return a close or trim when the mark reaches your target.";
+
+const EXIT_RULE_STRUCTURAL: &str = "The guard enforces stop_px and take_profit_px. You \
+cannot close or trim: the stop and the target own the exit. A hold may move those two \
+levels only, never inside the distance floor the engine enforces.";
+
 /// The Queen's system prompt. The leverage rule differs between live and
 /// paper, so a paper run predicts the live one.
 ///
 /// Public so a live model comparison can drive the same prompt the engine
 /// renders, rather than a paraphrased copy that drifts from it.
 pub fn system_prompt(live: bool) -> String {
+    system_prompt_with(live, true)
+}
+
+/// The prompt for a configured exit policy. `queen_close` false removes the
+/// close and trim actions from the schema and states that the stop and target
+/// own the exit; `execute.rs` refuses them either way the flag is set.
+pub fn system_prompt_with(live: bool, queen_close: bool) -> String {
     let cap = MAX_LEVERAGE.to_string();
     let leverage_rule = if live {
         LEVERAGE_RULE_LIVE.replace("{0}", &cap)
     } else {
         LEVERAGE_RULE_PAPER.replace("{0}", &cap)
     };
-    SYSTEM_TEMPLATE.replace("{{LEVERAGE_RULE}}", &leverage_rule)
+    let actions = if queen_close {
+        "open|add|trim|close|hold"
+    } else {
+        "open|add|hold"
+    };
+    let exit_rule = if queen_close {
+        EXIT_RULE_QUEEN
+    } else {
+        EXIT_RULE_STRUCTURAL
+    };
+    SYSTEM_TEMPLATE
+        .replace("{{LEVERAGE_RULE}}", &leverage_rule)
+        .replace("{{ACTIONS}}", actions)
+        .replace("{{EXIT_RULE}}", exit_rule)
 }
 
 pub const MIN_QUOTE_VOLUME_USDT: u64 = 100_000_000;
@@ -734,6 +767,7 @@ pub fn init(
             request_tokens: cfg.agent_request_tokens,
             spend: spend.clone(),
             live: cfg.mode == "live",
+            queen_close: cfg.agent_queen_close,
         })
     };
 
@@ -784,6 +818,9 @@ pub fn init(
             supersede_min_samples: cfg.agent_supersede_min_samples,
             min_profit_r: cfg.agent_min_profit_r,
             stale_bars: cfg.agent_stale_bars,
+            queen_close: cfg.agent_queen_close,
+            protect_min_atr: cfg.agent_protect_min_atr,
+            protect_min_pct: cfg.agent_protect_min_pct,
             playbook_auto_approve: cfg.agent_playbook_auto_approve,
             playbook_review: cfg.agent_playbook_review,
             playbook_review_coins: cfg.agent_playbook_review_coins,
@@ -846,7 +883,9 @@ pub fn init(
 
 #[cfg(test)]
 mod tests {
-    use super::{BrainMaker, MAX_LEVERAGE, cards_block, system_prompt, top_by_volume};
+    use super::{
+        BrainMaker, MAX_LEVERAGE, cards_block, system_prompt, system_prompt_with, top_by_volume,
+    };
     use crate::agent::brain::SharedChat;
     use crate::agent::brain::{
         Budget, ChatMessage, ChatResponse, ChatToolBrain, ChatTransport, Session,
@@ -951,6 +990,20 @@ mod tests {
         assert!(system.contains("stop_px and take_profit_px are absolute prices"));
         assert!(system.contains("enforces stop_px"));
         assert!(system.contains("does not close at take_profit_px"));
+    }
+
+    /// The schema and rule 9 follow the configured exit policy. The text is
+    /// only the announcement; `execute.rs` refuses either intent.
+    #[test]
+    fn the_no_close_prompt_drops_the_exit_actions() {
+        let system = system_prompt_with(false, false);
+        assert!(system.contains("\"action\":\"open|add|hold\""));
+        assert!(!system.contains("trim|close"));
+        assert!(system.contains("cannot close or trim"));
+        assert!(!system.contains("Return a close or trim"));
+        let old = system_prompt_with(false, true);
+        assert!(old.contains("open|add|trim|close|hold"));
+        assert!(old.contains("Return a close or trim"));
     }
 
     /// A stop is a price, and the side it sits on is a rule the model must be
@@ -1092,6 +1145,7 @@ mod tests {
                 Decimal::ZERO,
             )),
             live: false,
+            queen_close: true,
         }
     }
 

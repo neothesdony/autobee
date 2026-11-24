@@ -3905,6 +3905,17 @@ async fn exit_cycle(
     intent: QueenIntent,
     stale: bool,
 ) -> (Arc<Memory>, Arc<RecordingExec>) {
+    exit_cycle_with(mark, intent, stale, true).await
+}
+
+/// `exit_cycle` with the configured exit policy. `queen_close` false is the
+/// policy where the stop and the target own the exit.
+async fn exit_cycle_with(
+    mark: Decimal,
+    intent: QueenIntent,
+    stale: bool,
+    queen_close: bool,
+) -> (Arc<Memory>, Arc<RecordingExec>) {
     let memory = Arc::new(Memory::in_memory().unwrap());
     let exec = Arc::new(RecordingExec {
         orders: Mutex::new(Vec::new()),
@@ -3927,6 +3938,7 @@ async fn exit_cycle(
     let mut queen = build(memory.clone(), Box::new(maker), exec.clone(), true);
     queen.cfg.min_profit_r = 1.0;
     queen.cfg.stale_bars = 8;
+    queen.cfg.queen_close = queen_close;
     queen.cycle(&StubVenue, Decimal::from(1_000)).await;
 
     if stale {
@@ -5458,5 +5470,31 @@ async fn an_unanswered_first_gate_never_earns_venue_ok() {
     assert!(
         !queen.venue_ok(),
         "new risk stays blocked until the venue answers"
+    );
+}
+
+/// The no-close policy: the Queen's exit is refused, the position survives,
+/// and the veto says why. The guard and the venue orders are not this path.
+#[tokio::test]
+async fn a_close_is_vetoed_when_the_stop_owns_the_exit() {
+    let (memory, exec) = exit_cycle_with(Decimal::from(95), close(50), false, false).await;
+    assert_eq!(
+        exec.orders.lock().unwrap().len(),
+        1,
+        "the open is the only order; the close must not reach the venue"
+    );
+    let vetoes = memory.recent_journal_kinds(&["code_veto"], 5).unwrap();
+    assert!(
+        vetoes
+            .iter()
+            .any(|entry| entry.text.contains("close not available")),
+        "{vetoes:?}"
+    );
+    assert!(
+        memory
+            .open_thesis_by_coin("BTCUSDT")
+            .unwrap()
+            .is_some(),
+        "the position survives a refused close"
     );
 }

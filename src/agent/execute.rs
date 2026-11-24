@@ -152,8 +152,53 @@ impl QueenLoop {
         Ok(mark)
     }
 
-    pub(crate) async fn execute_actions(&self, decision: &QueenDecision, env: ExecEnv<'_>) {
-        let venue = env.venue;
+    /// The protection floor in price units: how close to the mark a hold may
+    /// move a stop or a target. `ATR(5m) × multiple`, floored by the
+    /// configured percentage of the mark, so a quiet tape cannot shrink the
+    /// floor into a disguised close. A market that cannot be read leaves the
+    /// percentage term standing; both terms zero disables the floor.
+    async fn protect_floor(&self, coin: &str, mark: Decimal) -> Decimal {
+        let pct = if self.cfg.protect_min_pct > 0.0 {
+            Decimal::try_from(self.cfg.protect_min_pct).unwrap_or_default()
+                / Decimal::from(100)
+                * mark
+        } else {
+            Decimal::ZERO
+        };
+        let atr_part = if self.cfg.protect_min_atr > 0.0 {
+            match self.market.as_deref() {
+                Some(market) => {
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    match market.candles(coin, "5m", 16).await {
+                        Ok(candles) => {
+                            let completed = crate::market::candles::completed_bars_with(
+                                &candles,
+                                now_ms,
+                                crate::market::candles::FIVE_MIN_MS,
+                            );
+                            crate::market::indicators::atr(completed, 14)
+                                * Decimal::try_from(self.cfg.protect_min_atr)
+                                    .unwrap_or_default()
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                coin,
+                                %err,
+                                "protection floor: 5m candles unreadable; percentage floor stands"
+                            );
+                            Decimal::ZERO
+                        }
+                    }
+                }
+                None => Decimal::ZERO,
+            }
+        } else {
+            Decimal::ZERO
+        };
+        pct.max(atr_part)
+    }
+
+    pub(crate) async fn execute_actions(&self, decision: &QueenDecision, env: ExecEnv<'_>) {        let venue = env.venue;
         let margin = env.margin;
         let margin_at_start = env.margin_at_start;
         let round = env.round;
@@ -185,6 +230,21 @@ impl QueenLoop {
         );
 
         for (index, planned) in decision.actions.iter().enumerate() {
+            // The stop and the target own the exit when `queen_close` is off.
+            // A close or trim is refused here, not reinterpreted: turning the
+            // model's exit into a protective order would hide which actor
+            // ended the trade. The veto is journalled so the card says why.
+            if !self.cfg.queen_close
+                && matches!(planned.action, Action::Close | Action::Trim)
+            {
+                let coin = planned.coin.clone().unwrap_or_default();
+                self.record_code_veto(
+                    &coin,
+                    "close not available: the stop and the target own the exit",
+                    decision_id,
+                );
+                continue;
+            }
             tracing::debug!(
                 cycle = round,
                 index,
@@ -466,6 +526,8 @@ impl QueenLoop {
                                 clamped.stop_px,
                                 clamped.take_profit_px,
                                 self.cfg.allow_protection_widen,
+                                self.protect_floor(&symbol, mark.unwrap_or(position.entry))
+                                    .await,
                             ) {
                                 crate::agent::protection::ProtectionDecision::NoChange => {
                                     continue;

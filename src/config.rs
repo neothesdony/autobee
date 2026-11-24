@@ -168,6 +168,14 @@ pub struct Config {
     /// A discretionary close is refused below this many R of profit. `0`
     /// turns the floor off.
     pub agent_min_profit_r: f64,
+    /// Whether the Queen may close or trim at all. Off, the stop and the
+    /// target own the exit and only a protection hold can change the trade.
+    pub agent_queen_close: bool,
+    /// Distance floor for a protection move, in ATR(5m) from the mark. `0`
+    /// disables the ATR term.
+    pub agent_protect_min_atr: f64,
+    /// Distance floor backstop, percent of the mark. `0` disables the term.
+    pub agent_protect_min_pct: f64,
     /// How many hours a position may sit before the profit floor stops
     /// applying, so an invalidated thesis can still leave. `0` = no escape.
     pub agent_stale_bars: u64,
@@ -418,6 +426,9 @@ impl Config {
             agent_supersede_min_samples: parse_or("AGENT_SUPERSEDE_MIN_SAMPLES", 5)?,
             agent_enforce_take_profit: parse_or("AGENT_ENFORCE_TAKE_PROFIT", false)?,
             agent_min_profit_r: parse_or("AGENT_MIN_PROFIT_R", 0.0)?,
+            agent_queen_close: parse_or("AGENT_QUEEN_CLOSE", true)?,
+            agent_protect_min_atr: parse_or("AGENT_PROTECT_MIN_ATR", 0.0)?,
+            agent_protect_min_pct: parse_or("AGENT_PROTECT_MIN_PCT", 0.0)?,
             agent_stale_bars: parse_or("AGENT_STALE_BARS", 8)?,
             agent_paper_weight,
             agent_playbook_auto_approve: parse_or("AGENT_PLAYBOOK_AUTO_APPROVE", false)?,

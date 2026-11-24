@@ -20,6 +20,14 @@ pub enum ProtectionReject {
     WrongSide,
     WidensRisk,
     TakeProfitWrongSide,
+    /// The proposed stop sits inside the distance floor. A stop at the mark
+    /// is a market close with extra steps, so the floor is what makes "the
+    /// stop and target own the exit" a property of the engine rather than a
+    /// prompt instruction.
+    StopTooClose,
+    /// The proposed target sits inside the distance floor: a target one tick
+    /// from the mark would fire immediately and take the trade out early.
+    TakeProfitTooClose,
 }
 
 impl ProtectionReject {
@@ -30,6 +38,8 @@ impl ProtectionReject {
             Self::WrongSide => "protection_wrong_side",
             Self::WidensRisk => "protection_widens_risk",
             Self::TakeProfitWrongSide => "protection_take_profit_wrong_side",
+            Self::StopTooClose => "protection_stop_too_close",
+            Self::TakeProfitTooClose => "protection_take_profit_too_close",
         }
     }
 }
@@ -42,6 +52,9 @@ pub enum ProtectionDecision {
 }
 
 /// `max_mark_age_secs == 0` disables the age check (tests and paper).
+/// `min_distance` is the protection floor in price units: a stop or target
+/// proposed inside it is refused. `0` disables the floor.
+#[allow(clippy::too_many_arguments)]
 pub fn check(
     position: &Position,
     mark: Option<Decimal>,
@@ -50,6 +63,7 @@ pub fn check(
     proposed_stop: Option<Decimal>,
     proposed_take_profit: Option<Decimal>,
     allow_widen: bool,
+    min_distance: Decimal,
 ) -> ProtectionDecision {
     if position.qty.is_zero() {
         return ProtectionDecision::NoChange;
@@ -71,6 +85,15 @@ pub fn check(
         };
         if !correct_side {
             return ProtectionDecision::Reject(ProtectionReject::WrongSide);
+        }
+        if min_distance > Decimal::ZERO {
+            let too_close = match position.side {
+                Side::Long => stop > mark - min_distance,
+                Side::Short => stop < mark + min_distance,
+            };
+            if too_close {
+                return ProtectionDecision::Reject(ProtectionReject::StopTooClose);
+            }
         }
         if !allow_widen {
             if let Some(old_stop) = position.stop_px {
@@ -98,6 +121,15 @@ pub fn check(
         };
         if !correct_side {
             return ProtectionDecision::Reject(ProtectionReject::TakeProfitWrongSide);
+        }
+        if min_distance > Decimal::ZERO {
+            let too_close = match position.side {
+                Side::Long => take_profit < mark + min_distance,
+                Side::Short => take_profit > mark - min_distance,
+            };
+            if too_close {
+                return ProtectionDecision::Reject(ProtectionReject::TakeProfitTooClose);
+            }
         }
     }
 

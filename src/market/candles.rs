@@ -9,6 +9,9 @@ pub const HOUR_MS: i64 = 3_600_000;
 
 /// The 15m bar the playbook's long confirmation reads.
 pub const FIFTEEN_MIN_MS: i64 = 900_000;
+/// Five minutes in milliseconds: the timeframe of the protection distance
+/// floor and of the trend the trigger is read inside.
+pub const FIVE_MIN_MS: i64 = 300_000;
 
 /// The duration of a kline interval. `None` for a calendar month, whose
 /// length varies, and for anything the venue does not name here.
