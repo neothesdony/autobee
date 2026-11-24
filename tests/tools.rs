@@ -1033,3 +1033,75 @@ fn usefulness_means_data_not_success() {
         json!({"symbol": "BTCUSDT", "rsi": 55.0})
     )));
 }
+
+fn trigger_series(interval: &str, closes: &[f64], now_ms: i64) -> Vec<Candle> {
+    let bar = match interval {
+        "1m" => 60_000,
+        "5m" => 300_000,
+        _ => 900_000,
+    };
+    let n = closes.len() as i64;
+    closes
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let close = Decimal::try_from(*c).unwrap();
+            Candle {
+                open_time: now_ms - (n - i as i64) * bar,
+                open: close,
+                high: close + Decimal::ONE,
+                low: close - Decimal::ONE,
+                close,
+                volume: Decimal::from(100),
+                quote_volume: Decimal::ZERO,
+                taker_buy_quote_volume: Decimal::ZERO,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn the_trigger_reads_a_cross_on_completed_bars() {
+    let now = 1_800_000_000_000;
+    let mut closes: Vec<f64> = (0..20).map(|i| 100.0 - i as f64).collect();
+    closes.extend((0..20).map(|i| 80.0 + i as f64));
+    let trigger =
+        autobees::agent::tools::trigger_from(&trigger_series("1m", &closes, now), "1m", now)
+            .expect("full series");
+    assert!(trigger.up, "ema10 finishes above ema30");
+    assert!(
+        trigger.cross_age.is_some(),
+        "the pair crossed inside the window"
+    );
+    assert!(trigger.atr_pct.is_some_and(|pct| pct > 0.0));
+}
+
+#[test]
+fn a_short_trigger_series_is_unknown() {
+    let now = 1_800_000_000_000;
+    let candles = trigger_series("1m", &[100.0; 20], now);
+    assert_eq!(autobees::agent::tools::trigger_from(&candles, "1m", now), None);
+}
+
+#[test]
+fn a_forming_bar_does_not_move_the_trigger() {
+    let now = 1_800_000_000_000;
+    let mut closes: Vec<f64> = (0..20).map(|i| 100.0 - i as f64).collect();
+    closes.extend((0..20).map(|i| 80.0 + i as f64));
+    let mut candles = trigger_series("1m", &closes, now);
+    let before = autobees::agent::tools::trigger_from(&candles, "1m", now).expect("reading");
+    candles.push(Candle {
+        open_time: now,
+        open: Decimal::ONE,
+        high: Decimal::ONE,
+        low: Decimal::ONE,
+        close: Decimal::ONE,
+        volume: Decimal::ONE,
+        quote_volume: Decimal::ZERO,
+        taker_buy_quote_volume: Decimal::ZERO,
+    });
+    assert_eq!(
+        autobees::agent::tools::trigger_from(&candles, "1m", now),
+        Some(before)
+    );
+}

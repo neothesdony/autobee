@@ -277,6 +277,49 @@ pub async fn call_named(
     call(tool, args, ctx).await
 }
 
+/// One timeframe's entry trigger, read from completed bars.
+///
+/// A short history, an unknown timeframe, or an unreadable series is `None`:
+/// the trigger is unknown, never a default pair.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Trigger {
+    /// `ema10` above `ema30` on the newest completed bar.
+    pub up: bool,
+    /// Completed bars since the pair last crossed; `None` when the window
+    /// holds no cross.
+    pub cross_age: Option<usize>,
+    /// ATR14 as a share of the last close, in percent.
+    pub atr_pct: Option<f64>,
+}
+
+/// Read the 1m/5m trigger the playbook times an entry with.
+///
+/// This is the same arithmetic the `indicators` payload carries, extracted so
+/// the card can show it for every coin without a tool call. It reads completed
+/// bars only, on the caller's clock.
+#[must_use]
+pub fn trigger_from(candles: &[Candle], tf: &str, now_ms: i64) -> Option<Trigger> {
+    let bar_ms = interval_ms(tf)?;
+    let completed = completed_bars_with(candles, now_ms, bar_ms);
+    let closes: Vec<Decimal> = completed.iter().map(|c| c.close).collect();
+    let fast = crate::market::indicators::ema_path(&closes, 10)?;
+    let slow = crate::market::indicators::ema_path(&closes, 30)?;
+    let up = *fast.last()? > *slow.last()?;
+    let cross_age = crate::market::indicators::cross_age(&fast, &slow);
+    let last = closes.last().copied()?;
+    let atr = crate::market::indicators::atr(completed, 14);
+    // ATR as a share of price, not a change: `pct_change` would subtract the
+    // price and report a near -100% reading.
+    let atr_pct = (!last.is_zero())
+        .then(|| atr / last * Decimal::from(100))
+        .and_then(|value| value.to_f64());
+    Some(Trigger {
+        up,
+        cross_age,
+        atr_pct,
+    })
+}
+
 /// The `Indicators` result. Pure so the JSON contract is testable without a
 /// `ToolCtx`: a missing calibration must be `null`, never zeros or NaN.
 fn indicator_payload(
