@@ -1,5 +1,6 @@
 /target
 /.env
+/.env.bak*
 /.superpowers
 *.log
 node_modules/
