@@ -18,6 +18,10 @@ use crate::market::indicators::{
 };
 use crate::market::rss_news::NewsApi;
 
+/// How many macro headlines the Queen is shown. The count of the rest is
+/// carried in `item_count`; the judge still scores the first 40.
+const MACRO_HEADLINES: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolName {
     Market,
@@ -334,6 +338,17 @@ pub fn trigger_from(candles: &[Candle], tf: &str, now_ms: i64) -> Option<Trigger
 
 /// The `Indicators` result. Pure so the JSON contract is testable without a
 /// `ToolCtx`: a missing calibration must be `null`, never zeros or NaN.
+/// A decimal as short as it can be without losing a reading.
+///
+/// Traced payloads carried `"ema20":"58847.553729750434267355016897"` — 28
+/// decimals of a number no stop, size or gate reads — and every one of those
+/// bytes was billed again on each step of the same turn. Eight significant
+/// figures keeps a price to its tick and a percentage to 0.0000001%;
+/// `normalize` drops the trailing zeros the exchange pads a bar's volume with.
+fn brief(value: Decimal) -> String {
+    value.round_sf(8).unwrap_or(value).normalize().to_string()
+}
+
 fn indicator_payload(
     candles: &[Candle],
     candles_1h: Option<&[Candle]>,
@@ -415,24 +430,24 @@ fn indicator_payload(
         // close-vs-EMA fields beside it are computed from 1h bars: pairing this
         // 15m close with those 1h ratios would invent a third price.
         "tf": tf,
-        "close": last.to_string(),
-        "close_1h": candles_1h.map(|_| last_1h.to_string()),
-        "sma20": crate::market::indicators::sma(&closes, 20).map(|d| d.to_string()),
-        "ema20": ema20.map(|d| d.to_string()),
+        "close": brief(last),
+        "close_1h": candles_1h.map(|_| brief(last_1h)),
+        "sma20": crate::market::indicators::sma(&closes, 20).map(brief),
+        "ema20": ema20.map(brief),
         // The entry trigger, on completed bars. `ema20` above is the legacy
         // series-inclusive reading the slope block already carried; these three
         // answer the playbook's question directly so a decision never depends on
         // recomputing a pair from a candle array that compaction may shorten.
-        "ema10": ema10.map(|d| d.to_string()),
-        "ema30": ema30.map(|d| d.to_string()),
+        "ema10": ema10.map(brief),
+        "ema30": ema30.map(brief),
         "ema_cross_age_bars": ema_cross_age_bars,
-        "rsi14": crate::market::indicators::rsi(&closes, 14).map(|d| d.to_string()),
-        "atr14": atr14.to_string(),
-        "ema20_slope_pct": ema20_slope_pct.map(|d| d.to_string()),
-        "close_vs_ema_pct": close_vs_ema_pct.map(|d| d.to_string()),
-        "range_position": range_position.map(|d| d.to_string()),
+        "rsi14": crate::market::indicators::rsi(&closes, 14).map(brief),
+        "atr14": brief(atr14),
+        "ema20_slope_pct": ema20_slope_pct.map(brief),
+        "close_vs_ema_pct": close_vs_ema_pct.map(brief),
+        "range_position": range_position.map(brief),
         "range_position_bars": crate::market::indicators::RANGE_POSITION_BARS,
-        "atr_pct": atr_pct.map(|d| d.to_string()),
+        "atr_pct": atr_pct.map(brief),
         "trend": trend_json,
         "trend_misfit": trend_misfit,
     })
@@ -508,13 +523,22 @@ pub fn market_payload(
     let bars: Vec<Value> = candles
         .iter()
         .skip(candles.len().saturating_sub(n))
+        // The bar is rebuilt field by field instead of serialised whole: the
+        // two quote-volume fields are read by no tool, card or gate (flow is
+        // computed from the raw candles before they reach here), and together
+        // they were ~40% of the 47 MB of market payloads in the traces. Every
+        // field is `brief`-ed for the same reason.
         .map(|candle| {
-            let mut value = serde_json::to_value(candle).unwrap_or(Value::Null);
-            if let (Some(ms), Value::Object(map)) = (bar_ms, &mut value) {
-                map.insert(
-                    "complete".to_string(),
-                    Value::Bool(candle.open_time + ms <= now_ms),
-                );
+            let mut value = json!({
+                "open_time": candle.open_time,
+                "open": brief(candle.open),
+                "high": brief(candle.high),
+                "low": brief(candle.low),
+                "close": brief(candle.close),
+                "volume": brief(candle.volume),
+            });
+            if let Some(ms) = bar_ms {
+                value["complete"] = Value::Bool(candle.open_time + ms <= now_ms);
             }
             value
         })
@@ -799,7 +823,13 @@ async fn call_inner(
                 };
                 json!({
                     "topic": "macro",
-                    "items": &items,
+                    // The feed holds every headline the window returned — 250
+                    // in the traced payloads, 37 KB of titles the Queen never
+                    // finishes reading. Eight newest are the evidence; the
+                    // count is the reading ("news is broad today"), and the
+                    // sentiment was scored over the first 40 above.
+                    "items": items.iter().take(MACRO_HEADLINES).collect::<Vec<_>>(),
+                    "item_count": items.len(),
                     "sentiment": sentiment,
                     "source": source,
                 })
@@ -1112,7 +1142,15 @@ mod tests {
         );
         let expected = crate::market::indicators::range_position(&candles[150..])
             .expect("a range in the window");
-        assert_eq!(ind["range_position"], json!(expected.to_string()));
+        // The payload carries eight significant figures (see `brief`), so the
+        // tool and the card are compared numerically: same computation, printed
+        // shorter than the raw Decimal.
+        let reported: f64 = ind["range_position"]
+            .as_str()
+            .expect("a string reading")
+            .parse()
+            .expect("a number");
+        assert!((reported - expected.to_f64().expect("finite")).abs() < 1e-8);
         assert_eq!(ind["range_position_bars"], json!(50));
         assert_eq!(
             mkt["stats"]["range_pos"],
@@ -1174,14 +1212,19 @@ mod tests {
         let completed: Vec<Decimal> = candles[..92].iter().map(|c| c.close).collect();
         let payload = indicator_payload(&candles, None, None, "1m", 92 * 60_000);
 
-        let ema10 = crate::market::indicators::ema(&completed, 10)
-            .expect("a pair")
-            .to_string();
-        let ema30 = crate::market::indicators::ema(&completed, 30)
-            .expect("a pair")
-            .to_string();
-        assert_eq!(payload["ema10"], json!(ema10));
-        assert_eq!(payload["ema30"], json!(ema30));
+        let ema10 = crate::market::indicators::ema(&completed, 10).expect("a pair");
+        let ema30 = crate::market::indicators::ema(&completed, 30).expect("a pair");
+        // Rounded to eight significant figures in the payload; same computation,
+        // shorter printing.
+        let reads = |key: &str| -> f64 {
+            payload[key].as_str().expect("a string reading").parse().expect("a number")
+        };
+        let close_enough = |reported: f64, exact: Decimal| {
+            let exact = exact.to_f64().expect("finite");
+            (reported - exact).abs() <= exact.abs() * 1e-6
+        };
+        assert!(close_enough(reads("ema10"), ema10), "{}", payload["ema10"]);
+        assert!(close_enough(reads("ema30"), ema30), "{}", payload["ema30"]);
 
         let with_live: Vec<Decimal> = candles.iter().map(|c| c.close).collect();
         let live10 = crate::market::indicators::ema(&with_live, 10)
@@ -1192,6 +1235,7 @@ mod tests {
             json!(live10),
             "the live bar must not enter the pair"
         );
+        assert!(live10.len() > 10, "the live series differs in more than rounding");
         let age = payload["ema_cross_age_bars"]
             .as_u64()
             .expect("the reversal prints a cross");

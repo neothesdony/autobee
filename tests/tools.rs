@@ -999,7 +999,7 @@ async fn a_coin_with_no_coverage_returns_no_headlines() {
 }
 
 #[tokio::test]
-async fn the_macro_call_keeps_every_headline() {
+async fn the_macro_call_caps_the_headline_list() {
     let memory = Memory::in_memory().unwrap();
     let ledger = Ledger::default();
     let marks = HashMap::new();
@@ -1010,6 +1010,51 @@ async fn the_macro_call_keeps_every_headline() {
 
     let out = call_named("news", json!({}), &ctx).await.unwrap();
     assert_eq!(out.0["items"].as_array().unwrap().len(), 2);
+    assert_eq!(out.0["item_count"], json!(2));
+}
+
+/// A macro feed is every headline in the window — the traced payloads carried
+/// 250 of them, 37 KB of titles the Queen never finishes reading. The payload
+/// shows eight and states the count.
+#[tokio::test]
+async fn a_long_macro_feed_is_capped_but_counted() {
+    struct ManyNews;
+
+    #[async_trait]
+    impl NewsApi for ManyNews {
+        async fn headlines(&self) -> Vec<Headline> {
+            (0..20)
+                .map(|i| Headline {
+                    title: format!("Story {i} names bitcoin"),
+                    ts: now_secs() - i64::from(i),
+                })
+                .collect()
+        }
+        async fn reading(&self, coins: &[String]) -> HashMap<String, NewsReading> {
+            autobees::market::rss_news::deterministic_readings(
+                &self.headlines().await,
+                coins,
+                now_secs(),
+                24,
+            )
+        }
+    }
+
+    let memory = Memory::in_memory().unwrap();
+    let ledger = Ledger::default();
+    let marks = HashMap::new();
+    let market = StubMarket;
+    let news = ManyNews;
+    let mut ctx = ctx(&memory, &market, &ledger, &marks);
+    ctx.news = Some(&news);
+
+    let out = call_named("news", json!({}), &ctx).await.unwrap();
+    assert_eq!(out.0["items"].as_array().unwrap().len(), 8);
+    assert_eq!(
+        out.0["item_count"],
+        json!(20),
+        "the count is the reading; the titles are the evidence"
+    );
 }
 
 #[test]
