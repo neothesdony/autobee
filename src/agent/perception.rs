@@ -206,13 +206,15 @@ pub async fn judge_news(
         })
         .collect();
 
-    // The ranking: which of these headlines is about this coin? The label
-    // is the position and the HEADLINE is the description, so every option
-    // names exactly one distinct title.
+    // The ranking: which headlines contain info that could materially impact
+    // this coin's price over the next 60 min? Generic mentions excluded.
     let ranking = judge
         .choice(
             &state,
-            &format!("Which of these headlines is about {coin}?"),
+            &format!(
+                "Which headlines contain information that could materially impact {coin}'s \
+                 price over the next 60 minutes? Ignore generic mentions."
+            ),
             &options,
         )
         .await
@@ -253,7 +255,11 @@ pub async fn judge_news(
     let outcome = judge
         .score(
             &selected,
-            &format!("What direction does the news in these headlines point for {coin}?"),
+            &format!(
+                "These headlines are confirmed relevant to {coin}. \
+                 Over the next 60 minutes, what is the expected price impact? \
+                 Answer on the 5-level scale below."
+            ),
             &crate::agent::questions::NEWS_DIRECTION_LEVELS,
         )
         .await

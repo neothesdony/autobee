@@ -15,11 +15,15 @@ pub const GUARD_YES: f64 = 0.7;
 /// Between the two the judgment is unsettled: it is logged and adds nothing.
 pub const GUARD_NO: f64 = 0.3;
 
-const GUARD_INSTRUCTIONS: &str = "Does this sentence state a limit the engine enforces in code, rather than a discretionary guideline for the trader?";
+const GUARD_INSTRUCTIONS: &str = 
+    "Does this sentence state a rule the CODE enforces (rejects a trade, caps risk, \
+     requires a stop, vetoes an action), rather than advice the QUEEN may follow or ignore? \
+     Code rules: 'stop < 0.5% is refused', 'max 2 positions', 'leverage ≤ 20x'. \
+     Guidelines: 'prefer higher volume', 'avoid choppy markets', 'size from stop'.";
 
-pub const GUARD_YES_MEANING: &str = "a rule the engine implements: a risk cap, a venue rejection, a mandatory stop, or a hard veto on an action";
+pub const GUARD_YES_MEANING: &str = "a rule the code enforces: rejects, caps, requires, or vetoes";
 
-pub const GUARD_NO_MEANING: &str = "a discretionary guideline the Queen may follow or ignore";
+pub const GUARD_NO_MEANING: &str = "a guideline the Queen may follow or ignore";
 
 /// True when a sentence is prose the judge should read.
 ///
@@ -102,12 +106,13 @@ pub async fn engine_rule_sentences(
 }
 
 /// The five levels a news direction is scored on, in wire order.
+/// Each level has a concrete move-size anchor so the judge maps tone → probability.
 pub const NEWS_DIRECTION_LEVELS: [&str; 5] = [
-    "strongly bearish",
-    "bearish",
-    "no directional view",
-    "bullish",
-    "strongly bullish",
+    "strongly bearish: clear negative catalyst, likely >2% adverse move",
+    "bearish: negative tone, likely 0.5-2% adverse move",
+    "neutral: mixed or no material info, likely <0.5% move",
+    "bullish: positive tone, likely 0.5-2% favorable move",
+    "strongly bullish: clear positive catalyst, likely >2% favorable move",
 ];
 
 /// A playbook rule the judge places at or above this probability is a

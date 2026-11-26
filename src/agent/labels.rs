@@ -64,30 +64,32 @@ pub const DIRECTION_HORIZON_MINUTES: u32 = 60;
 
 /// The per-coin direction question.
 ///
-/// It names the outcome (close against the current mark), the horizon (four
-/// completed 15m bars) and the comparison, so an answer is a forecast that can
-/// be scored rather than a preference for a side. The checkpoint's own labels
-/// (`LONG`/`SHORT`/`HOLD`) are kept, and the descriptions define them as
-/// direction over that window.
-pub const RECOMMENDATION_INSTRUCTIONS: &str = "Over the next 60 minutes (four completed 15m bars), will this coin's close be above its current mark?";
+/// Forecast framing: probability that close > mid-price over 4 completed 15m bars.
+/// The state contains 1h/15m/5m/1m structure, volume, and flow.
+/// Answer is a calibrated probability, not a preference.
+pub const RECOMMENDATION_INSTRUCTIONS: &str = 
+    "Forecast: over the next 4 completed 15m bars (60 minutes), \
+     what is the probability this coin's close > current mid-price? \
+     The state below contains 1h/15m/5m/1m structure, volume, and flow. \
+     Answer is a calibrated probability, not a preference.";
 
 /// The three options the recommendation question offers.
 ///
-/// Swapping the order is the second encoding the cycle's fast path confirms a
-/// `HOLD` with; the first pass averages both orders, because the guide says
-/// option order moves the answer on every checkpoint.
+/// Explicit probability thresholds make labels mutually exclusive and
+/// collectively exhaustive. Swapping order is the second encoding for
+/// presentation-invariance (guide: option order moves answer on every checkpoint).
 pub const RECOMMENDATION_OPTIONS: [ChoiceOption<'static>; 3] = [
     ChoiceOption {
         label: "LONG",
-        description: "the close is more likely above the mark than below it over the next 60 minutes",
+        description: "P(close > mid) ≥ 0.60 — clear bullish edge over 60 min",
     },
     ChoiceOption {
         label: "SHORT",
-        description: "the close is more likely below the mark than above it over the next 60 minutes",
+        description: "P(close > mid) ≤ 0.40 — clear bearish edge over 60 min",
     },
     ChoiceOption {
         label: "HOLD",
-        description: "no clear direction over the next 60 minutes: the two outcomes are close",
+        description: "0.40 < P(close > mid) < 0.60 — no tradable edge",
     },
 ];
 
