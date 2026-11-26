@@ -22,7 +22,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use autobees::agent::brain::{
     Budget, ChatMessage, ChatResponse, ChatToolBrain, ChatTransport, HttpChat, Session,
-    TRANSPORT_PREFIX, Usage,
+    TRANSPORT_PREFIX, Usage, WAKE,
 };
 use autobees::agent::memory::Memory;
 use autobees::agent::runtime::{system_prompt, top_by_volume};
@@ -40,7 +40,11 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 
 const WATCH: [&str; 5] = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "BNBUSDT"];
-const TIMEFRAMES: [&str; 4] = ["15m", "1h", "4h", "1d"];
+// The playbook times entries on the 1m/5m EMA10/30 pair, and the card's
+// gate reads 15m/1h structure. A snapshot without 1m/5m made every trigger
+// read "no cross" and every ATR zero, because the `indicators` tool answers
+// on completed bars.
+const TIMEFRAMES: [&str; 6] = ["1m", "5m", "15m", "1h", "4h", "1d"];
 const START_EQUITY: i64 = 500;
 
 fn env_or(key: &str, default: &str) -> String {
@@ -422,6 +426,11 @@ async fn qwen_and_beam_see_the_same_snapshot() {
     let news = snapshot_news().await;
 
     let equity = Decimal::from(START_EQUITY);
+    // The cycle clock the tool gate reads. With `0` every candle sits in the
+    // future, `completed_bars_with` returns an empty slice, and every
+    // completed-bar reading (EMA10/30 cross age, ATR14) comes back null or
+    // zero — a wire the engine never sends.
+    let now_ms = chrono::Utc::now().timestamp_millis();
     let marks: HashMap<String, Decimal> = market
         .tickers
         .iter()
@@ -448,7 +457,16 @@ async fn qwen_and_beam_see_the_same_snapshot() {
             let mut session = Session {
                 model: cfg.model.clone(),
                 system: system_prompt(false),
-                messages: Vec::new(),
+                // `runtime::run_with_system` seeds the turn with the wake user
+                // message. Qwen3.5's chat template raises "No user query found"
+                // on a history that starts with assistant/tool turns, so the
+                // harness must reproduce the engine's first message or it tests
+                // a wire the engine never sends.
+                messages: vec![ChatMessage {
+                    role: "user".into(),
+                    content: Some(WAKE.into()),
+                    ..Default::default()
+                }],
             };
             let memory = Memory::in_memory().expect("memory");
             let ledger = Ledger {
@@ -469,7 +487,7 @@ async fn qwen_and_beam_see_the_same_snapshot() {
                 judge: None,
                 playbook_auto_approve: false,
                 gate: autobees::agent::levels::GateParams::default(),
-                now_ms: 0,
+                now_ms,
             };
 
             let started = Instant::now();

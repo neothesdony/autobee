@@ -15,7 +15,9 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use autobees::agent::brain::{Budget, ChatToolBrain, HttpChat, Session, TRANSPORT_PREFIX};
+use autobees::agent::brain::{
+    Budget, ChatMessage, ChatToolBrain, HttpChat, Session, TRANSPORT_PREFIX, WAKE,
+};
 use autobees::agent::memory::Memory;
 use autobees::agent::tools::{ToolCtx, ToolName};
 use autobees::config::ReasoningEffort;
@@ -157,7 +159,14 @@ Inspect the book and market with your tools before deciding. When the evidence i
 return ONLY one JSON object with this shape: {\"actions\": [], \"rationale\": \"...\"}. \
 An empty actions array is a hold, which is the correct answer when there is no edge."
             .into(),
-        messages: Vec::new(),
+        // The engine seeds every turn with the wake user message
+        // (`runtime::run_with_system`); a provider whose template requires a
+        // user turn fails without it once tool results arrive.
+        messages: vec![ChatMessage {
+            role: "user".into(),
+            content: Some(WAKE.into()),
+            ..Default::default()
+        }],
     };
 
     let started = std::time::Instant::now();

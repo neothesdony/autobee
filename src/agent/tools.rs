@@ -626,7 +626,7 @@ async fn call_inner(
                 .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no market feed"))?;
             let coin =
                 crate::agent::symbol::resolve_coin(ctx.market, &str_arg(&args, "coin")?).await?;
-            let tf = args.get("tf").and_then(Value::as_str).unwrap_or("15m");
+            let tf = tf_arg(&args)?;
             let n = args.get("n").and_then(Value::as_u64).unwrap_or(50) as usize;
             // One window for every range reading: the tool may show `n` bars,
             // but the range it reports is the gate's 50-bar one, so the two
@@ -746,7 +746,7 @@ async fn call_inner(
                 .ok_or_else(|| ToolError::new(ToolErrorCode::NotAvailable, "no market feed"))?;
             let coin =
                 crate::agent::symbol::resolve_coin(ctx.market, &str_arg(&args, "coin")?).await?;
-            let tf = args.get("tf").and_then(Value::as_str).unwrap_or("15m");
+            let tf = tf_arg(&args)?;
             let candles = market
                 .candles(&coin, tf, 200)
                 .await
@@ -976,6 +976,37 @@ fn str_arg(args: &Value, key: &str) -> Result<String, ToolError> {
         .and_then(Value::as_str)
         .map(ToString::to_string)
         .ok_or_else(|| ToolError::new(ToolErrorCode::BadArgs, format!("missing string arg: {key}")))
+}
+
+/// The candle interval a model asked for, validated before any fetch.
+///
+/// `tf` is model input and the venue answers an unknown interval with a 400
+/// that reads like an engine fault. Nothing downstream can measure that
+/// timeframe either: `completed_bars_with` needs its bar length, so the
+/// indicator payload would silently lose every completed-bar reading. Reject
+/// the value here, before the network call, with the set the engine can
+/// compute — the model gets a readable error and can correct its next step.
+///
+/// Matching is exact on purpose: lowercasing would turn a monthly `1M` into a
+/// one-minute `1m`, which is a different series, not a typo to paper over.
+fn tf_arg(args: &Value) -> Result<&str, ToolError> {
+    let tf = match args.get("tf") {
+        None | Some(Value::Null) => "15m",
+        Some(value) => value.as_str().ok_or_else(|| {
+            ToolError::new(ToolErrorCode::BadArgs, "tf must be a string such as \"15m\"")
+        })?,
+    }
+    .trim();
+    if interval_ms(tf).is_some() {
+        return Ok(tf);
+    }
+    Err(ToolError::new(
+        ToolErrorCode::BadArgs,
+        format!(
+            "unknown timeframe {tf:?}; use one of 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 8h, \
+             12h, 1d, 3d, 1w"
+        ),
+    ))
 }
 
 #[cfg(test)]
@@ -1594,6 +1625,68 @@ mod tests {
                 .candles_calls
                 .load(std::sync::atomic::Ordering::SeqCst),
             0
+        );
+    }
+
+    /// The trace on 2026-11-25 15:41 sent `tf: "n"`; the venue answered 400
+    /// Invalid interval and the model saw an engine fault. A model-supplied
+    /// timeframe the engine cannot measure must be refused at the tool edge,
+    /// before the request, with the accepted set.
+    #[tokio::test]
+    async fn an_unknown_timeframe_is_refused_before_the_fetch() {
+        let memory = Memory::in_memory().unwrap();
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let market = SymbolMarket {
+            funding_calls: std::sync::Mutex::new(Vec::new()),
+            candles_calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_instruments: false,
+        };
+        let ctx = symbol_ctx(&market, &memory, &ledger, &marks);
+
+        for tool in [ToolName::Indicators, ToolName::Market] {
+            for tf in [json!("n"), json!("1H"), json!("1m/5m"), json!(5), json!("")] {
+                let err = call(tool, json!({"coin": "BTCUSDT", "tf": tf}), &ctx)
+                    .await
+                    .expect_err("an invalid timeframe must not reach the venue");
+                assert_eq!(err.code, ToolErrorCode::BadArgs, "{tf} on {tool:?}");
+                assert!(
+                    err.message.contains("unknown timeframe")
+                        || err.message.contains("tf must be a string"),
+                    "{tf}: {}",
+                    err.message
+                );
+            }
+        }
+        assert_eq!(
+            market
+                .candles_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no venue request for a timeframe the engine cannot compute"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_valid_timeframe_still_reaches_the_feed() {
+        let memory = Memory::in_memory().unwrap();
+        let ledger = Ledger::default();
+        let marks = HashMap::new();
+        let market = SymbolMarket {
+            funding_calls: std::sync::Mutex::new(Vec::new()),
+            candles_calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_instruments: false,
+        };
+        let ctx = symbol_ctx(&market, &memory, &ledger, &marks);
+        let out = call(ToolName::Indicators, json!({"coin": "BTCUSDT", "tf": " 1h "}), &ctx)
+            .await
+            .expect("a known timeframe must be fetched");
+        assert_eq!(out.0["tf"], json!("1h"));
+        assert_eq!(
+            market
+                .candles_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
         );
     }
 }
