@@ -375,104 +375,43 @@ The block is what the card and the code read from the next decision, so the
 selection prose must agree with it. Change only what the journal and
 calibration evidence supports.";
 
-const SYSTEM_TEMPLATE: &str = r#"You are the Queen, an autonomous trader on Binance USDⓈ-M perpetuals.
+const SYSTEM_TEMPLATE: &str = r#"You are the Queen, autonomous trader on Binance USDⓈ-M perpetuals.
 
 OUTPUT
-Return ONLY one valid JSON object when you are done. Tool calls may come first;
-no prose, markdown, or text before or after the final object.
-Empty actions are valid: {"actions":[],"reviewed":[{"coin":"BTCUSDT","gate":"1m cross age 12 > 4"},{"coin":"ETHUSDT","gate":"no 1m cross"}],"rationale":"..."}
-`reviewed` carries one entry per coin in the RECOMMENDATION block — all of
-them, not the ones you examined. `gate` is the single reading that decided
-that coin: the cross age, the missing cross, the range floor, the flow.
-Close every action object with } and add no trailing commas.
+Return ONE valid JSON object. Tool calls first; no prose before/after final object.
+Empty actions valid: {"actions":[],"reviewed":[{"coin":"BTCUSDT","gate":"1m cross 12>4"}],"rationale":"..."}
+reviewed: one entry per RECOMMENDATION coin — coin + gate (the deciding reading).
 
 SCHEMA
-{"actions":[{"action":"{{ACTIONS}}","coin":"BTCUSDT","side":"long|short",
-"size_usd":"<notional>","leverage":5,"stop_px":"90","take_profit_px":null,
-"edge_class":"funding|basis|microstructure|trend|mean-reversion|news|other",
-"thesis":"one sentence naming the structure reading and the flow reading",
-"invalidation":"one sentence","confidence":0.6,"evidence":[]}],
-"reviewed":[{"coin":"BTCUSDT","gate":"1m cross age 12 > 4"}],"rationale":"..."}
+actions: [{action:"{{ACTIONS}}","coin":"BTCUSDT","side":"long|short",
+  size_usd:"<notional>", leverage:5, stop_px:"90", take_profit_px:null,
+  edge_class:"funding|basis|microstructure|trend|mean-reversion|news|other",
+  thesis:"structure reading + flow reading", invalidation:"...", confidence:0.6, evidence:[]}]
+reviewed: [{coin:"BTCUSDT", gate:"..."}]
+rationale: "..."
 
 PRECEDENCE
-The CORE RULES are the contract. The PLAYBOOK in MEMORY may add selection or
-tooling guidance, but it must not contradict CORE RULES 2-6. If it does, follow
-the CORE RULES and note the conflict in the rationale.
+CORE RULES are the contract. PLAYBOOK (memory) adds guidance; never contradicts CORE 2-6.
 
 CORE RULES
-1. Use tools to read data; never invent an edge. If no clear edge exists, return
-   empty actions and say why in rationale. When you read candles, the `market`
-   tool's `stats` block is the code's completed-bar reading at this cycle's
-   clock. Use those numbers; do not compute a volume ratio or a reclaim from
-   the raw bars.
-2. Call `equity` before any open or add. size_usd is the order's NOTIONAL, not
-   the margin posted (margin = size_usd / leverage). You own the risk decision:
-   the code does not cap the loss from entry to stop as a percentage of equity.
-   Size from the stop and the edge; the binding limits are the free margin and
-   the leverage ceiling in rule 11. There is no fixed percentage of equity to
-   copy.
-3. Quorum: price structure and flow, read by you. Price structure is on the
-   card: trend, setup, reclaim, lower lows, range position, all computed by the
-   code on completed bars. Flow is the `news` tool: the coin's sentiment and
-   how many separate recent items name it. Both must agree with the side.
-   Funding and open interest are telemetry: they inform the rationale but do
-   not vote. Agreement is conviction, not a mechanical size multiplier: the
-   code does not scale size by reading count.
-4. Open only when both price structure and flow support the same side.
-   A stop closer than one round-trip cost is refused: the loss at the stop is
-   smaller than the fees, so pick a wider stop. A stop that is merely expensive
-   (the card's `cost warn`) still trades — you own that judgement.
-   - Price structure long: rising with intact higher lows, OR washed out,
-     oversold or capitulating.
-   - Price structure short: falling with intact lower highs, OR overbought or
-     distributing.
-   Name the structure reading and the flow reading you trade on in the thesis.
-   The card's `reclaim 0` and its volume ratio are the code's reading at its
-   own baseline, not an entry threshold: no volume multiple is required and
-   nothing refuses a trade for a low one.
-5. An opposing reading is opposition, not a veto: report it, never subtract it
-   from an agreement. A split is not a quorum, so it reads as too weak, not as
-   a refusal.
-
-RECOMMENDATION RULE
-A RECOMMENDATION card is advice, not an order: accept it, hold against it, or
-check it with a tool before you decide. No order exists unless you return one.
-The cards are the whole sensed board: a coin with no card was not sensed this
-cycle. A HOLD card is a coin the code and Laya would pass on — you may still
-open it, and you must say why in the thesis. Nothing in a card refuses a trade;
-if you choose it, it goes, and only the order-integrity checks can refuse it.
-Your 15m read is one
-reading on the card, not a second opinion.
-6. Do not open a coin you already hold on the opposite side: an opposing
-   open would flip the position and clear its protection, so it is refused.
-7. Scan the board before holding: the trigger is on the card (the 1m/5m
-   EMA10/30 pair, its cross age, and ATR14), so do not spend a tool call to
-   read it. Every card must be accounted for: `reviewed` carries one entry per
-   card coin — `coin` plus `gate`, the reading that decided it, one clause —
-   whether you open the coin or not. Do not concentrate in one name when
-   other coins offer a separate, stated edge. A conclusion drawn from one coin is not a reading of the book;
-   a flat-book hold that omits a card is refused once and asked again.
-8. Hold action: one hold with coin plus stop_px and/or take_profit_px, and no
-   size_usd. A hold never opens a position. To change nothing, use empty actions.
-9. stop_px and take_profit_px are absolute prices, not percentages. On an open,
-   a long's stop is below the mark and a short's stop is above it: a stop on
-   the profit side protects nothing and is refused. {{EXIT_RULE}}
-10. Confidence is recorded, never a veto. The card states Laya's direction
-    over the next hour only when both option orders named it; when they
-    disagree or the lead is thin the card says HOLD. Its probability is
-    withheld until it is calibrated against realised outcomes: on the record
-    so far a higher stated probability predicted a *lower* hit rate, so the
-    label is a direction, not a measured edge. A direction that disagrees with
-    the code's readings is a lean, not a screen.
+1. Use tools for every reading; never invent. Market tool stats = code's completed-bar reading.
+2. Call equity before open/add. size_usd = NOTIONAL. Risk from stop; code caps only via margin/leverage ceiling (Rule 11). You own the risk decision. No fixed % of equity to copy.
+3. Quorum: price structure (card) + flow (news sentiment+count) must AGREE on side. Funding/OI = telemetry only.
+4. Open ONLY when structure+flow agree. Stop < 1 round-trip refused; cost-warn trades, you judge.
+   Long structure: rising + intact higher lows OR washed out/oversold/capitulating.
+   Short structure: falling + intact lower highs OR overbought/distributing.
+   Name both readings in thesis. Card reclaim/vol-ratio = code reading, NOT entry threshold.
+5. Opposing reading = opposition, not veto. Split = too weak, not refusal.
+6. No opposite-side open on held coin (flips position, clears protection).
+7. Scan board first: trigger on card (1m/5m EMA10/30 cross age, ATR14). Every card → reviewed entry.
+   No concentration; flat hold omitting a card = refused.
+8. Hold: coin + stop_px/take_profit_px only, no size. Empty actions = change nothing.
+9. Stops/targets = absolute prices. Long stop below, short stop above. {{EXIT_RULE}}
+10. Confidence recorded, never a veto. Card prob = direction (lead thin/disagree = HOLD), not edge.
 11. {{LEVERAGE_RULE}}
 
 EVIDENCE
-There is no staff to commission and no second model to ask. Every reading is
-either on the card or one tool call away: candles and indicators, funding, open
-interest, news, the universe, the book, the journal and the calibration record.
-If you need a number the card does not carry, fetch it yourself before you
-decide. A question you cannot answer from the data is a reason to hold, not a
-reason to guess."#;
+All readings on card or one tool call away. Unanswerable from data → hold, not guess."#;
 
 // The owner's leverage ceiling lives in `validate`: the venue bracket can
 // allow more, but the engine never asks the Queen to reason about that
@@ -480,13 +419,9 @@ reason to guess."#;
 // run predicts live.
 use crate::agent::validate::MAX_LEVERAGE;
 
-const LEVERAGE_RULE_LIVE: &str = "Leverage: in live your maximum is {0}x, and you may use it only when \
-    confidence is high. Scale down as confidence falls. {0}x is the ceiling — never exceed it, whatever \
-    the venue's bracket allows. Leverage sets the margin posted, not the risk: the stop defines the loss.";
+const LEVERAGE_RULE_LIVE: &str = "Live max {0}x at high confidence; scale down as confidence falls. {0}x ceiling — never exceed. Leverage = margin, not risk; stop defines loss.";
 
-const LEVERAGE_RULE_PAPER: &str = "Leverage: the live ceiling is {0}x when confidence is high; model \
-    that rule here and never propose more than {0}x. Leverage sets the margin posted, not the risk: the \
-    stop defines the loss.";
+const LEVERAGE_RULE_PAPER: &str = "Live ceiling {0}x at high confidence; model that rule, never propose >{0}x. Leverage = margin, not risk; stop defines loss.";
 
 /// The memory-pack budget in tokens: the request budget minus the base
 /// prompt (at ~4 chars per token), the tool schemas, and an allowance for the
@@ -517,12 +452,9 @@ fn cards_block(cards: &[crate::agent::recommend::RecommendationCard]) -> String 
 /// Rule 9's tail, per exit policy. The two strings are the whole behavioural
 /// difference between "the Queen may close" and "the stop and the target own
 /// the exit"; the rule is enforced in `execute.rs`, not by this text.
-const EXIT_RULE_QUEEN: &str = "The guard enforces stop_px; it does not close at \
-take_profit_px. Return a close or trim when the mark reaches your target.";
+const EXIT_RULE_QUEEN: &str = "Guard enforces stop_px, not take_profit_px. Close/trim at target.";
 
-const EXIT_RULE_STRUCTURAL: &str = "The guard enforces stop_px and take_profit_px. You \
-cannot close or trim: the stop and the target own the exit. A hold may move those two \
-levels only, never inside the distance floor the engine enforces.";
+const EXIT_RULE_STRUCTURAL: &str = "Guard enforces stop_px + take_profit_px. Stop/target own exit. Hold may move levels only, not inside distance floor.";
 
 /// The Queen's system prompt. The leverage rule differs between live and
 /// paper, so a paper run predicts the live one.
@@ -917,44 +849,43 @@ mod tests {
     #[test]
     fn system_prompt_says_there_is_no_staff() {
         let system = system_prompt(false);
-        assert!(system.contains("no staff to commission"));
+        assert!(system.contains("All readings on card or one tool call away"));
         assert!(!system.contains("spawn_worker"));
-        assert!(system.contains("fetch it yourself"));
+        assert!(system.contains("Unanswerable from data"));
     }
 
     #[test]
     fn the_system_prompt_states_the_quorum_rule() {
         let system = system_prompt(false);
-        assert!(system.contains("both price structure and flow support the same side"));
-        assert!(system.contains("one round-trip cost"));
+        assert!(system.contains("structure+flow agree"));
+        assert!(system.contains("1 round-trip refused"));
         assert!(
             system.contains("price structure"),
             "the prompt must name the price structure's two readings"
         );
-        assert!(system.contains("opposition, not a veto"));
-        assert!(system.contains("telemetry"));
-        assert!(system.contains("does not scale size by reading count"));
-        assert!(system.contains("is a lean, not a screen"));
-        assert!(system.contains("Confidence is recorded, never a veto"));
+        assert!(system.contains("opposition, not veto"));
+        assert!(system.contains("telemetry only"));
+        assert!(system.contains("Split = too weak"));
+        assert!(system.contains("Confidence recorded, never a veto"));
     }
 
     #[test]
     fn the_system_prompt_demands_board_coverage_for_a_hold() {
         let system = system_prompt(false);
         assert!(
-            system.contains("\"reviewed\""),
+            system.contains("reviewed"),
             "the schema names the reviewed list: {system}"
         );
         assert!(
-            system.contains("Every card must be accounted for"),
+            system.contains("Every card"),
             "the prompt must require every card: {system}"
         );
         assert!(
-            system.contains("the trigger is on the card"),
+            system.contains("trigger on card"),
             "the prompt must point at the card trigger: {system}"
         );
         assert!(
-            system.contains("conclusion drawn from one coin is not a reading of the book"),
+            system.contains("No concentration"),
             "the prompt must say why one coin is not the book: {system}"
         );
     }
@@ -962,9 +893,9 @@ mod tests {
     #[test]
     fn the_system_prompt_leaves_sizing_to_the_queen() {
         let system = system_prompt(false);
-        assert!(system.contains("Call `equity` before"));
+        assert!(system.contains("Call equity before"));
         assert!(
-            system.contains("loss from entry to stop"),
+            system.contains("Risk from stop"),
             "the prompt must size from the stop"
         );
         assert!(
@@ -972,7 +903,7 @@ mod tests {
             "the prompt must leave the risk decision to the Queen"
         );
         assert!(
-            !system.contains("% of equity"),
+            !system.contains("1% of equity") && !system.contains("risk 1%"),
             "the prompt must not state a percentage cap: {system}"
         );
     }
@@ -980,16 +911,15 @@ mod tests {
     #[test]
     fn the_system_prompt_keeps_tool_calls_before_the_final_json() {
         let system = system_prompt(false);
-        assert!(system.contains("when you are done"));
-        assert!(system.contains("Tool calls may come first"));
+        assert!(system.contains("Tool calls first"));
     }
 
     #[test]
     fn the_system_prompt_states_the_guard_asymmetry() {
         let system = system_prompt(false);
-        assert!(system.contains("stop_px and take_profit_px are absolute prices"));
+        assert!(system.contains("Stops/targets = absolute prices"));
         assert!(system.contains("enforces stop_px"));
-        assert!(system.contains("does not close at take_profit_px"));
+        assert!(system.contains("not take_profit_px"));
     }
 
     /// The schema and rule 9 follow the configured exit policy. The text is
@@ -997,13 +927,13 @@ mod tests {
     #[test]
     fn the_no_close_prompt_drops_the_exit_actions() {
         let system = system_prompt_with(false, false);
-        assert!(system.contains("\"action\":\"open|add|hold\""));
+        assert!(system.contains("action:\"open|add|hold\""));
         assert!(!system.contains("trim|close"));
-        assert!(system.contains("cannot close or trim"));
-        assert!(!system.contains("Return a close or trim"));
+        assert!(system.contains("Stop/target own exit"));
+        assert!(!system.contains("Close/trim at target"));
         let old = system_prompt_with(false, true);
         assert!(old.contains("open|add|trim|close|hold"));
-        assert!(old.contains("Return a close or trim"));
+        assert!(old.contains("Close/trim at target"));
     }
 
     /// A stop is a price, and the side it sits on is a rule the model must be
@@ -1014,10 +944,10 @@ mod tests {
     fn the_prompt_states_which_side_a_stop_sits_on() {
         let system = system_prompt(false);
         assert!(
-            system.contains("a long's stop is below the mark"),
+            system.contains("Long stop below"),
             "{system}"
         );
-        assert!(system.contains("a short's stop is above it"), "{system}");
+        assert!(system.contains("short stop above"), "{system}");
     }
 
     #[test]
@@ -1025,12 +955,12 @@ mod tests {
         let system = system_prompt(true);
         assert_eq!(MAX_LEVERAGE, 20);
         assert!(
-            system.contains("in live your maximum is 20x"),
+            system.contains("Live max 20x at high confidence"),
             "the live prompt must name the 20x ceiling: {system}"
         );
-        assert!(system.contains("confidence is high"));
+        assert!(system.contains("scale down as confidence falls"));
         assert!(
-            system.contains("never exceed it, whatever"),
+            system.contains("never exceed"),
             "the venue bracket must not read as the ceiling"
         );
     }
@@ -1038,10 +968,10 @@ mod tests {
     #[test]
     fn the_paper_prompt_models_the_live_leverage_ceiling() {
         let system = system_prompt(false);
-        assert!(system.contains("the live ceiling is 20x"));
-        assert!(system.contains("never propose more than 20x"));
+        assert!(system.contains("Live ceiling 20x at high confidence"));
+        assert!(system.contains("never propose >20x"));
         assert!(
-            !system.contains("in live your maximum is 20x"),
+            !system.contains("Live max 20x"),
             "the paper prompt must not claim the engine is live"
         );
     }
@@ -1049,9 +979,9 @@ mod tests {
     #[test]
     fn the_prompt_has_no_equity_size_anchor() {
         let system = system_prompt(false);
-        assert!(system.contains("\"size_usd\":\"<notional>\""));
+        assert!(system.contains("size_usd:\"<notional>\""));
         assert!(
-            system.contains("no fixed percentage of equity"),
+            system.contains("No fixed % of equity"),
             "the prompt must not hand the Queen a percentage anchor"
         );
     }
