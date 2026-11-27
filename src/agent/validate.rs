@@ -415,7 +415,7 @@ pub fn physical_validate(
 mod tests {
     use super::*;
     use crate::agent::risk::RiskContext;
-    use crate::agent::types::{Action, EdgeClass};
+    use crate::agent::types::{Action, EdgeClass, FloorDecision};
 
     struct Venue;
     impl VenueView for Venue {
@@ -477,6 +477,10 @@ mod tests {
             invalidation: String::new(),
             confidence: 0.5,
             evidence: Vec::new(),
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
         }
     }
 

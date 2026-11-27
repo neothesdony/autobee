@@ -412,7 +412,7 @@ use autobees::agent::memory::{Memory, Playbook, PlaybookReview};
 use autobees::agent::playbook_review::AnalyzedReview;
 use autobees::agent::spend::SpendTracker;
 use autobees::agent::tools::ToolCtx;
-use autobees::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
+use autobees::agent::types::{Action, EdgeClass, FloorDecision, QueenDecision, QueenIntent, Side};
 use autobees::agent::validate::VenueView;
 use autobees::exchange::types::{Executor, Fill, OrderReq};
 
@@ -491,6 +491,10 @@ fn intent(action: Action, size: Option<i64>) -> QueenIntent {
         invalidation: "structure breaks".into(),
         confidence: 0.6,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     }
 }
 

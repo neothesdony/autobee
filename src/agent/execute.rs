@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 
 use crate::agent::book::{client_order_id, to_order};
 use crate::agent::r#loop::QueenLoop;
@@ -775,6 +776,39 @@ impl QueenLoop {
                                         .as_ref()
                                         .map(|p| p.qty.abs() * p.entry)
                                         .or(clamped.size_usd);
+                                    // Compute observability fields for thesis.
+                                    let stop_px = clamped.stop_px.or(prior_stop);
+                                    let stop_distance_pct = if let Some(stop) = stop_px {
+                                        if entry_px > Decimal::ZERO {
+                                            let dist = (entry_px - stop).abs() / entry_px * Decimal::from(100);
+                                            dist.to_f64()
+                                        } else { None }
+                                    } else { None };
+                                    let target_multiple = if let (Some(stop), Some(tp)) = (stop_px, clamped.take_profit_px) {
+                                        if entry_px > Decimal::ZERO && stop != entry_px {
+                                            let risk_dist = (entry_px - stop).abs();
+                                            let target_dist = (tp - entry_px).abs();
+                                            if risk_dist > Decimal::ZERO {
+                                                Some((target_dist / risk_dist).to_f64().unwrap_or(0.0))
+                                            } else { None }
+                                        } else { None }
+                                    } else { None };
+                                    // Realised slippage and cost ratio at fill.
+                                    let slippage_bps = if entry_px > Decimal::ZERO {
+                                        let slip = (fill.price - entry_px).abs() / entry_px * Decimal::from(10000);
+                                        Some(slip.to_f64().unwrap_or(0.0))
+                                    } else { None };
+                                    let cost_ratio_realised = if let Some(stop) = stop_px {
+                                        if entry_px > Decimal::ZERO && stop != entry_px {
+                                            let risk_bp = ((entry_px - stop).abs() / entry_px).to_f64().unwrap_or(0.0) * 10000.0;
+                                            if risk_bp > 0.0 {
+                                                // Fees already paid: entry fee in fill.fee, exit fee will be paid later.
+                                                // For now, use the configured round-trip cost model.
+                                                let total_cost_bps = 2.0 * (self.cfg.taker_bps + self.cfg.slip_bps) + self.cfg.funding_bps;
+                                                Some(total_cost_bps / risk_bp)
+                                            } else { None }
+                                        } else { None }
+                                    } else { None };
                                     let _ = self.memory.upsert_thesis(&Thesis {
                                         id: 0,
                                         coin: coin.to_string(),
@@ -805,8 +839,14 @@ impl QueenLoop {
                                                 .copied()
                                                 .unwrap_or(Decimal::ZERO)
                                         }),
-                                        stop_px: clamped.stop_px.or(prior_stop),
+                                        stop_px,
                                         size_usd,
+                                        floor_decision: clamped.floor_decision,
+                                        floor_reason: clamped.floor_reason.clone(),
+                                        stop_distance_pct,
+                                        target_multiple,
+                                        cost_ratio_realised,
+                                        slippage_bps,
                                     });
                                 }
                             }

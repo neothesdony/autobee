@@ -3,7 +3,7 @@ use autobees::agent::evolution::{
     propose_playbook_edit, supersede_due,
 };
 use autobees::agent::memory::{Memory, Playbook};
-use autobees::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
+use autobees::agent::types::{Action, EdgeClass, FloorDecision, QueenDecision, QueenIntent, Side};
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 
@@ -89,7 +89,7 @@ fn inactive_version_stored() {
 #[test]
 fn shadow_replay_realises_pnl_without_executing() {
     use autobees::agent::evolution::shadow_run;
-    use autobees::agent::types::{Action, EdgeClass, QueenIntent, Side};
+    use autobees::agent::types::{Action, EdgeClass, FloorDecision, QueenIntent, Side};
     use std::collections::HashMap;
 
     let open = QueenIntent {
@@ -105,6 +105,10 @@ fn shadow_replay_realises_pnl_without_executing() {
         invalidation: "i".into(),
         confidence: 0.5,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     };
     let close = QueenIntent {
         action: Action::Close,
@@ -169,6 +173,10 @@ fn shadow_window_is_full_and_evaluates() {
         invalidation: "i".into(),
         confidence: 0.5,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     };
     let close = QueenIntent {
         action: Action::Close,
@@ -286,7 +294,7 @@ fn evolution_stays_shut_when_neither_trigger_fires() {
 #[test]
 fn shadow_replay_refuses_an_add_with_no_position() {
     use autobees::agent::evolution::shadow_run;
-    use autobees::agent::types::{Action, EdgeClass, QueenIntent, Side};
+    use autobees::agent::types::{Action, EdgeClass, FloorDecision, QueenIntent, Side};
     use std::collections::HashMap;
 
     let add = QueenIntent {
@@ -302,6 +310,10 @@ fn shadow_replay_refuses_an_add_with_no_position() {
         invalidation: "i".into(),
         confidence: 0.5,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     };
     let marks = vec![HashMap::from([("ETHUSDT".to_string(), Decimal::from(100))])];
 
@@ -317,7 +329,7 @@ fn shadow_replay_refuses_an_add_with_no_position() {
 #[test]
 fn shadow_replay_counts_an_add_to_a_held_position() {
     use autobees::agent::evolution::shadow_run;
-    use autobees::agent::types::{Action, EdgeClass, QueenIntent, Side};
+    use autobees::agent::types::{Action, EdgeClass, FloorDecision, QueenIntent, Side};
     use std::collections::HashMap;
 
     let open = QueenIntent {
@@ -333,6 +345,10 @@ fn shadow_replay_counts_an_add_to_a_held_position() {
         invalidation: "i".into(),
         confidence: 0.5,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     };
     let add = QueenIntent {
         action: Action::Add,
@@ -376,6 +392,10 @@ fn shadow_replay_attributes_pnl_to_the_edge_that_earned_it() {
         invalidation: "i".into(),
         confidence: 0.5,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     };
     let close = QueenIntent {
         action: Action::Close,
@@ -481,6 +501,10 @@ fn open_positions_leave_attribution_realised_only() {
         invalidation: "i".into(),
         confidence: 0.5,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     };
     let marks = vec![
         HashMap::from([("BTCUSDT".to_string(), Decimal::from(100))]),
@@ -522,6 +546,10 @@ fn intent_at(action: Action, coin: &str, size: Option<i64>) -> QueenIntent {
         invalidation: "i".into(),
         confidence: 0.5,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     }
 }
 

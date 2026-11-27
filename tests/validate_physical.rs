@@ -1,4 +1,4 @@
-use autobees::agent::types::{Action, EdgeClass, QueenIntent, Side};
+use autobees::agent::types::{Action, EdgeClass, FloorDecision, QueenIntent, Side};
 use autobees::agent::validate::{MarginView, RejectReason, VenueView, physical_validate};
 use rust_decimal::Decimal;
 
@@ -70,6 +70,10 @@ fn intent(action: Action, size: Decimal, leverage: f64) -> QueenIntent {
         invalidation: "i".into(),
         confidence: 0.5,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     }
 }
 

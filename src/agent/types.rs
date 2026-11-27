@@ -157,6 +157,43 @@ impl Coverage {
     }
 }
 
+/// Queen's floor decision on the 0.5% cost floor (prose rule).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FloorDecision {
+    Admit,
+    Reject,
+    Override,
+}
+
+impl Default for FloorDecision {
+    fn default() -> Self {
+        Self::Admit
+    }
+}
+
+impl std::fmt::Display for FloorDecision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Admit => write!(f, "admit"),
+            Self::Reject => write!(f, "reject"),
+            Self::Override => write!(f, "override"),
+        }
+    }
+}
+
+impl std::str::FromStr for FloorDecision {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "admit" => Ok(Self::Admit),
+            "reject" => Ok(Self::Reject),
+            "override" => Ok(Self::Override),
+            _ => Err(format!("invalid floor_decision: {s}")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueenIntent {
     pub action: Action,
@@ -185,6 +222,18 @@ pub struct QueenIntent {
     pub confidence: f64,
     #[serde(default)]
     pub evidence: Vec<String>,
+    /// Queen's decision on the 0.5% prose floor (admit/reject/override).
+    #[serde(default)]
+    pub floor_decision: FloorDecision,
+    /// Free-text reason for the floor decision.
+    #[serde(default)]
+    pub floor_reason: String,
+    /// Stop distance as % of entry price (computed at entry).
+    #[serde(default)]
+    pub stop_distance_pct: Option<f64>,
+    /// Target multiple in R (e.g., 6.96).
+    #[serde(default)]
+    pub target_multiple: Option<f64>,
 }
 
 #[cfg(test)]

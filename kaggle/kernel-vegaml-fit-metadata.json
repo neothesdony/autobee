@@ -1,0 +1,15 @@
+{
+  "id": "neothesdony/autobees-vegaml-fit",
+  "title": "autobees-vegaml-fit",
+  "code_file": "vegaml_fit.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "keywords": [],
+  "dataset_sources": ["neothesdony/autobees-perception"],
+  "kernel_sources": [],
+  "competition_sources": []
+}

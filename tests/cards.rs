@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::{Memory, Thesis};
-use autobees::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
+use autobees::agent::types::{Action, EdgeClass, FloorDecision, QueenDecision, QueenIntent, Side};
 use autobees::agent::validate::VenueView;
 use autobees::archive::{Archive, utc_day};
 use autobees::exchange::types::{ExchangeError, Executor, Fill, OrderReq};
@@ -92,6 +92,10 @@ fn open(size: i64) -> QueenIntent {
         invalidation: "funding normalises".into(),
         confidence: 0.6,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     }
 }
 
@@ -133,6 +137,12 @@ async fn a_guard_exit_leaves_a_calibration_sample() {
             entry_px: None,
             stop_px: None,
             size_usd: None,
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
+            cost_ratio_realised: None,
+            slippage_bps: None,
         })
         .unwrap();
 
@@ -216,6 +226,12 @@ async fn a_guard_exit_is_scored_against_the_stated_confidence() {
             entry_px: None,
             stop_px: None,
             size_usd: None,
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
+            cost_ratio_realised: None,
+            slippage_bps: None,
         })
         .unwrap();
 
@@ -362,6 +378,12 @@ async fn a_thesis_keeps_the_stated_confidence() {
             entry_px: None,
             stop_px: None,
             size_usd: None,
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
+            cost_ratio_realised: None,
+            slippage_bps: None,
         })
         .unwrap();
 

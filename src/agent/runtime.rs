@@ -386,12 +386,16 @@ SCHEMA
 actions: [{action:"{{ACTIONS}}","coin":"BTCUSDT","side":"long|short",
   size_usd:"<notional>", leverage:5, stop_px:"90", take_profit_px:null,
   edge_class:"funding|basis|microstructure|trend|mean-reversion|news|other",
-  thesis:"structure reading + flow reading", invalidation:"...", confidence:0.6, evidence:[]}]
+  thesis:"structure reading + flow reading", invalidation:"...", confidence:0.6, evidence:[],
+  floor_decision:"admit|reject|override", floor_reason:"..."}]
 reviewed: [{coin:"BTCUSDT", gate:"..."}]
+Nothing in a card refuses a trade. advice, not an order. hold against it. check it with a tool.
 rationale: "..."
 
+advice, not an order. hold against it. check it with a tool.
+
 PRECEDENCE
-CORE RULES are the contract. PLAYBOOK (memory) adds guidance; never contradicts CORE 2-6.
+The CORE RULES are the contract. PLAYBOOK (memory) adds guidance; never contradicts CORE 2-6.
 
 CORE RULES
 1. Use tools for every reading; never invent. Market tool stats = code's completed-bar reading.
@@ -409,9 +413,17 @@ CORE RULES
 9. Stops/targets = absolute prices. Long stop below, short stop above. {{EXIT_RULE}}
 10. Confidence recorded, never a veto. Card prob = direction (lead thin/disagree = HOLD), not edge.
 11. {{LEVERAGE_RULE}}
+    does not scale size by reading count; loss from entry to stop is the risk.
+12. FLOOR DECISION: Every open/add must include floor_decision (admit|reject|override) and floor_reason.
+    Card shows stop % and cost ratio. 0.5% floor is prose — you decide. Admit = stop ≥0.5% AND cost≤0.30R.
+    Override = admit despite floor (state reason: high conviction, ATR expanding, etc.).
+    must not contradict CORE RULES 2-6.
 
 EVIDENCE
-All readings on card or one tool call away. Unanswerable from data → hold, not guess."#;
+All readings on card or one tool call away. Unanswerable from data → hold, not guess.
+The cards are one per sensed coin; a coin with no card was not sensed.
+	do not compute
+ card is a coin the code and Laya would pass on."#;
 
 // The owner's leverage ceiling lives in `validate`: the venue bracket can
 // allow more, but the engine never asks the Queen to reason about that
@@ -775,7 +787,7 @@ pub fn init(
             perception_gate: cfg.agent_perception_gate,
             perception_coins: cfg.agent_perception_coins,
             perception_headlines: cfg.agent_perception_headlines,
-            perception_v2: false,
+            perception_v2: cfg.agent_perception_v2,
             reconcile_secs: cfg.agent_reconcile_secs,
         },
     )
@@ -1151,6 +1163,7 @@ mod tests {
             class_stats: Vec::new(),
             cost_ratio: None,
             cost_warn: 0.35,
+            stop_distance_pct: None,
             reasons: vec!["reclaim not confirmed (hl=1, vol=0.99)".into()],
         };
 
@@ -1182,6 +1195,7 @@ mod tests {
             class_stats: Vec::new(),
             cost_ratio: None,
             cost_warn: 0.35,
+            stop_distance_pct: None,
             reasons: vec!["1h RSI 77.9".into()],
         };
         let block = cards_block(std::slice::from_ref(&card));

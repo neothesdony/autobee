@@ -8,7 +8,7 @@ use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::{Memory, Playbook, Thesis};
 use autobees::agent::perception::{ChoiceOutcome, FakeJudge};
 use autobees::agent::tools::ToolCtx;
-use autobees::agent::types::{Action, Coverage, EdgeClass, QueenDecision, QueenIntent, Side};
+use autobees::agent::types::{Action, Coverage, EdgeClass, FloorDecision, QueenDecision, QueenIntent, Side};
 use autobees::agent::validate::VenueView;
 use autobees::exchange::types::{
     Candle, ExchangeError, Executor, Fill, Funding, Instrument, MarketApi, OrderReq, Ticker,
@@ -202,6 +202,10 @@ fn open(size: i64) -> QueenIntent {
         invalidation: "funding normalises".into(),
         confidence: 0.6,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     }
 }
 
@@ -219,6 +223,10 @@ fn close(size: i64) -> QueenIntent {
         invalidation: "funding normalises".into(),
         confidence: 0.6,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     }
 }
 
@@ -995,6 +1003,10 @@ async fn a_hold_on_a_non_symbol_is_not_a_code_veto() {
         invalidation: String::new(),
         confidence: 0.4,
         evidence: Vec::new(),
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
     };
     let queen = build(
         memory.clone(),
@@ -1260,6 +1272,12 @@ async fn a_trim_records_partial_pnl_and_keeps_the_thesis() {
             entry_px: None,
             stop_px: None,
             size_usd: None,
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
+            cost_ratio_realised: None,
+            slippage_bps: None,
         })
         .unwrap();
     let exec = Arc::new(RecordingExec {
@@ -1542,6 +1560,10 @@ async fn hold_updates_protection_without_ordering() {
             invalidation: "below shelf".into(),
             confidence: 0.6,
             evidence: Vec::new(),
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
         }],
         rationale: "trail stop".into(),
     });
@@ -1600,6 +1622,10 @@ async fn open_stores_protection_on_the_position() {
             invalidation: "back below".into(),
             confidence: 0.6,
             evidence: Vec::new(),
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
         }],
         rationale: "open".into(),
     });
@@ -2165,6 +2191,10 @@ async fn an_unchanged_protection_hold_writes_one_row() {
             invalidation: "below shelf".into(),
             confidence: 0.6,
             evidence: Vec::new(),
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
         }],
         rationale: "trail stop".into(),
     };
@@ -2233,6 +2263,10 @@ async fn the_2026_11_04_hype_protection_change_is_refused() {
             invalidation: String::new(),
             confidence: 0.55,
             evidence: Vec::new(),
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
         }],
         rationale: "HYPE short intact".into(),
     };
@@ -2343,6 +2377,10 @@ async fn a_refused_venue_protection_is_journaled_not_hidden() {
             invalidation: "below shelf".into(),
             confidence: 0.6,
             evidence: Vec::new(),
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
         }],
         rationale: "trail stop".into(),
     };
@@ -2468,6 +2506,12 @@ async fn apply_exit_books_a_guard_close_once() {
             entry_px: None,
             stop_px: None,
             size_usd: None,
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
+            cost_ratio_realised: None,
+            slippage_bps: None,
         })
         .unwrap();
     let exec = Arc::new(NoopExec);
@@ -2591,6 +2635,12 @@ async fn close_fixture(fill: Option<VenueFill>) -> (Arc<Memory>, QueenLoop, Arc<
             entry_px: None,
             stop_px: None,
             size_usd: None,
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
+            cost_ratio_realised: None,
+            slippage_bps: None,
         })
         .unwrap();
     let exec = Arc::new(FailingCloseExec {
@@ -3616,6 +3666,12 @@ async fn an_invalid_open_does_not_block_a_risk_reducing_close() {
             entry_px: None,
             stop_px: None,
             size_usd: None,
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
+            cost_ratio_realised: None,
+            slippage_bps: None,
         })
         .unwrap();
     let exec = Arc::new(RecordingExec {
@@ -3859,6 +3915,12 @@ async fn a_generic_close_failure_does_not_book_an_old_fill() {
             entry_px: None,
             stop_px: None,
             size_usd: None,
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
+            cost_ratio_realised: None,
+            slippage_bps: None,
         })
         .unwrap();
     let exec = Arc::new(FailingCloseExec {

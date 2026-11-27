@@ -1024,6 +1024,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
 
+    use crate::agent::types::FloorDecision;
     use crate::exchange::types::{ExchangeError, OrderReq};
 
     #[test]
@@ -1358,6 +1359,12 @@ mod tests {
                 entry_px: Some(Decimal::from(100)),
                 stop_px: Some(Decimal::from(110)),
                 size_usd: Some(Decimal::from(1000)),
+                floor_decision: FloorDecision::Admit,
+                floor_reason: String::new(),
+                stop_distance_pct: None,
+                target_multiple: None,
+                cost_ratio_realised: None,
+                slippage_bps: None,
             })
             .unwrap();
     }

@@ -113,6 +113,8 @@ pub struct RecommendationCard {
     /// The ratio above which the card warns. The old hard 0.35 refusal is a
     /// warning now; only a stop inside one round trip is refused downstream.
     pub cost_warn: f64,
+    /// Stop distance as % of entry price (2×ATR(5m) / mark). For floor decision.
+    pub stop_distance_pct: Option<f64>,
     /// One line per reading that does not support the card's side.
     pub reasons: Vec<String>,
 }
@@ -254,6 +256,8 @@ fn build_card(
         atr_5m_pct,
         setup_code: code_setup,
     };
+    // Stop distance = 2×ATR(5m) as % of price. For floor decision context.
+    let stop_distance_pct = atr_5m_pct.map(|atr| atr * 2.0);
 
     let side = recommendation.and_then(|rec| rec.side);
     let mut reasons = Vec::new();
@@ -307,6 +311,7 @@ fn build_card(
         class_stats: stats.to_vec(),
         cost_ratio: None,
         cost_warn,
+        stop_distance_pct,
         reasons,
     }
 }
@@ -383,12 +388,13 @@ pub fn render(cards: &[RecommendationCard]) -> String {
 fn compact_line(card: &RecommendationCard) -> String {
     let readings = &card.readings;
     let side = card.label.as_deref().unwrap_or("—");
+    let stop_pct = card.stop_distance_pct.map_or_else(|| "?".to_string(), |v| format!("{v:.2}%"));
     format!(
         "{} | Laya {} ({}) \
          | 1h rsi {} range {}/{} slope {} lower_lows {} \
          | 15m rsi {} hl {} vol {}/{} reclaim {} setup {} atr {}% \
          | 1m {} age {} atr {}% | 5m {} age {} atr {}% \
-         | {} | {}{}",
+         | {} | stop {stop_pct} | {}{}",
         card.coin,
         side,
         horizon_label(),

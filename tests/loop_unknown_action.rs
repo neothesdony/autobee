@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::Memory;
 use autobees::agent::tools::ToolCtx;
-use autobees::agent::types::{Action, QueenDecision, QueenIntent, Side};
+use autobees::agent::types::{Action, FloorDecision, QueenDecision, QueenIntent, Side};
 use autobees::agent::validate::VenueView;
 use autobees::exchange::types::{ExchangeError, Executor, Fill, OrderReq};
 use rust_decimal::Decimal;
@@ -77,6 +77,10 @@ impl DecisionMaker for MixedMaker {
                     invalidation: String::new(),
                     confidence: 0.6,
                     evidence: Vec::new(),
+                    floor_decision: FloorDecision::Admit,
+                    floor_reason: String::new(),
+                    stop_distance_pct: None,
+                    target_multiple: None,
                 },
                 QueenIntent {
                     action: Action::Unknown,
@@ -91,6 +95,10 @@ impl DecisionMaker for MixedMaker {
                     invalidation: String::new(),
                     confidence: 0.6,
                     evidence: Vec::new(),
+                    floor_decision: FloorDecision::Admit,
+                    floor_reason: String::new(),
+                    stop_distance_pct: None,
+                    target_multiple: None,
                 },
             ],
             reviewed: vec![autobees::agent::types::ReviewedCoin::Name("BTCUSDT".into())],

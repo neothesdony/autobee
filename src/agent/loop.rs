@@ -17,7 +17,7 @@ use crate::agent::guard::Guard;
 use crate::agent::levels;
 use crate::agent::memory::{Memory, PlaybookReview};
 use crate::agent::metrics;
-use crate::agent::perception::{Judge, perceive_coin, perceive_coin_v2, perceive_coin_with};
+use crate::agent::perception::{Judge, perceive_coin, perceive_coin_with};
 use crate::agent::perception_state;
 use crate::agent::playbook_review::{
     AnalyzedReview, PlaybookAnalyzer, PlaybookDiff, ReviewRequest, build_tape, combine_verdict,
@@ -2676,7 +2676,7 @@ mod tests {
     use super::*;
     use crate::agent::book::thesis_edge;
     use crate::agent::memory::Thesis;
-    use crate::agent::types::EdgeClass;
+    use crate::agent::types::{EdgeClass, FloorDecision};
     use crate::exchange::types::Side;
 
     fn thesis_with(edge: &str, confidence: f64) -> Thesis {
@@ -2693,6 +2693,12 @@ mod tests {
             entry_px: None,
             stop_px: None,
             size_usd: None,
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
+            cost_ratio_realised: None,
+            slippage_bps: None,
         }
     }
 
@@ -2710,6 +2716,10 @@ mod tests {
             invalidation: String::new(),
             confidence,
             evidence: Vec::new(),
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
         }
     }
 
@@ -2727,6 +2737,10 @@ mod tests {
             invalidation: String::new(),
             confidence: 0.6,
             evidence: Vec::new(),
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
         }
     }
 

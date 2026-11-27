@@ -1,0 +1,8 @@
+# Vegaml dependencies for embedded Python
+# Install in virtual environment: pip install -r requirements-vegaml.txt
+laya>=0.4.23
+vegaml
+vegaml-learn
+# Optional multimodal support:
+# laya[vision]  # Pillow, torchvision
+# laya[audio]   # soundfile

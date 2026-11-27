@@ -1,5 +1,5 @@
 use autobees::agent::memory::{Memory, Playbook, PlaybookReview, Thesis};
-use autobees::agent::types::Coverage;
+use autobees::agent::types::{Coverage, FloorDecision};
 use rust_decimal::Decimal;
 use tempfile::tempdir;
 
@@ -90,6 +90,12 @@ fn a_thesis_gains_the_confidence_column_on_open() {
         entry_px: None,
         stop_px: None,
         size_usd: None,
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
+        cost_ratio_realised: None,
+        slippage_bps: None,
     })
     .unwrap();
     drop(m);
@@ -170,6 +176,12 @@ fn the_open_thesis_lookup_ignores_a_closed_row() {
         entry_px: None,
         stop_px: None,
         size_usd: None,
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
+        cost_ratio_realised: None,
+        slippage_bps: None,
     })
     .expect("upsert");
     assert!(m.open_thesis_by_coin("ATOMUSDT").unwrap().is_some());
@@ -332,6 +344,12 @@ fn thesis_upsert_open() {
         entry_px: None,
         stop_px: None,
         size_usd: None,
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
+        cost_ratio_realised: None,
+        slippage_bps: None,
     })
     .unwrap();
     assert_eq!(m.open_theses().unwrap().len(), 1);
@@ -364,6 +382,12 @@ fn context_pack_includes_memory_and_respects_budget() {
         entry_px: None,
         stop_px: None,
         size_usd: None,
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
+        cost_ratio_realised: None,
+        slippage_bps: None,
     })
     .unwrap();
     m.append_journal("thought", Some("BTCUSDT"), "looked at funding", "", None)
@@ -1000,6 +1024,12 @@ fn local_thesis(coin: &str, side: &str) -> Thesis {
         entry_px: None,
         stop_px: None,
         size_usd: None,
+        floor_decision: FloorDecision::Admit,
+        floor_reason: String::new(),
+        stop_distance_pct: None,
+        target_multiple: None,
+        cost_ratio_realised: None,
+        slippage_bps: None,
     }
 }
 

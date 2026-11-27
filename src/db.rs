@@ -225,6 +225,14 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
     // about; without this column the block mixes coins with no attribution.
     add_column_if_missing(conn, "queen_workers", "coin", "TEXT NOT NULL DEFAULT ''")?;
 
+    // v28 observability: per-trade logging fields for thesis.
+    add_column_if_missing(conn, "queen_thesis", "floor_decision", "TEXT NOT NULL DEFAULT 'admit'")?;
+    add_column_if_missing(conn, "queen_thesis", "floor_reason", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(conn, "queen_thesis", "stop_distance_pct", "REAL")?;
+    add_column_if_missing(conn, "queen_thesis", "target_multiple", "REAL")?;
+    add_column_if_missing(conn, "queen_thesis", "cost_ratio_realised", "REAL")?;
+    add_column_if_missing(conn, "queen_thesis", "slippage_bps", "REAL")?;
+
     // The evidence gate used to journal its refusals as `hold`, the same kind
     // as the Queen's own decisions, so the dashboard's veto card could not
     // tell them apart. Reclassify the ones that are unambiguously code

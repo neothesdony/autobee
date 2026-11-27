@@ -492,7 +492,7 @@ pub(crate) fn thesis_edge(thesis: Option<&Thesis>) -> (EdgeClass, Option<f64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::EdgeClass;
+    use crate::agent::types::{EdgeClass, FloorDecision};
 
     struct TestVenue;
 
@@ -544,6 +544,10 @@ mod tests {
             invalidation: String::new(),
             confidence: 0.6,
             evidence: Vec::new(),
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
         }
     }
 

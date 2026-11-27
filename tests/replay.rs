@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::Memory;
 use autobees::agent::tools::ToolCtx;
-use autobees::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
+use autobees::agent::types::{Action, EdgeClass, FloorDecision, QueenDecision, QueenIntent, Side};
 use autobees::agent::validate::VenueView;
 use autobees::exec::SimExecutor;
 use rust_decimal::Decimal;
@@ -68,6 +68,10 @@ async fn run_once() -> (Vec<(i64, String, String)>, Vec<String>, String) {
             invalidation: "funding normalises".into(),
             confidence: 0.6,
             evidence: Vec::new(),
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
         }],
         rationale: "go".into(),
     };

@@ -157,6 +157,8 @@ pub struct Config {
     pub agent_perception_coins: usize,
     /// How many headline titles the perception state carries.
     pub agent_perception_headlines: usize,
+    /// Use V2 perception gate (2-way direction question with order-check).
+    pub agent_perception_v2: bool,
     pub agent_evolve_trades: usize,
     pub agent_evolve_min_trades: u64,
     pub agent_shadow_trades: usize,
@@ -415,6 +417,7 @@ impl Config {
             agent_perception_gate: parse_or("AGENT_PERCEPTION_GATE", 0.7)?,
             agent_perception_coins: parse_or("AGENT_PERCEPTION_COINS", 6)?,
             agent_perception_headlines: parse_or("AGENT_PERCEPTION_HEADLINES", 12)?,
+            agent_perception_v2: parse_or("AGENT_PERCEPTION_V2", false)?,
             agent_playbook_review_deadline_ms: parse_or(
                 "AGENT_PLAYBOOK_REVIEW_DEADLINE_MS",
                 PLAYBOOK_REVIEW_DEADLINE_MS,

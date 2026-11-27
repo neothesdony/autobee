@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::agent::metrics::{ClassStat, ClosedTrade};
-use crate::agent::types::{Action, EdgeClass, QueenIntent};
+use crate::agent::types::{Action, EdgeClass, QueenIntent, FloorDecision};
 use crate::ledger::Ledger;
 use crate::snapshot::GateSummary;
 
@@ -42,6 +42,18 @@ pub struct Thesis {
     pub entry_px: Option<Decimal>,
     pub stop_px: Option<Decimal>,
     pub size_usd: Option<Decimal>,
+    /// Queen's decision on the 0.5% prose floor (admit/reject/override).
+    pub floor_decision: FloorDecision,
+    /// Free-text reason for the floor decision.
+    pub floor_reason: String,
+    /// Stop distance as % of entry price (computed at entry).
+    pub stop_distance_pct: Option<f64>,
+    /// Target multiple in R (e.g., 6.96).
+    pub target_multiple: Option<f64>,
+    /// Realised round-trip cost as fraction of stop (fees + slippage) / stop_distance.
+    pub cost_ratio_realised: Option<f64>,
+    /// Realised slippage in basis points (fill - decision_mark) / entry * 10000.
+    pub slippage_bps: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -541,8 +553,8 @@ impl Memory {
     pub fn upsert_thesis(&self, t: &Thesis) -> rusqlite::Result<()> {
         let conn = self.guard();
         conn.execute(
-            "INSERT INTO queen_thesis (mode, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            "INSERT INTO queen_thesis (mode, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd, floor_decision, floor_reason, stop_distance_pct, target_multiple, cost_ratio_realised, slippage_bps)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
              ON CONFLICT(coin, mode) DO UPDATE SET
                 -- A closed row is history. Reopening the coin is a new edge,
                 -- so its clock starts now; an add on an open row keeps the
@@ -559,7 +571,13 @@ impl Memory {
                 confidence = excluded.confidence,
                 entry_px = excluded.entry_px,
                 stop_px = excluded.stop_px,
-                size_usd = excluded.size_usd",
+                size_usd = excluded.size_usd,
+                floor_decision = excluded.floor_decision,
+                floor_reason = excluded.floor_reason,
+                stop_distance_pct = excluded.stop_distance_pct,
+                target_multiple = excluded.target_multiple,
+                cost_ratio_realised = excluded.cost_ratio_realised,
+                slippage_bps = excluded.slippage_bps",
             params![
                 self.mode,
                 t.coin,
@@ -572,7 +590,13 @@ impl Memory {
                 t.confidence,
                 t.entry_px.map(|d| d.to_string()),
                 t.stop_px.map(|d| d.to_string()),
-                t.size_usd.map(|d| d.to_string())
+                t.size_usd.map(|d| d.to_string()),
+                t.floor_decision.to_string(),
+                t.floor_reason,
+                t.stop_distance_pct,
+                t.target_multiple,
+                t.cost_ratio_realised,
+                t.slippage_bps
             ],
         )?;
         Ok(())
@@ -581,7 +605,7 @@ impl Memory {
     pub fn open_theses(&self) -> rusqlite::Result<Vec<Thesis>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd
+            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd, floor_decision, floor_reason, stop_distance_pct, target_multiple, cost_ratio_realised, slippage_bps
              FROM queen_thesis WHERE closed = 0 AND mode = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map(params![self.mode], row_to_thesis)?;
@@ -591,7 +615,7 @@ impl Memory {
     pub fn thesis_by_coin(&self, coin: &str) -> rusqlite::Result<Option<Thesis>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd
+            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd, floor_decision, floor_reason, stop_distance_pct, target_multiple, cost_ratio_realised, slippage_bps
              FROM queen_thesis WHERE coin = ?1 AND mode = ?2",
         )?;
         let mut rows = stmt.query_map(params![coin, self.mode], row_to_thesis)?;
@@ -603,7 +627,7 @@ impl Memory {
     pub fn open_thesis_by_coin(&self, coin: &str) -> rusqlite::Result<Option<Thesis>> {
         let conn = self.guard();
         let mut stmt = conn.prepare(
-            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd
+            "SELECT id, coin, side, thesis, invalidation, edge_class, created, closed, confidence, entry_px, stop_px, size_usd, floor_decision, floor_reason, stop_distance_pct, target_multiple, cost_ratio_realised, slippage_bps
              FROM queen_thesis WHERE coin = ?1 AND closed = 0 AND mode = ?2
              ORDER BY id DESC LIMIT 1",
         )?;
@@ -1094,6 +1118,15 @@ fn row_to_thesis(row: &rusqlite::Row<'_>) -> rusqlite::Result<Thesis> {
         size_usd: row
             .get::<_, Option<String>>(11)?
             .and_then(|s| s.parse().ok()),
+        floor_decision: row
+            .get::<_, Option<String>>(12)?
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default(),
+        floor_reason: row.get(13)?,
+        stop_distance_pct: row.get(14)?,
+        target_multiple: row.get(15)?,
+        cost_ratio_realised: row.get(16)?,
+        slippage_bps: row.get(17)?,
     })
 }
 
@@ -1900,6 +1933,12 @@ mod tests {
                 entry_px: None,
                 stop_px: None,
                 size_usd: None,
+                floor_decision: FloorDecision::Admit,
+                floor_reason: String::new(),
+                stop_distance_pct: None,
+                target_multiple: None,
+                cost_ratio_realised: None,
+                slippage_bps: None,
             })
             .unwrap();
 
@@ -2210,6 +2249,12 @@ mod tests {
             entry_px: None,
             stop_px: None,
             size_usd: None,
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
+            cost_ratio_realised: None,
+            slippage_bps: None,
         }
     }
 

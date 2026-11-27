@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use autobees::agent::r#loop::{DecisionMaker, LoopConfig, QueenLoop};
 use autobees::agent::memory::Memory;
 use autobees::agent::tools::ToolCtx;
-use autobees::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
+use autobees::agent::types::{Action, EdgeClass, FloorDecision, QueenDecision, QueenIntent, Side};
 use autobees::agent::validate::VenueView;
 use autobees::archive::{Archive, utc_day};
 use autobees::exec::SimExecutor;
@@ -70,6 +70,10 @@ async fn e2e_open_lands_on_sim() {
             invalidation: "funding normalises".into(),
             confidence: 0.6,
             evidence: vec!["market".into()],
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
         }],
         reviewed: Vec::new(),
         rationale: "go".into(),
