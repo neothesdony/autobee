@@ -233,7 +233,7 @@ fn build_card(
     let atr_5m_pct = number(readings, coin, TRIGGER_READING, TRIGGER_5M_ATR);
 
     let readings = Readings {
-        last: Some(row.last),
+        last: Some(row.last_completed_1h_close),
         rsi_1h: row.rsi_1h,
         range_pos_1h,
         slope_1h_pct: row.slope_1h_pct,

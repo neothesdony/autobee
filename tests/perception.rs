@@ -13,7 +13,7 @@ use rust_decimal::Decimal;
 fn tape_row(coin: &str) -> TapeRow {
     TapeRow {
         coin: coin.into(),
-        last: 100.5,
+        last_completed_1h_close: 100.5,
         rsi_1h: Some(55.0),
         vs_ema_1h_pct: Some(0.4),
         slope_1h_pct: Some(0.1),
@@ -24,6 +24,13 @@ fn tape_row(coin: &str) -> TapeRow {
         volume_ratio_bars: 10,
         rsi_15m: Some(58.0),
         atr_15m_pct: Some(0.4),
+        rsi_5m: Some(57.0),
+        vs_ema_5m_pct: Some(0.2),
+        volume_ratio_5m: 1.1,
+        atr_5m_pct: Some(0.3),
+        rsi_1m: Some(56.0),
+        vs_ema_1m_pct: Some(0.1),
+        volume_ratio_1m: 1.0,
         funding: Some(0.0001),
     }
 }

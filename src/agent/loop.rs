@@ -17,7 +17,7 @@ use crate::agent::guard::Guard;
 use crate::agent::levels;
 use crate::agent::memory::{Memory, PlaybookReview};
 use crate::agent::metrics;
-use crate::agent::perception::{Judge, perceive_coin, perceive_coin_with};
+use crate::agent::perception::{Judge, perceive_coin, perceive_coin_v2, perceive_coin_with};
 use crate::agent::perception_state;
 use crate::agent::playbook_review::{
     AnalyzedReview, PlaybookAnalyzer, PlaybookDiff, ReviewRequest, build_tape, combine_verdict,
@@ -192,6 +192,9 @@ pub struct LoopConfig {
     pub perception_coins: usize,
     /// How many headline titles the perception state carries.
     pub perception_headlines: usize,
+    /// Use V2 perception gate (2-way direction question with order-check).
+    /// Default false for backward compatibility.
+    pub perception_v2: bool,
     /// How often a live engine reconciles its book with the venue.
     pub reconcile_secs: u64,
 }
@@ -239,6 +242,7 @@ impl Default for LoopConfig {
             perception_gate: 0.7,
             perception_coins: 6,
             perception_headlines: 12,
+            perception_v2: false,
             reconcile_secs: 300,
         }
     }
@@ -1059,17 +1063,18 @@ impl QueenLoop {
         };
 
         for reading in &recommendations {
+            let text = format!(
+                "recommendation={} conviction={:.3} confidence={:.3} horizon={} flags={:?}",
+                reading.label,
+                reading.conviction,
+                reading.confidence,
+                crate::agent::labels::DIRECTION_HORIZON_MINUTES,
+                reading.flags
+            );
             let _ = self.memory.append_journal(
                 "perception",
                 Some(&reading.coin),
-                &format!(
-                    "recommendation={} conviction={:.2} confidence={:.2} horizon={} flags={:?}",
-                    reading.label,
-                    reading.conviction,
-                    reading.confidence,
-                    crate::agent::labels::DIRECTION_HORIZON_MINUTES,
-                    reading.flags
-                ),
+                &text,
                 "",
                 None,
             );
@@ -1921,13 +1926,23 @@ impl QueenLoop {
     ) -> Vec<crate::agent::recommend::Recommendation> {
         let mut out = Vec::with_capacity(state.tape.len());
         for row in &state.tape {
-            if let Some(reading) = perceive_coin(
-                judge,
-                &state.for_direction(&row.coin),
-                self.cfg.perception_gate,
-            )
-            .await
-            {
+            let direction_state = state.for_direction(&row.coin);
+            let reading = if self.cfg.perception_v2 {
+                crate::agent::perception::perceive_coin_v2(
+                    judge,
+                    &row.coin,
+                    &direction_state.to_json(),
+                )
+                .await
+            } else {
+                perceive_coin(
+                    judge,
+                    &direction_state,
+                    self.cfg.perception_gate,
+                )
+                .await
+            };
+            if let Some(reading) = reading {
                 out.push(reading);
             }
         }
@@ -1936,16 +1951,20 @@ impl QueenLoop {
 
     /// True when a board of `HOLD`s survives the other encoding.
     ///
-    /// Both encodings are perturbed: the state's ordered lists are reversed,
-    /// and the three options are offered in the other order. The label order
-    /// is the part that always differs, and it is the one Laya's docs say pulls
-    /// the answer. A failed confirm is not agreement.
+    /// V1: Both encodings are perturbed — state lists reversed, option order swapped.
+    /// V2: Initial call already does both orders; just check if all are HOLD.
     async fn confirm_hold_board(
         &self,
         judge: &dyn Judge,
         state: &perception_state::PerceptionState,
         recommendations: &[crate::agent::recommend::Recommendation],
     ) -> bool {
+        if self.cfg.perception_v2 {
+            // V2: perceive_coin_v2 already does forward + reversed internally.
+            // Just verify all recommendations are HOLD.
+            return recommendations.iter().all(|r| r.is_hold(self.cfg.perception_gate));
+        }
+        // V1: full confirm with permuted state and reversed options
         let reversed = [
             crate::agent::labels::RECOMMENDATION_OPTIONS[2],
             crate::agent::labels::RECOMMENDATION_OPTIONS[1],

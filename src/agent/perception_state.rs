@@ -91,13 +91,19 @@ impl PerceptionState {
         out
     }
 
-    /// The direction question's input: one coin's marks and tape, the feed,
-    /// and **no book**. Equity, free margin and open positions are omitted so
-    /// the answer cannot be pulled toward the side already held.
+    /// The direction question's input: one coin's marks and tape, the feed
+    /// filtered to that coin, and **no book**. Equity, free margin and open
+    /// positions are omitted so the answer cannot be pulled toward the side
+    /// already held.
     #[must_use]
     pub fn for_direction(&self, coin: &str) -> Self {
         let mut out = self.for_coin(coin);
         out.account = None;
+        // Filter headlines to only those mentioning this coin (case-insensitive).
+        // Cap at 3 most recent headlines per coin to avoid noise.
+        let coin_lower = coin.to_lowercase();
+        out.news.retain(|headline| headline.to_lowercase().contains(&coin_lower));
+        out.news.truncate(3);
         out
     }
 }
@@ -234,7 +240,7 @@ mod tests {
     fn tape_row(coin: &str) -> TapeRow {
         TapeRow {
             coin: coin.to_string(),
-            last: 100.5,
+            last_completed_1h_close: 100.5,
             rsi_1h: Some(42.0),
             vs_ema_1h_pct: Some(-1.2),
             slope_1h_pct: Some(-0.1),
@@ -245,6 +251,13 @@ mod tests {
             volume_ratio_bars: 10,
             rsi_15m: Some(48.0),
             atr_15m_pct: Some(0.5),
+            rsi_5m: Some(45.0),
+            vs_ema_5m_pct: Some(-0.2),
+            volume_ratio_5m: 1.3,
+            atr_5m_pct: Some(0.4),
+            rsi_1m: Some(44.0),
+            vs_ema_1m_pct: Some(-0.1),
+            volume_ratio_1m: 1.2,
             funding: Some(0.0001),
         }
     }
@@ -352,6 +365,64 @@ mod tests {
     }
 
     #[test]
+    fn for_direction_filters_headlines_to_the_coin() {
+        let news = vec![
+            Headline {
+                title: "BTCUSDT breaks resistance".into(),
+                ts: 1,
+            },
+            Headline {
+                title: "ETHUSDT merger news".into(),
+                ts: 2,
+            },
+            Headline {
+                title: "BTCUSDT ETF flows surge".into(),
+                ts: 3,
+            },
+            Headline {
+                title: "BTCUSDT funding turns negative".into(),
+                ts: 4,
+            },
+            Headline {
+                title: "Generic market update".into(),
+                ts: 5,
+            },
+        ];
+        let state = build_state(
+            Decimal::ONE,
+            Decimal::ONE,
+            &[],
+            &HashMap::from([
+                ("BTCUSDT".to_string(), Decimal::from(100)),
+                ("ETHUSDT".to_string(), Decimal::from(2000)),
+            ]),
+            Vec::new(),
+            &news,
+            10,
+        );
+
+        // BTCUSDT should get 3 headlines (capped at 3, most recent first)
+        let btc_dir = state.for_direction("BTCUSDT");
+        assert_eq!(btc_dir.news.len(), 3);
+        // Most recent first: "BTCUSDT funding turns negative", "BTCUSDT ETF flows surge", "BTCUSDT breaks resistance"
+        assert_eq!(btc_dir.news[0], "BTCUSDT funding turns negative");
+        assert_eq!(btc_dir.news[1], "BTCUSDT ETF flows surge");
+        assert_eq!(btc_dir.news[2], "BTCUSDT breaks resistance");
+        // Should NOT contain ETH or generic headlines
+        assert!(!btc_dir.news.iter().any(|h| h.contains("ETHUSDT")));
+        assert!(!btc_dir.news.iter().any(|h| h.contains("Generic")));
+
+        // ETHUSDT should get 1 headline
+        let eth_dir = state.for_direction("ETHUSDT");
+        assert_eq!(eth_dir.news.len(), 1);
+        assert_eq!(eth_dir.news[0], "ETHUSDT merger news");
+
+        // Coin with no matching headlines gets empty news
+        let sol_dir = state.for_direction("SOLUSDT");
+        assert_eq!(sol_dir.news.len(), 0);
+    }
+
+    #[test]
     fn the_newest_headline_comes_first_and_the_cap_holds() {
         let news = vec![
             Headline {
@@ -382,7 +453,7 @@ mod tests {
     #[test]
     fn a_row_with_no_reading_is_not_a_row() {
         let mut empty = tape_row("BTCUSDT");
-        empty.last = 0.0;
+        empty.last_completed_1h_close = 0.0;
         empty.rsi_1h = None;
         empty.vs_ema_1h_pct = None;
         empty.slope_1h_pct = None;

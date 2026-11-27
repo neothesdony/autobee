@@ -775,6 +775,7 @@ pub fn init(
             perception_gate: cfg.agent_perception_gate,
             perception_coins: cfg.agent_perception_coins,
             perception_headlines: cfg.agent_perception_headlines,
+            perception_v2: false,
             reconcile_secs: cfg.agent_reconcile_secs,
         },
     )

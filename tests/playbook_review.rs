@@ -214,6 +214,31 @@ fn candle(low: i64, close: i64, volume: i64, open_time: i64) -> Candle {
     }
 }
 
+fn tape_row_full() -> TapeRow {
+    TapeRow {
+        coin: "BTCUSDT".into(),
+        last_completed_1h_close: 100.0,
+        rsi_1h: Some(55.0),
+        vs_ema_1h_pct: Some(1.2),
+        slope_1h_pct: Some(0.4),
+        range_1h: Some(0.6),
+        vs_ema_15m_pct: Some(0.3),
+        higher_lows_15m: 2,
+        volume_ratio_15m: 1.4,
+        volume_ratio_bars: 10,
+        rsi_15m: Some(61.0),
+        atr_15m_pct: Some(0.4),
+        rsi_5m: Some(60.0),
+        vs_ema_5m_pct: Some(0.2),
+        volume_ratio_5m: 1.3,
+        atr_5m_pct: Some(0.3),
+        rsi_1m: Some(58.0),
+        vs_ema_1m_pct: Some(0.1),
+        volume_ratio_1m: 1.1,
+        funding: Some(0.0001),
+    }
+}
+
 /// 1h: a steadily rising 100-bar series. 15m: a flat low run followed by
 /// three rises, and a last bar at twice the prior ten-bar average volume.
 struct TapeMarket {
@@ -354,21 +379,7 @@ fn request() -> ReviewRequest {
         candidate: CANDIDATE.into(),
         active: ACTIVE.into(),
         diff: diff_playbooks(ACTIVE, CANDIDATE),
-        tape: tape_table(&[TapeRow {
-            coin: "BTCUSDT".into(),
-            last: 100.0,
-            rsi_1h: Some(55.0),
-            vs_ema_1h_pct: Some(1.2),
-            slope_1h_pct: Some(0.4),
-            range_1h: Some(0.6),
-            vs_ema_15m_pct: Some(0.3),
-            higher_lows_15m: 2,
-            volume_ratio_15m: 1.4,
-            volume_ratio_bars: 10,
-            rsi_15m: Some(61.0),
-            atr_15m_pct: Some(0.4),
-            funding: Some(0.0001),
-        }]),
+        tape: tape_table(&[tape_row_full()]),
     }
 }
 
@@ -907,8 +918,8 @@ async fn the_review_tape_uses_completed_bars() {
     let rows = build_tape(&market, &["BTCUSDT".to_string()]).await;
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
-    // The 1h feed failed, so `last` is the last COMPLETED 15m close.
-    assert!((row.last - 120.0).abs() < 1e-9, "last = {}", row.last);
+    // The 1h feed failed, so `last_completed_1h_close` is the last COMPLETED 15m close.
+    assert!((row.last_completed_1h_close - 120.0).abs() < 1e-9, "last = {}", row.last_completed_1h_close);
     assert_eq!(row.higher_lows_15m, 1);
     assert!((row.volume_ratio_15m - 1.0).abs() < 1e-9);
 }

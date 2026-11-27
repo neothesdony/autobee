@@ -4,8 +4,9 @@ use async_trait::async_trait;
 use typesafe_sdk::{Client, Question};
 
 use crate::agent::labels::{
-    ChoiceOption, NEWS_MAX_OPTIONS, RECOMMENDATION_INSTRUCTIONS, RECOMMENDATION_OPTIONS,
-    RecommendationLabel,
+    ChoiceOption, DIRECTION_2WAY_INSTRUCTIONS, DIRECTION_2WAY_OPTIONS_FORWARD,
+    DIRECTION_2WAY_OPTIONS_REVERSED, NEWS_MAX_OPTIONS, RECOMMENDATION_INSTRUCTIONS,
+    RECOMMENDATION_OPTIONS, RecommendationLabel,
 };
 use crate::agent::perception_state::PerceptionState;
 use crate::agent::recommend::Recommendation;
@@ -339,6 +340,127 @@ pub async fn perceive_coin_averaged(
         .await
         .ok()?;
     recommendation_from_pair(coin, &first, &second)
+}
+
+/// V2 perception gate: 2-way direction question with order-check.
+///
+/// Asks UP/DOWN in forward order, then DOWN/UP in reversed order.
+/// A direction survives only when BOTH orders agree on the same side
+/// AND the probability meets the threshold in BOTH orders.
+///
+/// Thresholds (enforced in code, not by the model):
+/// - LONG: P(UP) ≥ 0.60 in BOTH orders
+/// - SHORT: P(UP) ≤ 0.40 in BOTH orders (i.e., P(DOWN) ≥ 0.60)
+/// - Disagreement or thin margin = HOLD (no judgment)
+pub async fn perceive_coin_v2(
+    judge: &dyn Judge,
+    coin: &str,
+    snapshot: &str,
+) -> Option<Recommendation> {
+    let first = judge
+        .choice(
+            snapshot,
+            DIRECTION_2WAY_INSTRUCTIONS,
+            &DIRECTION_2WAY_OPTIONS_FORWARD,
+        )
+        .await
+        .ok()?;
+    let second = judge
+        .choice(
+            snapshot,
+            DIRECTION_2WAY_INSTRUCTIONS,
+            &DIRECTION_2WAY_OPTIONS_REVERSED,
+        )
+        .await
+        .ok()?;
+    recommendation_from_pair_v2(coin, &first, &second)
+}
+
+/// Merge two 2-way direction answers into a recommendation.
+///
+/// Both orders must name the same side (UP in forward = UP in reversed when
+/// accounting for the swap) AND the probability must meet the threshold.
+fn recommendation_from_pair_v2(
+    coin: &str,
+    forward: &ChoiceOutcome,
+    reversed: &ChoiceOutcome,
+) -> Option<Recommendation> {
+    // Both answers must be UP or DOWN (no HOLD option in V2)
+    let fwd_up = forward.probabilities.get("UP").copied().unwrap_or(0.0);
+    let fwd_down = forward.probabilities.get("DOWN").copied().unwrap_or(0.0);
+    let rev_up = reversed.probabilities.get("UP").copied().unwrap_or(0.0);
+    let rev_down = reversed.probabilities.get("DOWN").copied().unwrap_or(0.0);
+
+    // In reversed order, UP is at index 1, so we compare forward.UP with reversed.UP
+    // Forward: [UP, DOWN], Reversed: [DOWN, UP]
+    // Both naming UP means fwd_up > fwd_down AND rev_up > rev_down
+    // Both naming DOWN means fwd_down > fwd_up AND rev_down > rev_up
+    let both_up = fwd_up > fwd_down && rev_up > rev_down;
+    let both_down = fwd_down > fwd_up && rev_down > rev_up;
+
+    let label = if both_up {
+        "LONG"
+    } else if both_down {
+        "SHORT"
+    } else {
+        // Disagreement or no clear preference = HOLD (no judgment)
+        return Some(Recommendation {
+            coin: coin.to_string(),
+            side: None,
+            conviction: 0.5,
+            label: "HOLD".to_string(),
+            answer_confidence: 0.5,
+            confidence: f64::midpoint(forward.confidence, reversed.confidence),
+            flags: vec![
+                "hold".to_string(),
+                format!("fwd_up={:.3}", fwd_up),
+                format!("rev_up={:.3}", rev_up),
+                format!("p_up_min={:.3}", fwd_up.min(rev_up)),
+            ],
+        });
+    };
+
+    // Check threshold in BOTH orders
+    let fwd_p_up = fwd_up;
+    let rev_p_up = rev_up;
+    let p_up_min = fwd_p_up.min(rev_p_up);
+
+    let (side, conviction) = if label == "LONG" && p_up_min >= 0.60 {
+        (Some(Side::Long), p_up_min)
+    } else if label == "SHORT" && p_up_min <= 0.40 {
+        (Some(Side::Short), 1.0 - p_up_min)
+    } else {
+        // Doesn't meet threshold = HOLD
+        return Some(Recommendation {
+            coin: coin.to_string(),
+            side: None,
+            conviction: 0.5,
+            label: "HOLD".to_string(),
+            answer_confidence: 0.5,
+            confidence: f64::midpoint(forward.confidence, reversed.confidence),
+            flags: vec![
+                "hold".to_string(),
+                format!("fwd_up={:.3}", fwd_up),
+                format!("rev_up={:.3}", rev_up),
+                format!("p_up_min={:.3}", p_up_min),
+            ],
+        });
+    };
+
+    Some(Recommendation {
+        coin: coin.to_string(),
+        side,
+        conviction,
+        label: label.to_string(),
+        answer_confidence: conviction,
+        confidence: f64::midpoint(forward.confidence, reversed.confidence),
+        flags: vec![
+            label.to_ascii_lowercase(),
+            format!("fwd_up={:.3}", fwd_up),
+            format!("rev_up={:.3}", rev_up),
+            format!("p_up_min={:.3}", p_up_min),
+        ],
+    })
 }
 
 /// [`perceive_coin`] with the snapshot and the option order under the

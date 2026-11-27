@@ -277,7 +277,9 @@ pub fn combine_verdict(
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TapeRow {
     pub coin: String,
-    pub last: f64,
+    /// Last completed 1h close (fallback: 15m). Renamed from `last` to be
+    /// explicit: this is not the live mid-price. The live mark is in `marks`.
+    pub last_completed_1h_close: f64,
     pub rsi_1h: Option<f64>,
     pub vs_ema_1h_pct: Option<f64>,
     pub slope_1h_pct: Option<f64>,
@@ -292,6 +294,15 @@ pub struct TapeRow {
     pub rsi_15m: Option<f64>,
     /// 15m ATR14 as a share of the last 15m close, in percent.
     pub atr_15m_pct: Option<f64>,
+    // 5m timeframe
+    pub rsi_5m: Option<f64>,
+    pub vs_ema_5m_pct: Option<f64>,
+    pub volume_ratio_5m: f64,
+    pub atr_5m_pct: Option<f64>,
+    // 1m timeframe
+    pub rsi_1m: Option<f64>,
+    pub vs_ema_1m_pct: Option<f64>,
+    pub volume_ratio_1m: f64,
     pub funding: Option<f64>,
 }
 
@@ -360,27 +371,59 @@ pub fn lower_lows(candles: &[Candle]) -> usize {
     run
 }
 
-/// Fetch both timeframes per coin and reduce them to the table the model
-/// reads. One failed fetch leaves that side blank; it does not drop the coin.
+/// The baseline the review tape's 5m volume ratio is measured against.
+pub const VOLUME_RATIO_5M_BARS: usize = 10;
+
+/// The baseline the review tape's 1m volume ratio is measured against.
+pub const VOLUME_RATIO_1M_BARS: usize = 20;
+
+/// Fetch 1h/15m/5m/1m timeframes per coin and reduce them to the table the
+/// model reads. One failed fetch leaves that side blank; it does not drop
+/// the coin.
 pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow> {
     let mut rows = Vec::with_capacity(coins.len());
     let now_ms = chrono::Utc::now().timestamp_millis();
     for coin in coins {
+        // Fetch all four timeframes
         let hourly = market.candles(coin, "1h", 100).await.unwrap_or_default();
         let quarter = market.candles(coin, "15m", 50).await.unwrap_or_default();
+        let five_min = market.candles(coin, "5m", 50).await.unwrap_or_default();
+        let one_min = market.candles(coin, "1m", 100).await.unwrap_or_default();
+
         // The venue returns the bar still forming last. Every reading below
-        // would be a reading of a half-formed bar, so both timeframes are cut
+        // would be a reading of a half-formed bar, so all timeframes are cut
         // to their completed windows once, here.
         let hourly = crate::market::candles::completed_bars(&hourly, now_ms);
+        let quarter = crate::market::candles::completed_bars_with(
+            &quarter,
+            now_ms,
+            crate::market::candles::FIFTEEN_MIN_MS,
+        );
+        let five_min = crate::market::candles::completed_bars_with(
+            &five_min,
+            now_ms,
+            crate::market::candles::FIVE_MIN_MS,
+        );
+        let one_min = crate::market::candles::completed_bars_with(
+            &one_min,
+            now_ms,
+            crate::market::candles::interval_ms("1m").unwrap_or(60_000),
+        );
+
         // A failed fetch leaves an empty series, which is not a frozen book:
-        // the row keeps the other timeframe and its 1h side stays blank. Only
-        // a window that arrived and never traded is dropped.
+        // the row keeps the other timeframes and its 1h side stays blank.
+        // Only a window that arrived and never traded is dropped.
         let hourly_frozen = !hourly.is_empty()
             && crate::market::indicators::dead_window(crate::market::indicators::range_window(
                 hourly,
             ));
         let quarter_frozen =
             !quarter.is_empty() && crate::market::indicators::dead_window(&quarter);
+        let _five_min_frozen =
+            !five_min.is_empty() && crate::market::indicators::dead_window(&five_min);
+        let _one_min_frozen =
+            !one_min.is_empty() && crate::market::indicators::dead_window(&one_min);
+
         if hourly_frozen || (hourly.is_empty() && quarter_frozen) {
             // No trades in the window. The indicators over it are degenerate,
             // so the coin is not a row: `tape_rows` never sees it and the
@@ -388,39 +431,56 @@ pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow
             tracing::debug!(coin = %coin, "tape: dead window; no reading");
             continue;
         }
-        let quarter = crate::market::candles::completed_bars_with(
-            &quarter,
-            now_ms,
-            crate::market::candles::FIFTEEN_MIN_MS,
-        );
 
         let closes_1h: Vec<Decimal> = hourly.iter().map(|c| c.close).collect();
         let closes_15m: Vec<Decimal> = quarter.iter().map(|c| c.close).collect();
+        let closes_5m: Vec<Decimal> = five_min.iter().map(|c| c.close).collect();
+        let closes_1m: Vec<Decimal> = one_min.iter().map(|c| c.close).collect();
+
         let last_1h = hourly.last().map(|c| c.close);
         let last_15m = quarter.last().map(|c| c.close);
+        let last_5m = five_min.last().map(|c| c.close);
+        let last_1m = one_min.last().map(|c| c.close);
+
         let ema_1h = ema(&closes_1h, 20);
         let ema_15m = ema(&closes_15m, 20);
+        let ema_5m = ema(&closes_5m, 20);
+        let ema_1m = ema(&closes_1m, 20);
+
         let atr_15m_pct = match (quarter.is_empty(), last_15m) {
             (false, Some(close)) if !close.is_zero() => {
                 Some(as_f64(atr(quarter, 14) / close * Decimal::from(100)))
             }
             _ => None,
         };
+        let atr_5m_pct = match (five_min.is_empty(), last_5m) {
+            (false, Some(close)) if !close.is_zero() => {
+                Some(as_f64(atr(five_min, 14) / close * Decimal::from(100)))
+            }
+            _ => None,
+        };
+
         let slope_1h = match (ema_1h, closes_1h.len().checked_sub(1)) {
             (Some(current), Some(len)) if len >= 20 => {
                 ema(&closes_1h[..len], 20).and_then(|previous| pct_change(current, previous))
             }
             _ => None,
         };
+
         let funding = market
             .funding(coin)
             .await
             .ok()
             .map(|funding| as_f64(funding.rate));
 
+        // Volume ratios for each timeframe (last completed bar vs prior N-bar mean)
+        let volume_ratio_15m = volume_ratio_with(quarter, VOLUME_RATIO_BARS);
+        let volume_ratio_5m = volume_ratio_with(five_min, VOLUME_RATIO_5M_BARS);
+        let volume_ratio_1m = volume_ratio_with(one_min, VOLUME_RATIO_1M_BARS);
+
         rows.push(TapeRow {
             coin: coin.clone(),
-            last: last_1h.or(last_15m).map_or(0.0, as_f64),
+            last_completed_1h_close: last_1h.or(last_15m).map_or(0.0, as_f64),
             rsi_1h: rsi(&closes_1h, 14).map(as_f64),
             vs_ema_1h_pct: last_1h
                 .zip(ema_1h)
@@ -431,10 +491,23 @@ pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow
                 .zip(ema_15m)
                 .and_then(|(close, average)| pct_change(close, average)),
             higher_lows_15m: higher_lows(quarter),
-            volume_ratio_15m: volume_ratio(quarter),
+            volume_ratio_15m,
             volume_ratio_bars: VOLUME_RATIO_BARS,
             rsi_15m: rsi(&closes_15m, 14).map(as_f64),
             atr_15m_pct,
+            // 5m timeframe
+            rsi_5m: rsi(&closes_5m, 14).map(as_f64),
+            vs_ema_5m_pct: last_5m
+                .zip(ema_5m)
+                .and_then(|(close, average)| pct_change(close, average)),
+            volume_ratio_5m,
+            atr_5m_pct,
+            // 1m timeframe
+            rsi_1m: rsi(&closes_1m, 14).map(as_f64),
+            vs_ema_1m_pct: last_1m
+                .zip(ema_1m)
+                .and_then(|(close, average)| pct_change(close, average)),
+            volume_ratio_1m,
             funding,
         });
     }
@@ -449,12 +522,12 @@ fn optional(value: Option<f64>, suffix: &str) -> String {
 #[must_use]
 pub fn tape_table(rows: &[TapeRow]) -> String {
     let mut out = String::from(
-        "coin | 1h rsi | 1h vs ema | slope | range | 15m vs ema | hl run | vol x | funding | last\n",
+        "coin | 1h rsi | 1h vs ema | slope | range | 15m vs ema | hl run | 15m vol | 5m rsi | 5m vs ema | 5m vol | 1m rsi | 1m vs ema | 1m vol | funding | last_1h\n",
     );
     for row in rows {
         let _ = writeln!(
             out,
-            "{} | {} | {} | {} | {} | {} | {} | {:.2}x | {} | {:.4}",
+            "{} | {} | {} | {} | {} | {} | {} | {:.2}x | {} | {} | {:.2}x | {} | {} | {:.2}x | {} | {:.4}",
             row.coin,
             optional(row.rsi_1h, ""),
             optional(row.vs_ema_1h_pct, "%"),
@@ -463,8 +536,14 @@ pub fn tape_table(rows: &[TapeRow]) -> String {
             optional(row.vs_ema_15m_pct, "%"),
             row.higher_lows_15m,
             row.volume_ratio_15m,
+            optional(row.rsi_5m, ""),
+            optional(row.vs_ema_5m_pct, "%"),
+            row.volume_ratio_5m,
+            optional(row.rsi_1m, ""),
+            optional(row.vs_ema_1m_pct, "%"),
+            row.volume_ratio_1m,
             optional(row.funding, ""),
-            row.last,
+            row.last_completed_1h_close,
         );
     }
     out
@@ -772,7 +851,7 @@ mod tests {
     fn tape_table_marks_missing_values() {
         let rows = vec![super::TapeRow {
             coin: "BTCUSDT".into(),
-            last: 100.0,
+            last_completed_1h_close: 100.0,
             rsi_1h: None,
             vs_ema_1h_pct: None,
             slope_1h_pct: None,
@@ -783,10 +862,17 @@ mod tests {
             volume_ratio_bars: super::VOLUME_RATIO_BARS,
             rsi_15m: None,
             atr_15m_pct: None,
+            rsi_5m: None,
+            vs_ema_5m_pct: None,
+            volume_ratio_5m: 0.0,
+            atr_5m_pct: None,
+            rsi_1m: None,
+            vs_ema_1m_pct: None,
+            volume_ratio_1m: 0.0,
             funding: None,
         }];
         let table = tape_table(&rows);
-        assert!(table.contains("BTCUSDT | — | — | — | — | — | 0 | 0.00x | — | 100.0000"));
+        assert!(table.contains("BTCUSDT | — | — | — | — | — | 0 | 0.00x | — | — | 0.00x | — | — | 0.00x | — | 100.0000"));
         assert!(!table.contains("| 0.00 | 0.00"));
     }
 }

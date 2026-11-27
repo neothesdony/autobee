@@ -73,7 +73,7 @@ pub const RECOMMENDATION_INSTRUCTIONS: &str =
      The state below contains 1h/15m/5m/1m structure, volume, and flow. \
      Answer is a calibrated probability, not a preference.";
 
-/// The three options the recommendation question offers.
+/// The three options the recommendation question offers (V1 — deprecated).
 ///
 /// Explicit probability thresholds make labels mutually exclusive and
 /// collectively exhaustive. Swapping order is the second encoding for
@@ -90,6 +90,38 @@ pub const RECOMMENDATION_OPTIONS: [ChoiceOption<'static>; 3] = [
     ChoiceOption {
         label: "HOLD",
         description: "0.40 < P(close > mid) < 0.60 — no tradable edge",
+    },
+];
+
+/// Two-option direction question for V2 perception gate.
+///
+/// No HOLD option — the model must pick a direction. Code enforces the
+/// probability thresholds by checking P(up) in both option orders.
+/// Forward: up-first. Reversed: down-first. Agreement required.
+pub const DIRECTION_2WAY_INSTRUCTIONS: &str = 
+    "Forecast: over the next 4 completed 15m bars (60 minutes), \
+     which way does this coin's close move relative to the current mid-price? \
+     The state contains 1h/15m/5m/1m structure, volume, and flow.";
+
+pub const DIRECTION_2WAY_OPTIONS_FORWARD: [ChoiceOption<'static>; 2] = [
+    ChoiceOption {
+        label: "UP",
+        description: "close > mid-price",
+    },
+    ChoiceOption {
+        label: "DOWN",
+        description: "close < mid-price",
+    },
+];
+
+pub const DIRECTION_2WAY_OPTIONS_REVERSED: [ChoiceOption<'static>; 2] = [
+    ChoiceOption {
+        label: "DOWN",
+        description: "close < mid-price",
+    },
+    ChoiceOption {
+        label: "UP",
+        description: "close > mid-price",
     },
 ];
 

@@ -23,7 +23,7 @@ fn memo(name: &str, coin: &str, numbers: &[(&str, f64)]) -> Reading {
 fn tape(coin: &str, rsi_1h: f64, range: f64) -> TapeRow {
     TapeRow {
         coin: coin.into(),
-        last: 75.0,
+        last_completed_1h_close: 75.0,
         rsi_1h: Some(rsi_1h),
         vs_ema_1h_pct: Some(0.3),
         slope_1h_pct: Some(0.1),
@@ -34,6 +34,13 @@ fn tape(coin: &str, rsi_1h: f64, range: f64) -> TapeRow {
         volume_ratio_bars: 10,
         rsi_15m: Some(57.5),
         atr_15m_pct: Some(0.45),
+        rsi_5m: Some(58.0),
+        vs_ema_5m_pct: Some(0.2),
+        volume_ratio_5m: 1.0,
+        atr_5m_pct: Some(0.3),
+        rsi_1m: Some(56.0),
+        vs_ema_1m_pct: Some(0.1),
+        volume_ratio_1m: 1.0,
         funding: Some(-0.0001),
     }
 }
