@@ -29,7 +29,7 @@ use crate::agent::reconciler::{Reconciler, ReconcilerContext};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
 use crate::agent::triggers;
-use crate::agent::types::{Action, Coverage, QueenDecision, QueenIntent};
+use crate::agent::types::{Action, Coverage, FloorDecision, QueenDecision, QueenIntent};
 use crate::agent::validate::{VenueView, partition_actions, partition_invalid};
 use crate::alerts;
 use crate::archive::Archive;
@@ -1288,6 +1288,36 @@ impl QueenLoop {
             let _ = self
                 .memory
                 .append_journal("hold", None, &decision.rationale, "engine", None);
+            // Persist the thesis rejection so the learning engine has a record
+            // of the hold decision and its reason, enabling adaptive parameter
+            // calibration even for engine-generated holds.
+            let thesis_coin = decision
+                .reviewed
+                .first()
+                .map(|rc| rc.coin().clone())
+                .unwrap_or_default();
+            let _ = self
+                .memory
+                .upsert_thesis(&crate::agent::memory::Thesis {
+                    id: 0,
+                    coin: thesis_coin.to_string(),
+                    side: "hold".into(),
+                    thesis: decision.rationale.clone(),
+                    invalidation: "engine-generated hold".into(),
+                    edge_class: "other".to_string(),
+                    created: chrono::Utc::now().timestamp(),
+                    closed: false,
+                    confidence: 0.0,
+                    entry_px: None,
+                    stop_px: None,
+                    size_usd: None,
+                    floor_decision: FloorDecision::Reject,
+                    floor_reason: decision.rationale.clone(),
+                    stop_distance_pct: None,
+                    target_multiple: None,
+                    cost_ratio_realised: None,
+                    slippage_bps: None,
+                });
             self.bus.publish(
                 "thought",
                 serde_json::json!({ "rationale": decision.rationale }),
@@ -1353,6 +1383,37 @@ impl QueenLoop {
             // A refused decision is still a wake the board has to see.
             self.bus
                 .publish("thought", serde_json::json!({ "rationale": text }));
+            // Persist the thesis rejection so the learning engine has a record
+            // of the reject decision and its reason, enabling adaptive parameter
+            // calibration (cost floor, override win rate). This is the only exit
+            // that skips `execute_actions`, so the thesis must be written here.
+            let thesis_coin = decision
+                .reviewed
+                .first()
+                .map(|rc| rc.coin().clone())
+                .unwrap_or_default();
+            let _ = self
+                .memory
+                .upsert_thesis(&crate::agent::memory::Thesis {
+                    id: 0,
+                    coin: thesis_coin.to_string(),
+                    side: "hold".into(),
+                    thesis: decision.rationale.clone(),
+                    invalidation: "core rule quorum/cost floor failure".into(),
+                    edge_class: "other".to_string(),
+                    created: chrono::Utc::now().timestamp(),
+                    closed: false,
+                    confidence: 0.0,
+                    entry_px: None,
+                    stop_px: None,
+                    size_usd: None,
+                    floor_decision: FloorDecision::Reject,
+                    floor_reason: text.clone(),
+                    stop_distance_pct: None,
+                    target_multiple: None,
+                    cost_ratio_realised: None,
+                    slippage_bps: None,
+                });
             // The turn may still have written a playbook proposal; this return
             // is the only exit that skips `execute_actions`, so the review has
             // to happen here too.
