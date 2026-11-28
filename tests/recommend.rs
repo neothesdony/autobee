@@ -149,7 +149,7 @@ fn sol_card() -> RecommendationCard {
         &sol_memos(),
         &[stat("trend", 12, 4, -0.40)],
         &[rec("SOLUSDT", None, 0.51)],
-        0.35,
+        
     )
     .remove(0)
 }
@@ -160,7 +160,7 @@ fn xrp_card() -> RecommendationCard {
         &xrp_memos(),
         &[stat("news", 2, 1, -0.08)],
         &[rec("XRPUSDT", Some(Side::Short), 0.72)],
-        0.35,
+        
     )
     .remove(0)
 }
@@ -170,11 +170,11 @@ fn card_without_15m() -> RecommendationCard {
         .into_iter()
         .filter(|memo| memo.name != "structure-15m")
         .collect();
-    build_cards(&[tape("SOLUSDT", 68.5, 0.8296)], &memos, &[], &[], 0.35).remove(0)
+    build_cards(&[tape("SOLUSDT", 68.5, 0.8296)], &memos, &[], &[]).remove(0)
 }
 
 fn card_with_no_class_stats() -> RecommendationCard {
-    build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &[], &[], &[], 0.35).remove(0)
+    build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &[], &[], &[]).remove(0)
 }
 
 fn card_with_side(side: Side) -> RecommendationCard {
@@ -190,7 +190,7 @@ fn card_with_side(side: Side) -> RecommendationCard {
         confidence: 0.64,
         flags: vec![],
     };
-    build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &[], &[], &[rec], 0.35).remove(0)
+    build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &[], &[], &[rec]).remove(0)
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn a_confirmed_reclaim_is_opposition_on_a_short_card() {
         &memos,
         &[],
         &[rec("XRPUSDT", Some(Side::Short), 0.88)],
-        0.35,
+        
     )
     .remove(0);
 
@@ -315,7 +315,7 @@ fn the_board_renders_one_card_per_sensed_coin() {
         &[],
         &[],
         &[],
-        0.35,
+        
     );
     let text = render(&cards);
     for coin in ["BTCUSDT", "SOLUSDT", "XRPUSDT"] {
@@ -370,7 +370,7 @@ fn the_card_carries_the_readings_the_old_vetoes_refused_on() {
         &short_memos,
         &[],
         &[rec("XRPUSDT", Some(Side::Short), 0.72)],
-        0.35,
+        
     )
     .remove(0);
     assert!(
@@ -401,7 +401,7 @@ fn a_number_from_another_coins_memo_does_not_reach_the_card() {
         "ETHUSDT",
         &[("lower_lows", 9.0), ("range_pos_1h", 0.10)],
     ));
-    let cards = build_cards(&[tape("SOLUSDT", 68.5, 0.8296)], &memos, &[], &[], 0.35);
+    let cards = build_cards(&[tape("SOLUSDT", 68.5, 0.8296)], &memos, &[], &[]);
     let card = &cards[0];
     assert_eq!(card.readings.lower_lows_1h, Some(0.0));
     assert_eq!(card.readings.range_pos_1h, Some(0.8296));
@@ -429,7 +429,7 @@ fn the_hold_card_is_the_whole_board_line() {
         &[],
         &[],
         &[rec("BTCUSDT", None, 0.62)],
-        0.35,
+        
     )
     .remove(0);
     let line = render(std::slice::from_ref(&card));
@@ -453,7 +453,7 @@ fn the_card_prints_the_trigger_it_was_given() {
             ("atr_5m_pct", 0.31),
         ],
     )];
-    let card = build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &readings, &[], &[], 0.35).remove(0);
+    let card = build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &readings, &[], &[]).remove(0);
     let line = render(std::slice::from_ref(&card));
     assert!(line.contains("1m up age 2 atr 0.11%"), "{line}");
     assert!(line.contains("5m up age 7 atr 0.31%"), "{line}");
@@ -462,7 +462,7 @@ fn the_card_prints_the_trigger_it_was_given() {
 #[test]
 fn an_unread_trigger_renders_unknown() {
     let readings = vec![memo("trigger", "BTCUSDT", &[("pair_5m", 0.0)])];
-    let card = build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &readings, &[], &[], 0.35).remove(0);
+    let card = build_cards(&[tape("BTCUSDT", 55.0, 0.5)], &readings, &[], &[]).remove(0);
     let line = render(std::slice::from_ref(&card));
     assert!(line.contains("1m ? age ? atr ?%"), "{line}");
     assert!(line.contains("5m down age ? atr ?%"), "{line}");
