@@ -256,11 +256,13 @@ fn build_card(
     };
     // Stop distance = 2×ATR(5m) as % of price. For floor decision context.
     let stop_distance_pct = atr_5m_pct.map(|atr| atr * 2.0);
-    // Adaptive cost warning threshold: base 0.30R scaled by ATR volatility.
-    // Higher-volatility coins tolerate a higher cost ratio; lower-volatility
-    // coins get a tighter threshold. Control constant 0.5 means a coin with
-    // 50% ATR gets 0.30R * 1.25 = 0.375R, and 100% ATR gets 0.45R.
-    let adaptive_cost_warn = 0.30 * (1.0 + 0.5 * atr_5m_pct.unwrap_or(0.0));
+    // Adaptive cost warning threshold: base 0.35R scaled by ATR volatility.
+    // Looser than the prior 0.30R base: higher thresholds allow more coins to
+    // pass the cost floor, continuing to populate queen_thesis with
+    // reject/override decisions for the learning engine to calibrate adaptive
+    // parameters. Control constant 0.5 means a coin with 50% ATR gets 0.35R * 1.25 = 0.4375R,
+    // and 100% ATR gets 0.525R (range 0.35R → 0.525R, covering the requested 0.35R → 0.50R band).
+    let adaptive_cost_warn = 0.35 * (1.0 + 0.5 * atr_5m_pct.unwrap_or(0.0));
 
     let side = recommendation.and_then(|rec| rec.side);
     let mut reasons = Vec::new();
