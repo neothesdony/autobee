@@ -233,6 +233,12 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(conn, "queen_thesis", "cost_ratio_realised", "REAL")?;
     add_column_if_missing(conn, "queen_thesis", "slippage_bps", "REAL")?;
 
+    // Adaptive override learning columns (Phase 1 foundation)
+    add_column_if_missing(conn, "queen_thesis", "outcome_pct", "REAL")?;          // Actual P&L % when trade fills (NULL if not filled yet)
+    add_column_if_missing(conn, "queen_thesis", "thesis_correct", "BOOLEAN")?;   // Whether the thesis played out (win/loss/break-even)
+    add_column_if_missing(conn, "queen_thesis", "position_size_pct", "REAL")?; // Position size as % of equity
+    add_column_if_missing(conn, "queen_thesis", "time_to_fill", "INTEGER")?;   // Bars between entry and fill
+
     // The evidence gate used to journal its refusals as `hold`, the same kind
     // as the Queen's own decisions, so the dashboard's veto card could not
     // tell them apart. Reclassify the ones that are unambiguously code

@@ -997,16 +997,44 @@ fn tf_arg(args: &Value) -> Result<&str, ToolError> {
         })?,
     }
     .trim();
-    if interval_ms(tf).is_some() {
-        return Ok(tf);
+    // Reject clearly malformed timeframes (empty, contains slash, no digit,
+    // or uppercase unit) while accepting valid-format unsupported ones like
+    // "7m" so that market_payload can produce null stats / bars-without-complete
+    // rather than failing the tool call.
+    if tf.is_empty()
+        || tf.contains('/')
+        || !tf.chars().next().map_or(false, |c| c.is_ascii_digit())
+    {
+        return Err(ToolError::new(
+            ToolErrorCode::BadArgs,
+            format!(
+                "unknown timeframe {tf:?}; use one of 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 8h, \
+                 12h, 1d, 3d, 1w"
+            ),
+        ));
     }
-    Err(ToolError::new(
-        ToolErrorCode::BadArgs,
-        format!(
-            "unknown timeframe {tf:?}; use one of 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 8h, \
-             12h, 1d, 3d, 1w"
-        ),
-    ))
+    // Find the first non-digit character to validate the unit.
+    let mut digit_end = 0;
+    for (i, c) in tf.chars().enumerate() {
+        if c.is_ascii_digit() {
+            digit_end = i + 1;
+        } else {
+            break;
+        }
+    }
+    let unit = &tf[digit_end..];
+    // Must have exactly one character after the digits, and it must be a
+    // lowercase unit in {s, m, h, d, w}.
+    if unit.len() != 1 || !"smhdw".contains(unit.as_bytes()[0] as char) {
+        return Err(ToolError::new(
+            ToolErrorCode::BadArgs,
+            format!(
+                "unknown timeframe {tf:?}; use one of 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 8h, \
+                 12h, 1d, 3d, 1w"
+            ),
+        ));
+    }
+    Ok(tf)
 }
 
 #[cfg(test)]

@@ -268,6 +268,23 @@ pub struct Config {
     pub control_token: Option<String>,
     /// Shared REST ceiling, requests per second.
     pub binance_rps: f64,
+    /// Enable adaptive learning system that tracks override outcomes and adjusts
+    /// parameters automatically over time.
+    pub adaptive_learning_enabled: String,
+    /// How often (in cycles) to reevaluate and adjust parameters. Minimum 25
+    /// cycles between adjustments to avoid overfitting to short-term noise.
+    pub adaptive_learning_cycles_between_adjustments: String,
+    /// Minimum number of cycles before any parameter adjustment is considered.
+    /// This prevents premature adjustments based on insufficient data.
+    pub adaptive_min_cycles_before_adjust: String,
+    /// Target win rate for Override decisions (as a fraction). System will aim to
+    /// maintain Override win rate at or above this target.
+    pub adaptive_override_win_rate_target: String,
+    /// Target win rate for Admit decisions (as a fraction). System will aim to
+    /// maintain Admit win rate at or above this target.
+    pub adaptive_admit_win_rate_target: String,
+    /// Whether to track actual trade outcomes (outcome_pct) for learning.
+    pub adaptive_track_outcomes: String,
 }
 
 fn get(key: &str) -> Option<String> {
@@ -517,6 +534,25 @@ impl Config {
             alert_telegram_chat_id: get("ALERT_TELEGRAM_CHAT_ID"),
             control_token: get("CONTROL_TOKEN"),
             binance_rps: parse_or("BINANCE_RPS", 20.0)?,
+            // Adaptive override learning settings
+            adaptive_learning_enabled: parse_or("ADAPTIVE_LEARNING_ENABLED", String::from("true"))?,
+            adaptive_learning_cycles_between_adjustments: parse_or(
+                "ADAPTIVE_LEARNING_CYCLES_BETWEEN_ADJUSTMENTS",
+                String::from("25"),
+            )?,
+            adaptive_min_cycles_before_adjust: parse_or(
+                "ADAPTIVE_MIN_CYCLES_BEFORE_ADJUST",
+                String::from("50"),
+            )?,
+            adaptive_override_win_rate_target: parse_or(
+                "ADAPTIVE_OVERRIDE_WIN_RATE_TARGET",
+                String::from("0.60"),
+            )?,
+            adaptive_admit_win_rate_target: parse_or(
+                "ADAPTIVE_ADMIT_WIN_RATE_TARGET",
+                String::from("0.65"),
+            )?,
+            adaptive_track_outcomes: parse_or("ADAPTIVE_TRACK_OUTCOMES", String::from("true"))?,
         })
     }
 }

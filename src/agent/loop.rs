@@ -1188,7 +1188,6 @@ impl QueenLoop {
             &readings,
             &class_stats,
             &recommendations,
-            self.cfg.cost_ratio_max.to_f64().unwrap_or(0.35),
         );
         tracing::debug!(
             cycle = round,
