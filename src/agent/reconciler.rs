@@ -527,7 +527,12 @@ impl LiveReconciler {
     }
 
     /// One ghost thesis: book its close from the venue's fill history.
+    /// Skip hold-side theses: they represent a decision to not enter a position,
+    /// not an actual position that needs healing.
     async fn heal_thesis(&self, thesis: &Thesis) {
+        if thesis.side == "hold" {
+            return;
+        }
         let coin = thesis.coin.as_str();
         let exit_side = if thesis.side == "long" {
             Side::Short
