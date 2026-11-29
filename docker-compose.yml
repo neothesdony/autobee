@@ -20,6 +20,13 @@ services:
     cap_drop: [ALL]
     # The entrypoint chowns ./data to PUID:PGID, then drops privileges.
     cap_add: [CHOWN, SETUID, SETGID]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     env_file:
       - path: .env
         required: false
@@ -50,7 +57,10 @@ services:
 
       # The deep model that drives the tool loop. Inside a container, localhost is
       # the container: point at Ollama on the host via host.docker.internal.
-      AGENT_PROVIDER: ${AGENT_PROVIDER:-laya}
+      
+      
+      
+
       LAYA_BASE_URL: ${LAYA_BASE_URL:-http://host.docker.internal:8000}
       LAYA_MODEL: ${LAYA_MODEL:-laya-beebots-futures}
       LAYA_TIMEOUT_MS: ${LAYA_TIMEOUT_MS:-2000}

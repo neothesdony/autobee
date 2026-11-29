@@ -73,10 +73,10 @@ positive. The card improves what the Queen knows; it does not manufacture an edg
 
 ## 4. Consequence for the stop
 
-The 0.35 cost ratio refused a stop whose loss was less than about 2.9× the round trip. Measured against the
+The adaptive cost warning (base 0.35R, ATR-scaled) refuses a stop whose loss was less than about 2.9× the round trip. Measured against the
 15m ATR, the XRP stop was 0.93× ATR and the SOL stop about 0.9× ATR: both payable, both refused by nothing,
 both hit. Stop width is not what failed these trades (§2 of the short-geometry note). The cost ratio is now a
-card warning (`cost warn 0.35R`, and `cost 0.80R of the stop` once a stop is priced); only a stop inside one
+card warning (`cost_warn`, adaptive ATR-scaled), and `cost 0.80R of the stop` once a stop is priced; only a stop inside one
 round trip is refused, because there the loss at the stop is smaller than the fees.
 
 ## 5. Reproduction

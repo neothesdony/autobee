@@ -45,7 +45,7 @@ kept moving after it, and the body was never re-checked against that code.
 | Gate parameters | `levels.rs:166-238`; consumed by the reclaim reading only (`reclaim_confirmed`); `require_range_reading` is retired — accepted and ignored (`levels.rs:198-206`) |
 | "Two agreeing channels, price structure and flow, are the edge" | CORE RULES 3-4 in `runtime.rs:293-315` — prompt-level; the code counts nothing |
 | "One correlated position per direction (30d daily returns, \|rho\| >= 0.7)" | `correlation.rs`; `AGENT_CORRELATION_CAP` defaults true (`config.rs:384`), wired live (`runtime.rs:640`); refuse-on-unreadable. Enforced at open |
-| "1.0R stop floor; a merely expensive stop is a warning you may accept" | `risk.rs:COST_RATIO_FLOOR = 1.0`; warning at `AGENT_COST_RATIO_MAX` (0.35) — matches the prose |
+| "1.0R stop floor; a merely expensive stop is a warning you may accept" | `risk.rs:COST_RATIO_FLOOR = 1.0`; warning at `AGENT_COST_RATIO_MAX` (0.35, adaptive: ATR-scaled 0.35R–0.525R band) — matches the prose |
 | Leverage 20x, margin fit, one position per coin, opposing side, USDT only | `validate.rs:236-310` and `execute.rs:269` — enforced |
 | No stop widening after entry | `protection.rs:44-105` — enforced (not a percentage cap) |
 | Universal filter: top-10 COIN/USDT perpetuals, TRADING, >= $100M turnover | `runtime.rs:is_tradeable_usdt_coin` — enforced |

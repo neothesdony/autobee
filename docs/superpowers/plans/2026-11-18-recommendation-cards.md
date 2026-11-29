@@ -4,7 +4,7 @@
 
 **Goal:** Make the code + Laya layer hand the Queen one accurate, per-coin recommendation — the canonical readings, the votes with the numbers behind them, the setup class's live record, and the trade geometry — and let the Queen choose, with no new entry veto.
 
-**Architecture:** Three layers, each with one job. **Code** computes the readings once, on one window per fact, and builds a `RecommendationCard` per sensed coin. **Laya** (local, so one call per coin is cheap) answers a `choice` over `LONG / SHORT / HOLD` per coin, with the coin's state as input; its answer becomes the card's recommendation and conviction. **The Queen** receives the cards plus the raw memos and chooses what to trade — or whether to trade at all; she may hold against a card or commission a worker to challenge it. The only post-choice refusals are order-integrity checks (schema, venue, margin, leverage, stop side, no flip, correlation, guard) plus one absolute cost floor; the old 0.35 cost ratio becomes a card warning. Nothing in this plan refuses a trade for being a bad idea.
+**Architecture:** Three layers, each with one job. **Code** computes the readings once, on one window per fact, and builds a `RecommendationCard` per sensed coin. **Laya** (local, so one call per coin is cheap) answers a `choice` over `LONG / SHORT / HOLD` per coin, with the coin's state as input; its answer becomes the card's recommendation and conviction. **The Queen** receives the cards plus the raw memos and chooses what to trade — or whether to trade at all; she may hold against a card or commission a worker to challenge it. The only post-choice refusals are order-integrity checks (schema, venue, margin, leverage, stop side, no flip, correlation, guard) plus one absolute cost floor; the adaptive cost warning (base 0.35R, ATR-scaled) becomes `cost_warn`. Nothing in this plan refuses a trade for being a bad idea.
 
 **Tech Stack:** Rust 2024, tokio, `rust_decimal`, `rusqlite`, the existing `Judge`/`QueenLoop` harness (`tests/loop.rs`, `tests/gate.rs`, `tests/cards.rs`).
 
@@ -19,7 +19,7 @@
 - **A card places no order.** `LONG`/`SHORT` on a card is advice; only a Queen action reaches execution. She may accept it, return `hold`/empty actions against it, or spawn a worker to check it. A cycle whose cards say `LONG` and whose Queen holds must produce zero orders.
 - The `RECOMMENDATION` block replaces the current `EVIDENCE` tally (the tally moves inside the cards); it does not add a second opinion layer.
 - Laya's vocabulary is exactly `LONG`, `SHORT`, `HOLD`, described. An out-of-vocabulary label is no judgement (`None`), per ADR 0008.
-- The physical/cost layer stays, with the cost ratio demoted: hard refusal only when the stop is closer than one round trip; 0.35 becomes a card warning.
+- The physical/cost layer stays, with the cost ratio demoted: hard refusal only when the stop is closer than one round trip; the adaptive cost_warn (base 0.35R, ATR-scaled: 0.35R–0.525R band) becomes the card warning.
 - Conventional commits (`feat(agent): ...`, `feat(judge): ...`, `fix(range): ...`).
 
 ## Why this, and not another gate
@@ -235,13 +235,13 @@ fn sol_card() -> RecommendationCard {
     // memos: price-structure setup=1, flow +1 (3 mentions),
     // structure-15m reclaim=0 vol 0.99 hl 1, structure-1h range 0.8296
     build_cards(&[tape("SOLUSDT", 68.5, 0.8296)], &sol_memos(), &[stat("trend", 12, 4, -0.40)],
-                &[rec("SOLUSDT", None, 0.51)], 0.35).remove(0)
+                &[rec("SOLUSDT", None, 0.51)]).remove(0)
 }
 fn xrp_card() -> RecommendationCard {
     // memos: price-structure setup=-1, flow -1 (17 mentions),
     // structure-1h range 0.8831, 15m volume 2.94
     build_cards(&[tape("XRPUSDT", 77.9, 0.8831)], &xrp_memos(), &[stat("news", 2, 1, -0.08)],
-                &[rec("XRPUSDT", Some(Side::Short), 0.72)], 0.35).remove(0)
+                &[rec("XRPUSDT", Some(Side::Short), 0.72)]).remove(0)
 }
 
 #[test]

@@ -230,7 +230,7 @@ Write the stop before entry: it is the only invalidation. The trade ends on the 
 
 1. **If the range test passes** — v27's deadband + veto + floor survive chop → v28 can be lighter (less hedging in thesis, fewer guards).
 
-2. **If maker entries fill cleanly** — 4.4% equity/fortnight savings is real → cost floor can be lower (0.35–0.40%), admitting majors.
+2. **If maker entries fill cleanly** — 4.4% equity/fortnight savings is real → cost floor can be lower (adaptive: 0.35R–0.525R band based on ATR_5m, admitting majors).
 
 3. **If 10× leverage wins on trend with gate on** — v23's "margin reject = edge" was regime-specific → regime-dependent leverage.
 

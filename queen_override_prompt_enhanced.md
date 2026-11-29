@@ -139,7 +139,7 @@ Before submitting your decision, verify:
 | `floor_reason` | "1h RSI 28 oversold, ATR expanding 0.05%→0.08%, BULL in 1h uptrend + volume spike 2x avg. High conviction directional move. Position size 1.5% equity." |
 | `confidence` | 0.82 |
 | `stop_distance_pct` | 1.80 |
-| `cost_ratio_realised` | 0.35 |
+| `cost_ratio_realised` | Adaptive (ATR-scaled; base 0.35R × (1 + 0.5×ATR_5m_pct)) |
 | `thesis` | Bullish momentum breakout |
 | `edge_class` | mean-reversion |
 

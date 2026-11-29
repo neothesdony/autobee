@@ -15,7 +15,7 @@
 - Edition 2024, `rust-version = "1.85"`; no new crates.
 - `/tests/` is gitignored. Unit tests are inline `#[cfg(test)]` modules inside the files named below, matching `src/agent/runtime.rs`. Commit only `src/` and `docs/`; never `git add tests/`.
 - Money and prices stay `Decimal`. The filter runs in `f64` internally; convert at the boundary. **Every module that calls `Decimal::from_f64` or `.to_f64()` must import the traits explicitly:** `use rust_decimal::prelude::{FromPrimitive, ToPrimitive};` (the current files import only `rust_decimal::Decimal`).
-- Filter constants, verbatim: window guard `3.0 * target_bars`; `R_SEED = 1.0`; cost threshold `0.35` (then `0.25` once 1h trend candles are live); `taker_bps = 5.0`, `slip_bps = 2.0`, `funding_bps = 1.0`.
+- Filter constants, verbatim: window guard `3.0 * target_bars`; `R_SEED = 1.0`; cost warning threshold `0.35R` base (adaptive ATR-scaled: 0.35R–0.525R band, then refines per ATR_5m_pct, previously `0.25`); `taker_bps = 5.0`, `slip_bps = 2.0`, `funding_bps = 1.0`.
 - `RiskContext` currently derives `Eq`; adding `f64` fields requires **dropping `Eq`** and keeping `PartialEq`.
 - Types crossing a task boundary derive `Debug, Clone`: `TrendCal` also `Copy` (returned by value from behind a lock).
 - The quorum stays 2-of-3 with keys `trend`, `setup`, `oi_delta_sign`, `news_sentiment`. Do not add a channel or a key.
@@ -28,7 +28,7 @@ Each line has a test in the owning task.
 1. A symbol with no calibration must produce `"trend": null`, never zeros or NaN, and the channel must fall back to `ema20_slope_pct`. — Task 4.
 2. A zero or non-finite close anywhere in the window must make `trend()` return `None`, not a stitched series. — Task 1.
 3. A stop at entry or on the wrong side must be refused by the cost guard. — Task 2.
-4. A 25bp stop must be refused at 0.35; 50bp must pass at 0.35; 100bp must pass at 0.25. — Task 2.
+4. A 25bp stop cost ratio check uses the adaptive cost_warn (base 0.35R, ATR-scaled); 50bp passes within the adaptive band; 100bp passes above the adaptive band upper bound. — Task 2.
 5. A calibration older than 24h must refresh; a failed refresh must keep the previous one. — Task 3.
 6. After the prompt rewrite the system prompt must still contain "at least two of the three channels" and the four metric keys. — Task 5.
 7. `trend()` with 80 candles and `target_bars = 50` must return `None` (3N = 150); with 200 candles it must return a reading. — Task 1.

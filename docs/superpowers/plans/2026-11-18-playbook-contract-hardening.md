@@ -389,7 +389,7 @@ CODE CONTRACT (authoritative; the candidate must not contradict it)
 - Risk at the stop is the Queen's decision. The code does not cap the loss as a
   percentage of equity. It requires a stop on the losing side and refuses a
   stop whose round-trip cost exceeds the configured cost-ratio limit
-  (AGENT_COST_RATIO_MAX, default 0.35 of the stop distance).
+  (AGENT_COST_RATIO_MAX, default 0.35R base, adaptive ATR-scaled: 0.35R–0.525R of stop distance).
 - Leverage is clamped to 20x; initial margin must fit free margin.
 - Quorum: two of flow (>= 2 coin-specific mentions whose sentiment matches the
   side), structure-15m (confirmed reclaim: 2 higher lows, close above EMA20,

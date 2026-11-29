@@ -285,6 +285,48 @@ pub struct Config {
     pub adaptive_admit_win_rate_target: String,
     /// Whether to track actual trade outcomes (outcome_pct) for learning.
     pub adaptive_track_outcomes: String,
+    
+    // --- Vegaml (embedded laya.Agent with vegaml=True) ---
+    /// Enable embedded vegaml perception (default: true when provider=vegaml)
+    pub vegaml_enabled: bool,
+    /// Model size: "0.8b", "4b", "gemma-1b", or local path
+    pub vegaml_model: String,
+    /// Optional backbone override (e.g., "Qwen/Qwen3.5-0.8B")
+    pub vegaml_backbone: Option<String>,
+    /// Path to calibration files (heads.npz, calibration.json, manifest.json)
+    pub vegaml_calibration_path: String,
+    /// Python executable path for PyO3
+    pub vegaml_python_path: String,
+    
+    // --- Vegaml Continuous Learning ---
+    /// Enable continuous learning with laya.Learner
+    pub vegaml_learner_enabled: bool,
+    /// Working directory for learner state
+    pub vegaml_learner_workdir: String,
+    /// Minimum examples before learner starts making predictions
+    pub vegaml_learner_min_examples: usize,
+    
+    // --- Vegaml Teacher Escalation (Ollama cloud / vLLM) ---
+    /// Enable teacher escalation for uncertain decisions
+    pub vegaml_teacher_enabled: bool,
+    /// Teacher API base URL (e.g., https://ollama.com/v1)
+    pub vegaml_teacher_url: String,
+    /// Teacher model name (e.g., gpt-oss:20b)
+    pub vegaml_teacher_model: String,
+    /// Teacher API key
+    pub vegaml_teacher_api_key: String,
+    /// Teacher request timeout in milliseconds
+    pub vegaml_teacher_timeout_ms: Option<u64>,
+    
+    // --- Escalation thresholds ---
+    /// Trust threshold - if vegaml confidence > this, don't escalate
+    pub vegaml_escalation_trust: f64,
+    /// Audit rate - fraction of decisions to escalate for audit
+    pub vegaml_escalation_audit: f64,
+    /// Line threshold - if confidence < this, must escalate
+    pub vegaml_escalation_line: f64,
+    /// Target precision for escalation decisions
+    pub vegaml_escalation_target_precision: f64,
 }
 
 fn get(key: &str) -> Option<String> {
@@ -395,11 +437,36 @@ impl Config {
             None => None,
         };
 
+        // Vegaml embedded perception
+        let vegaml_enabled = parse_or("VEGAML_ENABLED", true)?;
+        let vegaml_model = get_or("VEGAML_MODEL", "0.8b");
+        let vegaml_backbone = get("VEGAML_BACKBONE");
+        let vegaml_calibration_path = get_or("VEGAML_CALIBRATION_PATH", "./data/vegaml-fit/");
+        let vegaml_python_path = get_or("VEGAML_PYTHON_PATH", "/usr/local/bin/python3.11");
+        
+        // Vegaml continuous learning
+        let vegaml_learner_enabled = parse_or("VEGAML_LEARNER_ENABLED", true)?;
+        let vegaml_learner_workdir = get_or("VEGAML_LEARNER_WORKDIR", "./data/vegaml-learner/");
+        let vegaml_learner_min_examples = parse_or("VEGAML_LEARNER_MIN_EXAMPLES", 10)?;
+        
+        // Vegaml teacher escalation
+        let vegaml_teacher_enabled = parse_or("VEGAML_TEACHER_ENABLED", true)?;
+        let vegaml_teacher_url = get_or("VEGAML_TEACHER_URL", "https://ollama.com/v1");
+        let vegaml_teacher_model = get_or("VEGAML_TEACHER_MODEL", "gpt-oss:20b");
+        let vegaml_teacher_api_key = get_or("VEGAML_TEACHER_API_KEY", "");
+        let vegaml_teacher_timeout_ms = parse_or("VEGAML_TEACHER_TIMEOUT_MS", 30_000).ok();
+        
+        // Escalation thresholds
+        let vegaml_escalation_trust = parse_or("VEGAML_ESCALATION_TRUST", 0.95)?;
+        let vegaml_escalation_audit = parse_or("VEGAML_ESCALATION_AUDIT", 0.05)?;
+        let vegaml_escalation_line = parse_or("VEGAML_ESCALATION_LINE", 0.80)?;
+        let vegaml_escalation_target_precision = parse_or("VEGAML_ESCALATION_TARGET_PRECISION", 0.95)?;
+
         Ok(Self {
             exchange: get_or("EXCHANGE", "binance"),
             margin_mode,
             agent_enabled: parse_or("AGENT_ENABLED", false)?,
-            agent_provider: get_or("AGENT_PROVIDER", "laya"),
+            agent_provider: get_or("AGENT_PROVIDER", "vegaml"),
             agent_deep_provider: deep_provider,
             agent_deep_model: get_or("AGENT_DEEP_MODEL", "deepseek-v4.1-flash"),
             agent_deep_temperature: match get("AGENT_DEEP_TEMPERATURE") {
@@ -485,6 +552,7 @@ impl Config {
             lmstudio_model: get_or("LMSTUDIO_MODEL", "laya-beebots-futures"),
             lmstudio_timeout_ms: parse_or("LMSTUDIO_TIMEOUT_MS", 10_000)?,
             lmstudio_api_key: get("LMSTUDIO_API_KEY"),
+            
             deep_timeout_ms: parse_or("AGENT_DEEP_TIMEOUT_MS", 45_000)?,
             agent_max_output_tokens: parse_or("AGENT_MAX_OUTPUT_TOKENS", 2_048)?,
             archive_enabled: parse_or("ARCHIVE_MARKET", true)?,
@@ -534,6 +602,24 @@ impl Config {
             alert_telegram_chat_id: get("ALERT_TELEGRAM_CHAT_ID"),
             control_token: get("CONTROL_TOKEN"),
             binance_rps: parse_or("BINANCE_RPS", 20.0)?,
+            // Vegaml embedded perception
+            vegaml_enabled,
+            vegaml_model,
+            vegaml_backbone,
+            vegaml_calibration_path,
+            vegaml_python_path,
+            vegaml_learner_enabled,
+            vegaml_learner_workdir,
+            vegaml_learner_min_examples,
+            vegaml_teacher_enabled,
+            vegaml_teacher_url,
+            vegaml_teacher_model,
+            vegaml_teacher_api_key,
+            vegaml_teacher_timeout_ms,
+            vegaml_escalation_trust,
+            vegaml_escalation_audit,
+            vegaml_escalation_line,
+            vegaml_escalation_target_precision,
             // Adaptive override learning settings
             adaptive_learning_enabled: parse_or("ADAPTIVE_LEARNING_ENABLED", String::from("true"))?,
             adaptive_learning_cycles_between_adjustments: parse_or(

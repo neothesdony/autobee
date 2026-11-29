@@ -164,7 +164,7 @@
 **If range test shows market is firmly in chop:**
 - Remove regime-dependent elements (EMA50 veto, deadband) until range test passes
 - Lower leverage default to 3–4× (reduced from 5× given funding costs)
-- Tighten cost floor to 0.35R (admit majors with larger stops)
+- Adjust cost floor adaptively (base 0.35R, ATR-scaled: 0.35R–0.525R band); admit majors with larger stops
 - Implement regime-dependent target: 6.96R in trend, 2–3R in range (or no trade)
 - Add explicit "cash when 1h RSI > 50 and no clear trend cell" rule
 

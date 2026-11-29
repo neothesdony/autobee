@@ -80,7 +80,7 @@ Phase 3 (sequential)
 
 Since the floor stays prose, the Queen's process per card:
 
-1. **Card prints**: `cost_ratio` (if stop priced) or `cost_warn 0.35R` (pre-entry)
+1. **Card prints**: `cost_ratio` (if stop priced) or `cost_warn` (adaptive, ATR-scaled; base 0.35R × (1 + 0.5×ATR_5m_pct))
 2. **Queen reads**: stop distance % of price, cost ratio, ATR context
 3. **Queen decides**: 
    - `admit` — stop ≥0.5% AND cost_ratio ≤0.30R (prose floor + cost gate)

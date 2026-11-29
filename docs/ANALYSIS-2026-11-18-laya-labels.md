@@ -109,7 +109,7 @@ guide, and two change a decision above:
    order is legitimate. The stronger countermeasure is averaging every rotation in one forward
    pass — recorded as an option, not adopted.
 
-Also relevant: `laya.Agent(vegaml=True).fit(rows)` fits a per-question logistic head on frozen
+Also relevant: `laya.Agent().fit(rows)` fits a per-question logistic head on frozen
 features in seconds (floor ≈ 5 rows per option, plus a quarter held out), which is a cheaper
 specialisation path than `laya-train` — but it is served by `laya.Agent`, not by the
 `/v1/systemone` endpoint the engine speaks.

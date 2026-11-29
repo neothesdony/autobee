@@ -56,8 +56,8 @@ a known latent trend, and are reproduced by the plan's tests.
   the table, not a constant.
 - **D5.** The cost guard lives in `risk.rs` beside `risk_at_stop`, is called
   from `physical_validate` after the risk-cap check, and **fails closed**.
-- **D6.** Cost threshold starts at `0.35` until the 1h stops are live, then
-  tightens to `0.25`.
+- **D6.** Cost warning threshold starts at `0.35R` (base, adaptive ATR-scaled: 0.35R–0.525R band) until the 1h stops are live, then
+  refines to the adaptive band upper bound (0.525R at 100% ATR_5m_pct).
 - **D7.** No fourth quorum channel. The trend reading feeds the existing
   `trend` key; `setup` keeps RSI and range position.
 - **D8.** Funding accrual is sign-aware, charged on mark × qty at the 8h marks,

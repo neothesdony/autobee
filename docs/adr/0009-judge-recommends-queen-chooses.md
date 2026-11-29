@@ -32,7 +32,7 @@ Decision: the layer that recommends and the layer that chooses are different lay
   held position, free margin, leverage cap, a stop that protects nothing, a stop inside one round trip, the
   correlation cap, a close with no position, and the post-fill guard. None of these has an opinion about
   whether the trade is a good idea.
-- The 0.35 cost ratio becomes a card warning (`cost warn 0.35R`); only a stop the round trip cannot pay for is
+- The adaptive cost warning becomes a card warning (`cost_warn (ATR-scaled; base 0.35R × (1 + 0.5×ATR_5m_pct))`); only a stop the round trip cannot pay for is
   refused (`COST_RATIO_FLOOR = 1.0`).
 
 Consequences:
