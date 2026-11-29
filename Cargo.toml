@@ -16,9 +16,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # compression. The crate speaks the same `POST /v1/systemone` wire as the raw
 # reqwest path it replaces.
 typesafe-sdk = { version = "0.3", default-features = false }
-# PyO3 for embedded Python (vegaml)
-pyo3 = { version = "0.20", features = ["extension-module", "abi3-py311"] }
-pyo3-asyncio = { version = "0.20", features = ["tokio"] }
+
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

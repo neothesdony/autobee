@@ -9,7 +9,6 @@ AutoBees runs the "Queen" — a single LLM-based decision maker that opens, size
 ### Prerequisites
 
 - **Docker** and **Docker Compose** (v2+)
-- **NVIDIA GPU** with driver ≥ 550 (for CUDA 12.1+)
 - **Binance API credentials** (for live mode only)
 
 ### Paper Mode (Default)

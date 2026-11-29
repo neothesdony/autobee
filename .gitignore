@@ -27,3 +27,23 @@ __pycache__/
 
 # The integration suite is tracked: it is the only evidence the engine's
 # gates work, and an untracked suite cannot be reviewed, cloned or CI-gated.
+
+# Local-only documentation, specs, plans, and analysis (not in GitHub)
+/docs/
+/diagram/
+/kaggle/
+/sketches/
+/tasks/
+/tests/
+
+# Local-only root files
+/ADAPTIVE_OVERRIDE_PLAN.md
+/docker-compose-truenas.yml
+/par2.json
+/perception_prompt_analysis.md
+/playbook-v28-market-analysis.md
+/PLAYBOOK_V28_MEASUREMENT_RESULTS.md
+/PLAYBOOK_V28_TEST_SUMMARY.md
+/prompt_analysis.md
+/queen_override_prompt_enhanced.md
+/SCRIPT_ADAPTATION_SUMMARY.md

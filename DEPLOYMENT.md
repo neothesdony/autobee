@@ -38,8 +38,7 @@ open http://localhost/
 
 1. **Binance API credentials** with futures trading permissions
 2. **Self-generated Ed25519 or RSA key pair** (recommended over HMAC)
-3. **NVIDIA GPU** with driver ≥ 550 (CUDA 12.1+) for Laya
-4. **Docker Compose v2+** with NVIDIA Container Toolkit
+3. **Docker Compose v2+**
 
 ### Generate Self-Generated Keys (Recommended)
 

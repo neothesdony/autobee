@@ -5,7 +5,7 @@
 - **Rust** 1.85+ (via `rustup`)
 - **Python** 3.11+ with dev headers (for PyO3)
 - **SQLite** development headers
-- **NVIDIA GPU** + CUDA 12.1+ (for Laya GPU; CPU fallback works)
+
 - **Docker** + **Docker Compose** (for containerized dev)
 
 ## Local Development Setup

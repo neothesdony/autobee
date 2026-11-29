@@ -568,15 +568,6 @@ fn auto_approve_pending_playbook(memory: &Memory, _archive: Option<&Archive>) {
 /// checked without building a whole Queen.
 pub fn build_judge(cfg: &Config) -> Option<Arc<dyn crate::agent::perception::Judge>> {
     match cfg.agent_provider.as_str() {
-        "vegaml" => {
-            if cfg.vegaml_enabled {
-                crate::agent::vegaml_judge::VegamlJudge::new(cfg)
-                    .ok()
-                    .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>)
-            } else {
-                None
-            }
-        }
         "laya" => HttpJudge::new(
             cfg.laya_base_url.clone(),
             None,

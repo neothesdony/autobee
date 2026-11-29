@@ -20,13 +20,6 @@ services:
     cap_drop: [ALL]
     # The entrypoint chowns ./data to PUID:PGID, then drops privileges.
     cap_add: [CHOWN, SETUID, SETGID]
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
     env_file:
       - path: .env
         required: false
