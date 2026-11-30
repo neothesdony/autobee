@@ -233,8 +233,3 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 Proprietary. See [LICENSE](LICENSE) if present.
 
-## Support
-
-- Issues: Gitea at `192.168.200.121:3333` (project `thesdony/autobees`)
-- Architecture decisions: `docs/adr/`
-- Agent workflows: `docs/agents/`
