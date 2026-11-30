@@ -231,5 +231,5 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 ## License
 
-Proprietary. See [LICENSE](LICENSE) if present.
+MIT. See [LICENSE](LICENSE) if present.
 
