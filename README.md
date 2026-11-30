@@ -233,3 +233,9 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 MIT. See [LICENSE](LICENSE) if present.
 
+# Support me
+**Bitcoin (BTC) on Bitcoin network**
+
+<img src="donate-btc.png" alt="Bitcoin donation QR code" width="160">
+
+Address: `bc1qdfpzym9pw5m7lk9tse2hkh5dy30jsyapmttz9x`
