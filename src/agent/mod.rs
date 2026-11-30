@@ -7,6 +7,7 @@ pub mod brain;
 pub mod correlation;
 pub mod diagnose;
 pub mod evolution;
+pub mod evolution_runner;
 pub mod execute;
 pub mod fade;
 pub mod flow;
@@ -40,3 +41,4 @@ pub mod validate;
 
 
 pub use r#loop::{DecisionMaker, LoopConfig, QueenLoop};
+pub use evolution_runner::{EvolutionRunner, EvolutionConfig, EvolutionResult, Triggers};

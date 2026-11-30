@@ -16,7 +16,7 @@ pub enum PromoteDecision {
     Discard,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PromoMetrics {
     pub candidate_expectancy: Decimal,
     pub current_expectancy: Decimal,
