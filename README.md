@@ -14,7 +14,7 @@ AutoBees runs the "Queen" — a single LLM-based decision maker that opens, size
 ### Paper Mode (Default)
 
 ```bash
-git clone [https://github.com/your-org/autobees](https://github.com/neothesdony/autobee.git)
+git clone [https://github.com/neothesdony/autobee.git](https://github.com/neothesdony/autobee.git)
 cd autobees
 cp .env.example .env
 docker compose up -d --build
