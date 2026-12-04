@@ -12,9 +12,10 @@ ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 # Cache the dependency graph before copying source.
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && printf 'fn main() {}\n' > src/main.rs \
- && cargo build --release --locked \
+ && cargo build --release --locked --lib \
  && rm -rf src
 
+COPY debug_evolve.rs debug_shadow.rs fill_shadow.rs full_evolution_loop.rs ./
 COPY src ./src
 RUN touch src/main.rs && cargo build --release --locked
 
