@@ -129,6 +129,65 @@ pub const DIRECTION_2WAY_OPTIONS_REVERSED: [ChoiceOption<'static>; 2] = [
 /// threshold fitted at one option count does not transfer to another.
 pub const NEWS_MAX_OPTIONS: usize = 12;
 
+/// The gate question: opportunity vs no_edge, asked over one coin's state.
+///
+/// The criteria labels are the training labels the vegaml head learns:
+/// `opportunity` means a tradable edge exists; `no_edge` means it does not.
+/// The model's answer is mapped from the wire label `LONG`/`SHORT` →
+/// `opportunity`, `HOLD` → `no_edge` before it lands in a training row.
+pub const GATE_INSTRUCTIONS: &str =
+    "Is there a tradable edge for this coin over the next 60 minutes? \
+     Answer opportunity if price structure and flow agree on a side with a \
+     confirmed trigger; answer no_edge otherwise.";
+
+pub const GATE_OPTIONS: [ChoiceOption<'static>; 2] = [
+    ChoiceOption {
+        label: "opportunity",
+        description: "A tradable edge exists — structure and flow agree, \
+                     trigger confirmed, worth opening new risk now.",
+    },
+    ChoiceOption {
+        label: "no_edge",
+        description: "No tradable edge — channels disagree or are too weak \
+                     to trade, stay flat.",
+    },
+];
+
+/// The gate question as the wire object a training row carries.
+///
+/// Mirrors `recommendation_question()`: the same table the runtime sends,
+/// so a fine-tune cannot learn a question the engine does not ask.
+#[must_use]
+pub fn gate_question() -> serde_json::Value {
+    let criteria: serde_json::Map<String, serde_json::Value> = GATE_OPTIONS
+        .iter()
+        .map(|option| {
+            (
+                option.label.to_string(),
+                serde_json::Value::from(option.description),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "type": "choice",
+        "instructions": GATE_INSTRUCTIONS,
+        "criteria": criteria,
+    })
+}
+
+/// Map a wire label to its vegaml training label.
+///
+/// `LONG` and `SHORT` both mean an opportunity was taken; `HOLD` means no
+/// edge. Anything else is unknown and maps to `None`.
+#[must_use]
+pub fn label_to_vegaml_gold(label: &str) -> Option<&'static str> {
+    match label {
+        "LONG" | "SHORT" => Some("opportunity"),
+        "HOLD" => Some("no_edge"),
+        _ => None,
+    }
+}
+
 /// The recommendation question as the wire object a training row carries.
 ///
 /// The same table the runtime sends, so a fine-tune cannot learn a question
@@ -206,5 +265,35 @@ mod tests {
                 assert_ne!(option.description, other.description);
             }
         }
+    }
+
+    #[test]
+    fn the_gate_question_carries_the_table() {
+        let question = gate_question();
+        assert_eq!(question["type"], "choice");
+        assert_eq!(question["instructions"], GATE_INSTRUCTIONS);
+        for option in GATE_OPTIONS {
+            assert_eq!(question["criteria"][option.label], option.description);
+        }
+        assert_eq!(question["criteria"].as_object().map(|m| m.len()), Some(GATE_OPTIONS.len()));
+    }
+
+    #[test]
+    fn label_to_vegaml_gold_maps_long_and_short_to_opportunity() {
+        assert_eq!(
+            label_to_vegaml_gold("LONG"),
+            Some("opportunity")
+        );
+        assert_eq!(
+            label_to_vegaml_gold("SHORT"),
+            Some("opportunity")
+        );
+        assert_eq!(
+            label_to_vegaml_gold("HOLD"),
+            Some("no_edge")
+        );
+        assert_eq!(label_to_vegaml_gold("KEEP"), None);
+        assert_eq!(label_to_vegaml_gold("no_edge"), None);
+        assert_eq!(label_to_vegaml_gold("long"), None);
     }
 }

@@ -1,4 +1,6 @@
 use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -196,6 +198,9 @@ pub struct LoopConfig {
     /// Use V2 perception gate (2-way direction question with order-check).
     /// Default false for backward compatibility.
     pub perception_v2: bool,
+    /// Directory vegaml learner JSONL rows are written to at gate decision
+    /// time. None disables writing. Default `data/vegaml-learner/`.
+    pub vegaml_learner_dir: Option<std::path::PathBuf>,
     /// How often a live engine reconciles its book with the venue.
     pub reconcile_secs: u64,
 }
@@ -244,6 +249,7 @@ impl Default for LoopConfig {
             perception_coins: 6,
             perception_headlines: 12,
             perception_v2: false,
+            vegaml_learner_dir: None,
             reconcile_secs: 300,
         }
     }
@@ -1079,6 +1085,27 @@ impl QueenLoop {
                 "",
                 None,
             );
+        }
+
+        // Vegaml learner row: one per coin that got a reading. The state is
+        // the same snapshot the judge read, the question is the gate question,
+        // and the gold label maps LONG/SHORT → opportunity, HOLD → no_edge.
+        if let Some(dir) = &self.cfg.vegaml_learner_dir {
+            let questions = crate::agent::labels::gate_question();
+            let today = chrono::Utc::now().format("%Y%m%d").to_string();
+            for reading in &recommendations {
+                let direction_state = state.for_direction(&reading.coin);
+                let gold = crate::agent::labels::label_to_vegaml_gold(&reading.label);
+                let Some(gold) = gold else { continue };
+                let row = serde_json::json!({
+                    "state": direction_state.to_json(),
+                    "questions": {"gate": questions},
+                    "gold": {"gate": gold},
+                });
+                if let Err(e) = write_vegaml_row(dir, &today, &row) {
+                    tracing::warn!(coin = %reading.coin, %e, "vegaml learner row write failed");
+                }
+            }
         }
 
         let open_positions = !self.ledger.read().await.positions.is_empty();
@@ -2555,6 +2582,26 @@ fn perception_record(
         "recommendations": readings,
         "vetoed": veto,
     })
+}
+
+/// Append one vegaml training row to `{dir}/{date}.jsonl`.
+///
+/// Creates the directory when missing. Each line is one row: `state` is the
+/// exact snapshot the judge read, `questions` is the gate question, `gold` is
+/// the label derived from the wire answer. The caller filters out readings
+/// with unknown labels before calling.
+fn write_vegaml_row(dir: &Path, date: &str, row: &serde_json::Value) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{date}.jsonl"));
+    let mut line = serde_json::to_string(row).unwrap_or_else(|_| "{}".to_string());
+    line.push('\n');
+    // Append with create: concurrent cycles on the same day share the file.
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(line.as_bytes())?;
+    Ok(())
 }
 
 /// The deterministic diff as stored JSON, scrubbed like every other model-

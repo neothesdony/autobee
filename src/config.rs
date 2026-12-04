@@ -159,6 +159,9 @@ pub struct Config {
     pub agent_perception_headlines: usize,
     /// Use V2 perception gate (2-way direction question with order-check).
     pub agent_perception_v2: bool,
+    /// Directory for vegaml learner JSONL rows written at gate decision time.
+    /// Nightly cron fits `/v1/fit` on these rows and saves calibration.
+    pub agent_vegaml_learner_dir: String,
     pub agent_evolve_trades: usize,
     pub agent_evolve_min_trades: u64,
     pub agent_shadow_trades: usize,
@@ -435,6 +438,7 @@ impl Config {
             agent_perception_coins: parse_or("AGENT_PERCEPTION_COINS", 6)?,
             agent_perception_headlines: parse_or("AGENT_PERCEPTION_HEADLINES", 12)?,
             agent_perception_v2: parse_or("AGENT_PERCEPTION_V2", false)?,
+            agent_vegaml_learner_dir: get_or("AGENT_VEGAML_LEARNER_DIR", "data/vegaml-learner/"),
             agent_playbook_review_deadline_ms: parse_or(
                 "AGENT_PLAYBOOK_REVIEW_DEADLINE_MS",
                 PLAYBOOK_REVIEW_DEADLINE_MS,

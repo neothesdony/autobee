@@ -788,6 +788,9 @@ pub fn init(
             perception_coins: cfg.agent_perception_coins,
             perception_headlines: cfg.agent_perception_headlines,
             perception_v2: cfg.agent_perception_v2,
+            vegaml_learner_dir: std::env::var("AGENT_VEGAML_LEARNER_DIR")
+                .ok()
+                .map(std::path::PathBuf::from),
             reconcile_secs: cfg.agent_reconcile_secs,
         },
     )
