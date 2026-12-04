@@ -9,18 +9,11 @@ WORKDIR /app
 ARG CARGO_BUILD_JOBS=2
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 
-# Cache the dependency graph before copying source.
-# Create dummy targets so cargo can resolve and pre-compile dependencies.
+# Download and cache dependencies without compiling source.
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir src && printf 'fn main() {}\n' > src/main.rs \
- && printf '' > src/lib.rs \
- && printf 'fn main() {}\n' > fill_shadow.rs \
- && printf 'fn main() {}\n' > debug_shadow.rs \
- && printf 'fn main() {}\n' > debug_evolve.rs \
- && printf 'fn main() {}\n' > full_evolution_loop.rs \
- && cargo build --release --locked \
- && rm -rf src fill_shadow.rs debug_shadow.rs debug_evolve.rs full_evolution_loop.rs
+RUN cargo fetch --locked
 
+# Copy source and build.
 COPY debug_evolve.rs debug_shadow.rs fill_shadow.rs full_evolution_loop.rs ./
 COPY src ./src
 RUN touch src/main.rs && cargo build --release --locked
