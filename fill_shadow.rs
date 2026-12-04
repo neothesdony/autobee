@@ -1,7 +1,6 @@
 use rust_decimal::Decimal;
 use serde_json;
 use std::collections::HashMap;
-use std::fs;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db_path = "/home/thesdony/AutoBees/data/autobees.sqlite";
