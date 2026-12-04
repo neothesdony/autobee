@@ -458,6 +458,7 @@ fn fee(bps: f64, notional: f64) -> f64 {
     notional * bps / 10_000.0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn book_exit(
     trades: &mut Vec<Trade>,
     cash: &mut f64,

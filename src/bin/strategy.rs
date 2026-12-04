@@ -96,6 +96,7 @@ fn parse_day(raw: &str) -> Result<i64, Box<dyn Error>> {
     Ok(date.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis())
 }
 
+#[allow(clippy::too_many_lines)]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -175,6 +176,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut series: Vec<(String, Vec<Candle>)> = Vec::new();
     for symbol in &symbols {
         let cache = cache_dir.join(format!("{symbol}-1m-{start_ms}-{end_ms}.jsonl"));
+        #[allow(clippy::single_match_else)]
         let bars = match load_cache(&cache) {
             Some(bars) => {
                 eprintln!("{symbol}: {} bars from cache", bars.len());
@@ -184,10 +186,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 eprintln!("{symbol}: fetching 1m klines {start_ms}..{end_ms}");
                 let bars = fetch_1m(&client, symbol, start_ms, end_ms).await?;
                 save_cache(&cache, &bars)?;
+                #[allow(clippy::cast_precision_loss)]
+                let days = bars.len() as f64 / 1440.0;
                 eprintln!(
                     "{symbol}: {} bars ({:.1} days)",
                     bars.len(),
-                    bars.len() as f64 / 1440.0
+                    days
                 );
                 bars
             }

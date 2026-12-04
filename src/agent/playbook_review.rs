@@ -418,11 +418,11 @@ pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow
                 hourly,
             ));
         let quarter_frozen =
-            !quarter.is_empty() && crate::market::indicators::dead_window(&quarter);
+            !quarter.is_empty() && crate::market::indicators::dead_window(quarter);
         let _five_min_frozen =
-            !five_min.is_empty() && crate::market::indicators::dead_window(&five_min);
+            !five_min.is_empty() && crate::market::indicators::dead_window(five_min);
         let _one_min_frozen =
-            !one_min.is_empty() && crate::market::indicators::dead_window(&one_min);
+            !one_min.is_empty() && crate::market::indicators::dead_window(one_min);
 
         if hourly_frozen || (hourly.is_empty() && quarter_frozen) {
             // No trades in the window. The indicators over it are degenerate,

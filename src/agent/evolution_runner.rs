@@ -17,7 +17,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::brain::ChatTransport;
-use crate::agent::evolution::{
+pub use crate::agent::evolution::{
     PromoMetrics, PromoteDecision, ShadowResult, ShadowWindow, build_promo_metrics, promote,
     supersede_due,
 };
@@ -237,10 +237,10 @@ pub struct EvolutionResult {
 
 /// Main evolution runner.
 pub struct EvolutionRunner {
-    memory: Arc<Memory>,
-    market: Arc<dyn MarketApi>,
-    config: EvolutionConfig,
-    brain: Option<BrainAnalyzer>,
+    pub memory: Arc<Memory>,
+    pub market: Arc<dyn MarketApi>,
+    pub config: EvolutionConfig,
+    pub brain: Option<BrainAnalyzer>,
 }
 
 impl EvolutionRunner {
@@ -384,7 +384,7 @@ impl EvolutionRunner {
     }
 
     /// Build the tape from live market data.
-    async fn build_tape(&self) -> Vec<TapeRow> {
+    pub async fn build_tape(&self) -> Vec<TapeRow> {
         let coins = self
             .config
             .watchlist
@@ -463,7 +463,7 @@ impl EvolutionRunner {
 
     /// Ask the model for a candidate body, falling back to a deterministic
     /// adaptation when no model is wired or the answer fails the contract.
-    async fn propose_body(
+    pub async fn propose_body(
         &self,
         active_body: &str,
         evaluation: &EvaluationResult,

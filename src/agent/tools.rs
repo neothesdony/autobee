@@ -1003,7 +1003,7 @@ fn tf_arg(args: &Value) -> Result<&str, ToolError> {
     // rather than failing the tool call.
     if tf.is_empty()
         || tf.contains('/')
-        || !tf.chars().next().map_or(false, |c| c.is_ascii_digit())
+        || !tf.chars().next().is_some_and(|c| c.is_ascii_digit())
     {
         return Err(ToolError::new(
             ToolErrorCode::BadArgs,

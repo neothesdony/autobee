@@ -28,6 +28,7 @@ use crate::agent::readings::Reading;
 use crate::agent::reconciler::{Reconciler, ReconcilerContext};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
+use crate::agent::types::ReviewedCoin;
 use crate::agent::triggers;
 use crate::agent::types::{Action, Coverage, FloorDecision, QueenDecision, QueenIntent};
 use crate::agent::validate::{VenueView, partition_actions, partition_invalid};
@@ -1294,7 +1295,7 @@ impl QueenLoop {
             let thesis_coin = decision
                 .reviewed
                 .first()
-                .map(|rc| rc.coin().clone())
+                .map(ReviewedCoin::coin)
                 .unwrap_or_default();
             let _ = self
                 .memory
@@ -1390,7 +1391,7 @@ impl QueenLoop {
             let thesis_coin = decision
                 .reviewed
                 .first()
-                .map(|rc| rc.coin().clone())
+                .map(ReviewedCoin::coin)
                 .unwrap_or_default();
             let _ = self
                 .memory

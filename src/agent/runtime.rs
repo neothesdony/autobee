@@ -792,7 +792,7 @@ pub fn init(
         },
     )
     .with_reviewer(reviewer)
-    .with_spend(spend.clone())
+    .with_spend(spend)
     .with_trend_cal(trend_cal);
 
     if let Some(guard) = guard {

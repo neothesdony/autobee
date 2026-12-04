@@ -373,7 +373,7 @@ pub async fn perceive_coin_v2(
         )
         .await
         .ok()?;
-    recommendation_from_pair_v2(coin, &first, &second)
+    Some(recommendation_from_pair_v2(coin, &first, &second))
 }
 
 /// Merge two 2-way direction answers into a recommendation.
@@ -384,7 +384,7 @@ fn recommendation_from_pair_v2(
     coin: &str,
     forward: &ChoiceOutcome,
     reversed: &ChoiceOutcome,
-) -> Option<Recommendation> {
+) -> Recommendation {
     // Both answers must be UP or DOWN (no HOLD option in V2)
     let fwd_up = forward.probabilities.get("UP").copied().unwrap_or(0.0);
     let fwd_down = forward.probabilities.get("DOWN").copied().unwrap_or(0.0);
@@ -404,7 +404,7 @@ fn recommendation_from_pair_v2(
         "SHORT"
     } else {
         // Disagreement or no clear preference = HOLD (no judgment)
-        return Some(Recommendation {
+        return Recommendation {
             coin: coin.to_string(),
             side: None,
             conviction: 0.5,
@@ -417,7 +417,7 @@ fn recommendation_from_pair_v2(
                 format!("rev_up={:.3}", rev_up),
                 format!("p_up_min={:.3}", fwd_up.min(rev_up)),
             ],
-        });
+        };
     };
 
     // Check threshold in BOTH orders
@@ -431,7 +431,7 @@ fn recommendation_from_pair_v2(
         (Some(Side::Short), 1.0 - p_up_min)
     } else {
         // Doesn't meet threshold = HOLD
-        return Some(Recommendation {
+        return Recommendation {
             coin: coin.to_string(),
             side: None,
             conviction: 0.5,
@@ -444,10 +444,10 @@ fn recommendation_from_pair_v2(
                 format!("rev_up={:.3}", rev_up),
                 format!("p_up_min={:.3}", p_up_min),
             ],
-        });
+        };
     };
 
-    Some(Recommendation {
+    Recommendation {
         coin: coin.to_string(),
         side,
         conviction,
@@ -460,7 +460,7 @@ fn recommendation_from_pair_v2(
             format!("rev_up={:.3}", rev_up),
             format!("p_up_min={:.3}", p_up_min),
         ],
-    })
+    }
 }
 
 /// [`perceive_coin`] with the snapshot and the option order under the
@@ -1418,13 +1418,12 @@ mod tests {
             // renormalise so the probabilities sum to 1
             let sum: f64 = p.iter().sum();
             if sum > 0.0 {
-                for v in p.iter_mut() {
+                for v in &mut p {
                     *v /= sum;
                 }
             } else {
-                for v in p.iter_mut() {
-                    *v = 1.0 / levels.len() as f64;
-                }
+                #[allow(clippy::cast_precision_loss)]
+                p.fill(1.0 / levels.len() as f64);
             }
             Ok(crate::agent::perception::ScoreOutcome { probabilities: p })
         }

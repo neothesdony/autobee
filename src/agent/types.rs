@@ -105,8 +105,7 @@ impl ReviewedCoin {
     #[must_use]
     pub fn coin(&self) -> &str {
         match self {
-            Self::Name(coin) => coin,
-            Self::Gate { coin, .. } => coin,
+            Self::Name(coin) | Self::Gate { coin, .. } => coin,
         }
     }
 
@@ -158,18 +157,13 @@ impl Coverage {
 }
 
 /// Queen's floor decision on the 0.5% cost floor (prose rule).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum FloorDecision {
+    #[default]
     Admit,
     Reject,
     Override,
-}
-
-impl Default for FloorDecision {
-    fn default() -> Self {
-        Self::Admit
-    }
 }
 
 impl std::fmt::Display for FloorDecision {

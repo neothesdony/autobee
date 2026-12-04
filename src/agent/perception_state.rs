@@ -461,7 +461,7 @@ mod tests {
         empty.vs_ema_15m_pct = None;
         assert!(!has_reading(&empty), "no reading at all is not a row");
 
-        let mut quarter_only = empty.clone();
+        let mut quarter_only = empty;
         quarter_only.vs_ema_15m_pct = Some(-0.3);
         assert!(
             has_reading(&quarter_only),
