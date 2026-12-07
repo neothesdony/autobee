@@ -39,9 +39,9 @@ fn create_mock_shadow_window(version: i64, active_body: &str) -> ShadowWindow {
         let intent = serde_json::json!({
             "action": action,
             "coin": "BTCUSDT",
-            "side": "Long",
+            "side": "long",
             "size_usd": size.to_string(),
-            "leverage": "5.0",
+            "leverage": 5.0,
             "stop_px": null,
             "take_profit_px": null,
             "edge_class": "Trend",
@@ -49,7 +49,7 @@ fn create_mock_shadow_window(version: i64, active_body: &str) -> ShadowWindow {
             "invalidation": "test invalidation",
             "confidence": 0.8,
             "evidence": [],
-            "floor_decision": "Admit",
+            "floor_decision": "admit",
             "floor_reason": "",
             "stop_distance_pct": null,
             "target_multiple": null
@@ -58,9 +58,9 @@ fn create_mock_shadow_window(version: i64, active_body: &str) -> ShadowWindow {
         let cand_intent = serde_json::json!({
             "action": action,
             "coin": "BTCUSDT",
-            "side": "Long",
+            "side": "long",
             "size_usd": cand_size.to_string(),
-            "leverage": "5.0",
+            "leverage": 5.0,
             "stop_px": null,
             "take_profit_px": null,
             "edge_class": "Trend",
@@ -68,7 +68,7 @@ fn create_mock_shadow_window(version: i64, active_body: &str) -> ShadowWindow {
             "invalidation": "test invalidation",
             "confidence": 0.8,
             "evidence": [],
-            "floor_decision": "Admit",
+            "floor_decision": "admit",
             "floor_reason": "",
             "stop_distance_pct": null,
             "target_multiple": null
