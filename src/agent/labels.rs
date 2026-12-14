@@ -67,8 +67,7 @@ pub const DIRECTION_HORIZON_MINUTES: u32 = 60;
 /// Forecast framing: probability that close > mid-price over 4 completed 15m bars.
 /// The state contains 1h/15m/5m/1m structure, volume, and flow.
 /// Answer is a calibrated probability, not a preference.
-pub const RECOMMENDATION_INSTRUCTIONS: &str = 
-    "Forecast: over the next 4 completed 15m bars (60 minutes), \
+pub const RECOMMENDATION_INSTRUCTIONS: &str = "Forecast: over the next 4 completed 15m bars (60 minutes), \
      what is the probability this coin's close > current mid-price? \
      The state below contains 1h/15m/5m/1m structure, volume, and flow. \
      Answer is a calibrated probability, not a preference.";
@@ -108,8 +107,7 @@ pub const RECOMMENDATION_OPTIONS: [ChoiceOption<'static>; 3] = [
 /// No HOLD option — the model must pick a direction. Code enforces the
 /// probability thresholds by checking P(up) in both option orders.
 /// Forward: up-first. Reversed: down-first. Agreement required.
-pub const DIRECTION_2WAY_INSTRUCTIONS: &str = 
-    "Forecast: over the next 4 completed 15m bars (60 minutes), \
+pub const DIRECTION_2WAY_INSTRUCTIONS: &str = "Forecast: over the next 4 completed 15m bars (60 minutes), \
      which way does this coin's close move relative to the current mid-price? \
      The state contains 1h/15m/5m/1m structure, volume, and flow.";
 
@@ -145,8 +143,7 @@ pub const NEWS_MAX_OPTIONS: usize = 12;
 /// `opportunity` means a tradable edge exists; `no_edge` means it does not.
 /// The model's answer is mapped from the wire label `LONG`/`SHORT` →
 /// `opportunity`, `HOLD` → `no_edge` before it lands in a training row.
-pub const GATE_INSTRUCTIONS: &str =
-    "Is there a tradable edge for this coin over the next 60 minutes? \
+pub const GATE_INSTRUCTIONS: &str = "Is there a tradable edge for this coin over the next 60 minutes? \
      Answer opportunity if price structure and flow agree on a side with a \
      confirmed trigger; answer no_edge otherwise.";
 
@@ -285,23 +282,17 @@ mod tests {
         for option in GATE_OPTIONS {
             assert_eq!(question["criteria"][option.label], option.description);
         }
-        assert_eq!(question["criteria"].as_object().map(|m| m.len()), Some(GATE_OPTIONS.len()));
+        assert_eq!(
+            question["criteria"].as_object().map(|m| m.len()),
+            Some(GATE_OPTIONS.len())
+        );
     }
 
     #[test]
     fn label_to_vegaml_gold_maps_long_and_short_to_opportunity() {
-        assert_eq!(
-            label_to_vegaml_gold("LONG"),
-            Some("opportunity")
-        );
-        assert_eq!(
-            label_to_vegaml_gold("SHORT"),
-            Some("opportunity")
-        );
-        assert_eq!(
-            label_to_vegaml_gold("HOLD"),
-            Some("no_edge")
-        );
+        assert_eq!(label_to_vegaml_gold("LONG"), Some("opportunity"));
+        assert_eq!(label_to_vegaml_gold("SHORT"), Some("opportunity"));
+        assert_eq!(label_to_vegaml_gold("HOLD"), Some("no_edge"));
         assert_eq!(label_to_vegaml_gold("KEEP"), None);
         assert_eq!(label_to_vegaml_gold("no_edge"), None);
         assert_eq!(label_to_vegaml_gold("long"), None);

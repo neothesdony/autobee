@@ -1000,10 +1000,7 @@ mod tests {
     #[test]
     fn the_prompt_states_which_side_a_stop_sits_on() {
         let system = system_prompt(false);
-        assert!(
-            system.contains("Long stop below"),
-            "{system}"
-        );
+        assert!(system.contains("Long stop below"), "{system}");
         assert!(system.contains("short stop above"), "{system}");
     }
 
@@ -1250,7 +1247,10 @@ mod tests {
             6,
             "header, two-line card, blank line, wrapped coverage line"
         );
-        assert!(block.contains("must carry one entry per coin above"), "{block}");
+        assert!(
+            block.contains("must carry one entry per coin above"),
+            "{block}"
+        );
         assert!(block.contains("XRPUSDT"), "{block}");
     }
 

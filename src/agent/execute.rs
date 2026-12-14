@@ -160,8 +160,7 @@ impl QueenLoop {
     /// percentage term standing; both terms zero disables the floor.
     async fn protect_floor(&self, coin: &str, mark: Decimal) -> Decimal {
         let pct = if self.cfg.protect_min_pct > 0.0 {
-            Decimal::try_from(self.cfg.protect_min_pct).unwrap_or_default()
-                / Decimal::from(100)
+            Decimal::try_from(self.cfg.protect_min_pct).unwrap_or_default() / Decimal::from(100)
                 * mark
         } else {
             Decimal::ZERO
@@ -178,8 +177,7 @@ impl QueenLoop {
                                 crate::market::candles::FIVE_MIN_MS,
                             );
                             crate::market::indicators::atr(completed, 14)
-                                * Decimal::try_from(self.cfg.protect_min_atr)
-                                    .unwrap_or_default()
+                                * Decimal::try_from(self.cfg.protect_min_atr).unwrap_or_default()
                         }
                         Err(err) => {
                             tracing::warn!(
@@ -199,7 +197,8 @@ impl QueenLoop {
         pct.max(atr_part)
     }
 
-    pub(crate) async fn execute_actions(&self, decision: &QueenDecision, env: ExecEnv<'_>) {        let venue = env.venue;
+    pub(crate) async fn execute_actions(&self, decision: &QueenDecision, env: ExecEnv<'_>) {
+        let venue = env.venue;
         let margin = env.margin;
         let margin_at_start = env.margin_at_start;
         let round = env.round;
@@ -235,9 +234,7 @@ impl QueenLoop {
             // A close or trim is refused here, not reinterpreted: turning the
             // model's exit into a protective order would hide which actor
             // ended the trade. The veto is journalled so the card says why.
-            if !self.cfg.queen_close
-                && matches!(planned.action, Action::Close | Action::Trim)
-            {
+            if !self.cfg.queen_close && matches!(planned.action, Action::Close | Action::Trim) {
                 let coin = planned.coin.clone().unwrap_or_default();
                 self.record_code_veto(
                     &coin,
@@ -780,35 +777,66 @@ impl QueenLoop {
                                     let stop_px = clamped.stop_px.or(prior_stop);
                                     let stop_distance_pct = if let Some(stop) = stop_px {
                                         if entry_px > Decimal::ZERO {
-                                            let dist = (entry_px - stop).abs() / entry_px * Decimal::from(100);
+                                            let dist = (entry_px - stop).abs() / entry_px
+                                                * Decimal::from(100);
                                             dist.to_f64()
-                                        } else { None }
-                                    } else { None };
-                                    let target_multiple = if let (Some(stop), Some(tp)) = (stop_px, clamped.take_profit_px) {
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    let target_multiple = if let (Some(stop), Some(tp)) =
+                                        (stop_px, clamped.take_profit_px)
+                                    {
                                         if entry_px > Decimal::ZERO && stop != entry_px {
                                             let risk_dist = (entry_px - stop).abs();
                                             let target_dist = (tp - entry_px).abs();
                                             if risk_dist > Decimal::ZERO {
-                                                Some((target_dist / risk_dist).to_f64().unwrap_or(0.0))
-                                            } else { None }
-                                        } else { None }
-                                    } else { None };
+                                                Some(
+                                                    (target_dist / risk_dist)
+                                                        .to_f64()
+                                                        .unwrap_or(0.0),
+                                                )
+                                            } else {
+                                                None
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
                                     // Realised slippage and cost ratio at fill.
                                     let slippage_bps = if entry_px > Decimal::ZERO {
-                                        let slip = (fill.price - entry_px).abs() / entry_px * Decimal::from(10000);
+                                        let slip = (fill.price - entry_px).abs() / entry_px
+                                            * Decimal::from(10000);
                                         Some(slip.to_f64().unwrap_or(0.0))
-                                    } else { None };
+                                    } else {
+                                        None
+                                    };
                                     let cost_ratio_realised = if let Some(stop) = stop_px {
                                         if entry_px > Decimal::ZERO && stop != entry_px {
-                                            let risk_bp = ((entry_px - stop).abs() / entry_px).to_f64().unwrap_or(0.0) * 10000.0;
+                                            let risk_bp = ((entry_px - stop).abs() / entry_px)
+                                                .to_f64()
+                                                .unwrap_or(0.0)
+                                                * 10000.0;
                                             if risk_bp > 0.0 {
                                                 // Fees already paid: entry fee in fill.fee, exit fee will be paid later.
                                                 // For now, use the configured round-trip cost model.
-                                                let total_cost_bps = 2.0 * (self.cfg.taker_bps + self.cfg.slip_bps) + self.cfg.funding_bps;
+                                                let total_cost_bps = 2.0
+                                                    * (self.cfg.taker_bps + self.cfg.slip_bps)
+                                                    + self.cfg.funding_bps;
                                                 Some(total_cost_bps / risk_bp)
-                                            } else { None }
-                                        } else { None }
-                                    } else { None };
+                                            } else {
+                                                None
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
                                     let _ = self.memory.upsert_thesis(&Thesis {
                                         id: 0,
                                         coin: coin.to_string(),

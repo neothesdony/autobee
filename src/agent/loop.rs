@@ -30,17 +30,17 @@ use crate::agent::readings::Reading;
 use crate::agent::reconciler::{Reconciler, ReconcilerContext};
 use crate::agent::spend::SpendTracker;
 use crate::agent::tools::ToolCtx;
-use crate::agent::types::ReviewedCoin;
+use crate::agent::tools::{
+    TRIGGER_1M_AGE, TRIGGER_1M_ATR, TRIGGER_1M_PAIR, TRIGGER_5M_AGE, TRIGGER_5M_ATR,
+    TRIGGER_5M_PAIR, TRIGGER_READING,
+};
 use crate::agent::triggers;
+use crate::agent::types::ReviewedCoin;
 use crate::agent::types::{Action, Coverage, FloorDecision, QueenDecision, QueenIntent};
 use crate::agent::validate::{VenueView, partition_actions, partition_invalid};
 use crate::alerts;
 use crate::archive::Archive;
 use crate::events::EventBus;
-use crate::agent::tools::{
-    TRIGGER_1M_AGE, TRIGGER_1M_ATR, TRIGGER_1M_PAIR, TRIGGER_5M_AGE, TRIGGER_5M_ATR,
-    TRIGGER_5M_PAIR, TRIGGER_READING,
-};
 use crate::exchange::types::{Executor, Fill, MarketApi, Side, VenueAccount};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
@@ -1078,13 +1078,9 @@ impl QueenLoop {
                 crate::agent::labels::DIRECTION_HORIZON_MINUTES,
                 reading.flags
             );
-            let _ = self.memory.append_journal(
-                "perception",
-                Some(&reading.coin),
-                &text,
-                "",
-                None,
-            );
+            let _ = self
+                .memory
+                .append_journal("perception", Some(&reading.coin), &text, "", None);
         }
 
         // Vegaml learner row: one per coin that got a reading. The state is
@@ -1324,28 +1320,26 @@ impl QueenLoop {
                 .first()
                 .map(ReviewedCoin::coin)
                 .unwrap_or_default();
-            let _ = self
-                .memory
-                .upsert_thesis(&crate::agent::memory::Thesis {
-                    id: 0,
-                    coin: thesis_coin.to_string(),
-                    side: "hold".into(),
-                    thesis: decision.rationale.clone(),
-                    invalidation: "engine-generated hold".into(),
-                    edge_class: "other".to_string(),
-                    created: chrono::Utc::now().timestamp(),
-                    closed: false,
-                    confidence: 0.0,
-                    entry_px: None,
-                    stop_px: None,
-                    size_usd: None,
-                    floor_decision: FloorDecision::Reject,
-                    floor_reason: decision.rationale.clone(),
-                    stop_distance_pct: None,
-                    target_multiple: None,
-                    cost_ratio_realised: None,
-                    slippage_bps: None,
-                });
+            let _ = self.memory.upsert_thesis(&crate::agent::memory::Thesis {
+                id: 0,
+                coin: thesis_coin.to_string(),
+                side: "hold".into(),
+                thesis: decision.rationale.clone(),
+                invalidation: "engine-generated hold".into(),
+                edge_class: "other".to_string(),
+                created: chrono::Utc::now().timestamp(),
+                closed: false,
+                confidence: 0.0,
+                entry_px: None,
+                stop_px: None,
+                size_usd: None,
+                floor_decision: FloorDecision::Reject,
+                floor_reason: decision.rationale.clone(),
+                stop_distance_pct: None,
+                target_multiple: None,
+                cost_ratio_realised: None,
+                slippage_bps: None,
+            });
             self.bus.publish(
                 "thought",
                 serde_json::json!({ "rationale": decision.rationale }),
@@ -1420,28 +1414,26 @@ impl QueenLoop {
                 .first()
                 .map(ReviewedCoin::coin)
                 .unwrap_or_default();
-            let _ = self
-                .memory
-                .upsert_thesis(&crate::agent::memory::Thesis {
-                    id: 0,
-                    coin: thesis_coin.to_string(),
-                    side: "hold".into(),
-                    thesis: decision.rationale.clone(),
-                    invalidation: "core rule quorum/cost floor failure".into(),
-                    edge_class: "other".to_string(),
-                    created: chrono::Utc::now().timestamp(),
-                    closed: false,
-                    confidence: 0.0,
-                    entry_px: None,
-                    stop_px: None,
-                    size_usd: None,
-                    floor_decision: FloorDecision::Reject,
-                    floor_reason: text.clone(),
-                    stop_distance_pct: None,
-                    target_multiple: None,
-                    cost_ratio_realised: None,
-                    slippage_bps: None,
-                });
+            let _ = self.memory.upsert_thesis(&crate::agent::memory::Thesis {
+                id: 0,
+                coin: thesis_coin.to_string(),
+                side: "hold".into(),
+                thesis: decision.rationale.clone(),
+                invalidation: "core rule quorum/cost floor failure".into(),
+                edge_class: "other".to_string(),
+                created: chrono::Utc::now().timestamp(),
+                closed: false,
+                confidence: 0.0,
+                entry_px: None,
+                stop_px: None,
+                size_usd: None,
+                floor_decision: FloorDecision::Reject,
+                floor_reason: text.clone(),
+                stop_distance_pct: None,
+                target_multiple: None,
+                cost_ratio_realised: None,
+                slippage_bps: None,
+            });
             // The turn may still have written a playbook proposal; this return
             // is the only exit that skips `execute_actions`, so the review has
             // to happen here too.
@@ -2023,12 +2015,7 @@ impl QueenLoop {
                 )
                 .await
             } else {
-                perceive_coin(
-                    judge,
-                    &direction_state,
-                    self.cfg.perception_gate,
-                )
-                .await
+                perceive_coin(judge, &direction_state, self.cfg.perception_gate).await
             };
             if let Some(reading) = reading {
                 out.push(reading);
@@ -2050,7 +2037,9 @@ impl QueenLoop {
         if self.cfg.perception_v2 {
             // V2: perceive_coin_v2 already does forward + reversed internally.
             // Just verify all recommendations are HOLD.
-            return recommendations.iter().all(|r| r.is_hold(self.cfg.perception_gate));
+            return recommendations
+                .iter()
+                .all(|r| r.is_hold(self.cfg.perception_gate));
         }
         // V1: full confirm with permuted state and reversed options
         let reversed = [

@@ -489,7 +489,7 @@ impl Config {
             lmstudio_model: get_or("LMSTUDIO_MODEL", "laya-beebots-futures"),
             lmstudio_timeout_ms: parse_or("LMSTUDIO_TIMEOUT_MS", 10_000)?,
             lmstudio_api_key: get("LMSTUDIO_API_KEY"),
-            
+
             deep_timeout_ms: parse_or("AGENT_DEEP_TIMEOUT_MS", 45_000)?,
             agent_max_output_tokens: parse_or("AGENT_MAX_OUTPUT_TOKENS", 2_048)?,
             archive_enabled: parse_or("ARCHIVE_MARKET", true)?,

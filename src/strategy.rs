@@ -486,7 +486,11 @@ fn book_exit(
         take_profit: pos.take_profit,
         reason,
         pnl,
-        r: if pos.risk_cash > 0.0 { pnl / pos.risk_cash } else { 0.0 },
+        r: if pos.risk_cash > 0.0 {
+            pnl / pos.risk_cash
+        } else {
+            0.0
+        },
         breakeven_armed: pos.breakeven_armed,
     });
 }
@@ -658,7 +662,9 @@ fn simulate(series: &[Series], params: &Params) -> Report {
                 }
             }
             if positions[s].is_none() {
-                if let Some(atr) = pick_atr(series[s].atr[i], series[s].atr5[i], mark, params.stop_tf) {
+                if let Some(atr) =
+                    pick_atr(series[s].atr[i], series[s].atr5[i], mark, params.stop_tf)
+                {
                     let stop_dist = params.stop_atr * atr;
                     if stop_dist > 0.0 {
                         let equity = equity_now(cash, &positions, &last_close);
@@ -848,7 +854,9 @@ mod tests {
     #[test]
     fn wilder_atr_seeds_with_the_mean_then_smooths() {
         // 15 flat bars of range 2, plus one bar of range 4 at the end.
-        let mut bars: Vec<Candle> = (0..15).map(|i| candle(i, 100.0, 101.0, 99.0, 100.0)).collect();
+        let mut bars: Vec<Candle> = (0..15)
+            .map(|i| candle(i, 100.0, 101.0, 99.0, 100.0))
+            .collect();
         bars.push(candle(15, 100.0, 103.0, 99.0, 100.0));
         let atr = wilder_atr(&bars, 14);
         assert!(near(atr[14].unwrap(), 2.0, 1e-9));
@@ -968,11 +976,23 @@ mod tests {
     #[test]
     fn auto_stop_switches_to_five_minutes_inside_the_cost_band() {
         // 0.05% ATR on a 60,000 price: 2xATR is 0.10%, inside the band.
-        assert_eq!(pick_atr(Some(30.0), Some(120.0), 60_000.0, StopTf::Auto), Some(120.0));
+        assert_eq!(
+            pick_atr(Some(30.0), Some(120.0), 60_000.0, StopTf::Auto),
+            Some(120.0)
+        );
         // 0.5% ATR: the 1m stop is already wide, keep it.
-        assert_eq!(pick_atr(Some(150.0), Some(600.0), 60_000.0, StopTf::Auto), Some(150.0));
-        assert_eq!(pick_atr(None, Some(120.0), 60_000.0, StopTf::Auto), Some(120.0));
-        assert_eq!(pick_atr(Some(30.0), None, 60_000.0, StopTf::Auto), Some(30.0));
+        assert_eq!(
+            pick_atr(Some(150.0), Some(600.0), 60_000.0, StopTf::Auto),
+            Some(150.0)
+        );
+        assert_eq!(
+            pick_atr(None, Some(120.0), 60_000.0, StopTf::Auto),
+            Some(120.0)
+        );
+        assert_eq!(
+            pick_atr(Some(30.0), None, 60_000.0, StopTf::Auto),
+            Some(30.0)
+        );
     }
 
     #[test]
@@ -982,7 +1002,12 @@ mod tests {
             .map(|i| candle(i, 100.0, 100.1, 99.9, 100.0))
             .collect();
         let report = simulate(&[flat(bars, 1.0)], &Params::default());
-        assert_eq!(report.daily_equity.len(), 3, "rows: {}", report.daily_equity.len());
+        assert_eq!(
+            report.daily_equity.len(),
+            3,
+            "rows: {}",
+            report.daily_equity.len()
+        );
     }
 
     #[test]
@@ -1062,13 +1087,25 @@ mod tests {
         let k_slow = 2.0 / (EMA_SLOW as f64 + 1.0);
         // Fast level with slow and a close above both: no flip yet, because
         // the previous bar was not below.
-        assert_eq!(partial_cross(10.0, 10.0, 11.0, k_fast, k_slow), (true, false));
+        assert_eq!(
+            partial_cross(10.0, 10.0, 11.0, k_fast, k_slow),
+            (true, false)
+        );
         // Fast below slow, close not enough to cross.
-        assert_eq!(partial_cross(9.0, 10.0, 9.5, k_fast, k_slow), (false, false));
+        assert_eq!(
+            partial_cross(9.0, 10.0, 9.5, k_fast, k_slow),
+            (false, false)
+        );
         // Fast above slow, close not enough to cross back.
-        assert_eq!(partial_cross(11.0, 10.0, 9.0, k_fast, k_slow), (false, false));
+        assert_eq!(
+            partial_cross(11.0, 10.0, 9.0, k_fast, k_slow),
+            (false, false)
+        );
         // Fast well below slow and a close that clears it.
-        assert_eq!(partial_cross(9.0, 10.0, 40.0, k_fast, k_slow), (true, false));
+        assert_eq!(
+            partial_cross(9.0, 10.0, 40.0, k_fast, k_slow),
+            (true, false)
+        );
     }
 
     #[test]

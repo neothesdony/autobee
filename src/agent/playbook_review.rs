@@ -417,8 +417,7 @@ pub async fn build_tape(market: &dyn MarketApi, coins: &[String]) -> Vec<TapeRow
             && crate::market::indicators::dead_window(crate::market::indicators::range_window(
                 hourly,
             ));
-        let quarter_frozen =
-            !quarter.is_empty() && crate::market::indicators::dead_window(quarter);
+        let quarter_frozen = !quarter.is_empty() && crate::market::indicators::dead_window(quarter);
         let _five_min_frozen =
             !five_min.is_empty() && crate::market::indicators::dead_window(five_min);
         let _one_min_frozen =
@@ -872,7 +871,9 @@ mod tests {
             funding: None,
         }];
         let table = tape_table(&rows);
-        assert!(table.contains("BTCUSDT | — | — | — | — | — | 0 | 0.00x | — | — | 0.00x | — | — | 0.00x | — | 100.0000"));
+        assert!(table.contains(
+            "BTCUSDT | — | — | — | — | — | 0 | 0.00x | — | — | 0.00x | — | — | 0.00x | — | 100.0000"
+        ));
         assert!(!table.contains("| 0.00 | 0.00"));
     }
 }

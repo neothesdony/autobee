@@ -590,10 +590,10 @@ impl LiveReconciler {
         if let Some(confidence) = stated {
             let realised = if pnl > Decimal::ZERO { 1.0 } else { 0.0 };
             let brier = crate::agent::metrics::brier(confidence, &[realised]);
-            let _ = self
-                .ctx
-                .memory
-                .append_calibration_for(edge.as_str(), confidence, realised, brier);
+            let _ =
+                self.ctx
+                    .memory
+                    .append_calibration_for(edge.as_str(), confidence, realised, brier);
             if let Some(archive) = &self.ctx.archive {
                 archive.append_daily(
                     "calibration",

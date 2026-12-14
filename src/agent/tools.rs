@@ -993,7 +993,10 @@ fn tf_arg(args: &Value) -> Result<&str, ToolError> {
     let tf = match args.get("tf") {
         None | Some(Value::Null) => "15m",
         Some(value) => value.as_str().ok_or_else(|| {
-            ToolError::new(ToolErrorCode::BadArgs, "tf must be a string such as \"15m\"")
+            ToolError::new(
+                ToolErrorCode::BadArgs,
+                "tf must be a string such as \"15m\"",
+            )
         })?,
     }
     .trim();
@@ -1001,10 +1004,7 @@ fn tf_arg(args: &Value) -> Result<&str, ToolError> {
     // or uppercase unit) while accepting valid-format unsupported ones like
     // "7m" so that market_payload can produce null stats / bars-without-complete
     // rather than failing the tool call.
-    if tf.is_empty()
-        || tf.contains('/')
-        || !tf.chars().next().is_some_and(|c| c.is_ascii_digit())
-    {
+    if tf.is_empty() || tf.contains('/') || !tf.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         return Err(ToolError::new(
             ToolErrorCode::BadArgs,
             format!(
@@ -1276,7 +1276,11 @@ mod tests {
         // Rounded to eight significant figures in the payload; same computation,
         // shorter printing.
         let reads = |key: &str| -> f64 {
-            payload[key].as_str().expect("a string reading").parse().expect("a number")
+            payload[key]
+                .as_str()
+                .expect("a string reading")
+                .parse()
+                .expect("a number")
         };
         let close_enough = |reported: f64, exact: Decimal| {
             let exact = exact.to_f64().expect("finite");
@@ -1294,7 +1298,10 @@ mod tests {
             json!(live10),
             "the live bar must not enter the pair"
         );
-        assert!(live10.len() > 10, "the live series differs in more than rounding");
+        assert!(
+            live10.len() > 10,
+            "the live series differs in more than rounding"
+        );
         let age = payload["ema_cross_age_bars"]
             .as_u64()
             .expect("the reversal prints a cross");
@@ -1706,9 +1713,13 @@ mod tests {
             fail_instruments: false,
         };
         let ctx = symbol_ctx(&market, &memory, &ledger, &marks);
-        let out = call(ToolName::Indicators, json!({"coin": "BTCUSDT", "tf": " 1h "}), &ctx)
-            .await
-            .expect("a known timeframe must be fetched");
+        let out = call(
+            ToolName::Indicators,
+            json!({"coin": "BTCUSDT", "tf": " 1h "}),
+            &ctx,
+        )
+        .await
+        .expect("a known timeframe must be fetched");
         assert_eq!(out.0["tf"], json!("1h"));
         assert_eq!(
             market

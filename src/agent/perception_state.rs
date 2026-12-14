@@ -102,7 +102,8 @@ impl PerceptionState {
         // Filter headlines to only those mentioning this coin (case-insensitive).
         // Cap at 3 most recent headlines per coin to avoid noise.
         let coin_lower = coin.to_lowercase();
-        out.news.retain(|headline| headline.to_lowercase().contains(&coin_lower));
+        out.news
+            .retain(|headline| headline.to_lowercase().contains(&coin_lower));
         out.news.truncate(3);
         out
     }

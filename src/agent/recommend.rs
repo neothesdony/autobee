@@ -223,12 +223,10 @@ fn build_card(
         ),
     };
     let code_setup = setup_code(row.rsi_1h, range_pos_1h);
-    let pair_1m =
-        number(readings, coin, TRIGGER_READING, TRIGGER_1M_PAIR).map(|value| value > 0.0);
+    let pair_1m = number(readings, coin, TRIGGER_READING, TRIGGER_1M_PAIR).map(|value| value > 0.0);
     let cross_age_1m = number(readings, coin, TRIGGER_READING, TRIGGER_1M_AGE);
     let atr_1m_pct = number(readings, coin, TRIGGER_READING, TRIGGER_1M_ATR);
-    let pair_5m =
-        number(readings, coin, TRIGGER_READING, TRIGGER_5M_PAIR).map(|value| value > 0.0);
+    let pair_5m = number(readings, coin, TRIGGER_READING, TRIGGER_5M_PAIR).map(|value| value > 0.0);
     let cross_age_5m = number(readings, coin, TRIGGER_READING, TRIGGER_5M_AGE);
     let atr_5m_pct = number(readings, coin, TRIGGER_READING, TRIGGER_5M_ATR);
 
@@ -393,7 +391,9 @@ pub fn render(cards: &[RecommendationCard]) -> String {
 fn compact_line(card: &RecommendationCard) -> String {
     let readings = &card.readings;
     let side = card.label.as_deref().unwrap_or("—");
-    let stop_pct = card.stop_distance_pct.map_or_else(|| "?".to_string(), |v| format!("{v:.2}%"));
+    let stop_pct = card
+        .stop_distance_pct
+        .map_or_else(|| "?".to_string(), |v| format!("{v:.2}%"));
     format!(
         "{} | Laya {} ({}) \
          | 1h rsi {} range {}/{} slope {} lower_lows {} \

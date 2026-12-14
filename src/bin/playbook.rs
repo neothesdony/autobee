@@ -234,7 +234,10 @@ async fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&result)?);
             } else {
                 println!("{}: {}", result.step, result.decision);
-                println!("active=v{} candidate={:?}", result.version, result.candidate_version);
+                println!(
+                    "active=v{} candidate={:?}",
+                    result.version, result.candidate_version
+                );
                 println!("{}", result.rationale);
                 if let Some(path) = &result.new_playbook_path {
                     println!("exported: {path}");

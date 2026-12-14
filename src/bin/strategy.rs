@@ -93,7 +93,11 @@ fn save_cache(path: &Path, bars: &[Candle]) -> Result<(), Box<dyn Error>> {
 
 fn parse_day(raw: &str) -> Result<i64, Box<dyn Error>> {
     let date = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")?;
-    Ok(date.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis())
+    Ok(date
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -165,9 +169,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         params.be_mode = BeMode::Protective;
     }
 
-    let cache_dir = PathBuf::from(
-        arg(&args, "--cache-dir").unwrap_or_else(|| "data/research/strategy".into()),
-    );
+    let cache_dir =
+        PathBuf::from(arg(&args, "--cache-dir").unwrap_or_else(|| "data/research/strategy".into()));
     std::fs::create_dir_all(&cache_dir)?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -188,11 +191,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 save_cache(&cache, &bars)?;
                 #[allow(clippy::cast_precision_loss)]
                 let days = bars.len() as f64 / 1440.0;
-                eprintln!(
-                    "{symbol}: {} bars ({:.1} days)",
-                    bars.len(),
-                    days
-                );
+                eprintln!("{symbol}: {} bars ({:.1} days)", bars.len(), days);
                 bars
             }
         };
@@ -201,8 +200,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // Align both series to the shared minute window so one bar per symbol per
     // timestamp.
-    let first = series.iter().filter_map(|(_, b)| b.first().map(|c| c.open_time)).max();
-    let last = series.iter().filter_map(|(_, b)| b.last().map(|c| c.open_time)).min();
+    let first = series
+        .iter()
+        .filter_map(|(_, b)| b.first().map(|c| c.open_time))
+        .max();
+    let last = series
+        .iter()
+        .filter_map(|(_, b)| b.last().map(|c| c.open_time))
+        .min();
     if let (Some(first), Some(last)) = (first, last) {
         for (_, bars) in &mut series {
             bars.retain(|c| c.open_time >= first && c.open_time <= last);
@@ -234,11 +239,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .count();
     let armed = report.trades.iter().filter(|t| t.breakeven_armed).count();
 
-    println!("window:          {} .. {} ({} days)", fmt_ts(start_ms), fmt_ts(end_ms), days);
     println!(
-        "symbols:         {}",
-        symbols.join(", ")
+        "window:          {} .. {} ({} days)",
+        fmt_ts(start_ms),
+        fmt_ts(end_ms),
+        days
     );
+    println!("symbols:         {}", symbols.join(", "));
     println!(
         "same-bar:        {:?}  (in-progress 5m bar / completed-bar close only)",
         params.same_bar
@@ -250,17 +257,31 @@ async fn main() -> Result<(), Box<dyn Error>> {
         params.be_lock_pct * 100.0
     );
     println!("volume filter:   {:.2}x (0 = off)", params.vol_ratio_min);
-    println!("stop basis:      {} ATR, side {:?}", params.stop_tf.label(), params.side_filter);
+    println!(
+        "stop basis:      {} ATR, side {:?}",
+        params.stop_tf.label(),
+        params.side_filter
+    );
     println!("start equity:    {:.2}", params.start_capital);
     println!("end equity:      {:.2}", report.final_equity);
     println!("net pnl:         {:.2}", report.net_pnl);
-    println!("return:          {:.2}%", report.net_pnl / params.start_capital * 100.0);
+    println!(
+        "return:          {:.2}%",
+        report.net_pnl / params.start_capital * 100.0
+    );
     println!("sharpe:          {:.2}", report.sharpe);
     println!("max drawdown:    {:.2}%", report.max_drawdown_pct);
     println!("profit factor:   {:.2}", report.profit_factor);
     println!("signals:         {}", report.signals);
-    println!("rejected:        {} (margin > {:.0}% of capital)", report.rejected_margin, params.margin_frac_max * 100.0);
-    println!("trades:          {n} ({wins} wins, {:.0}%)", report.win_rate * 100.0);
+    println!(
+        "rejected:        {} (margin > {:.0}% of capital)",
+        report.rejected_margin,
+        params.margin_frac_max * 100.0
+    );
+    println!(
+        "trades:          {n} ({wins} wins, {:.0}%)",
+        report.win_rate * 100.0
+    );
     println!("avg trade:       {:.2}", report.avg_trade);
     println!("exits:           {stops} stop, {targets} target, {reverses} reverse, {ends} end");
     println!("breakeven armed: {armed} of {n}");

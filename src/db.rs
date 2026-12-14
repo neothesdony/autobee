@@ -196,7 +196,11 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
         ("queen_journal", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
         ("queen_trades", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
         ("queen_calibration", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
-        ("queen_calibration", "edge_class", "TEXT NOT NULL DEFAULT 'other'"),
+        (
+            "queen_calibration",
+            "edge_class",
+            "TEXT NOT NULL DEFAULT 'other'",
+        ),
         ("decisions", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
         ("queen_cycles", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
         ("queen_workers", "mode", "TEXT NOT NULL DEFAULT 'paper'"),
@@ -226,18 +230,28 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(conn, "queen_workers", "coin", "TEXT NOT NULL DEFAULT ''")?;
 
     // v28 observability: per-trade logging fields for thesis.
-    add_column_if_missing(conn, "queen_thesis", "floor_decision", "TEXT NOT NULL DEFAULT 'admit'")?;
-    add_column_if_missing(conn, "queen_thesis", "floor_reason", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(
+        conn,
+        "queen_thesis",
+        "floor_decision",
+        "TEXT NOT NULL DEFAULT 'admit'",
+    )?;
+    add_column_if_missing(
+        conn,
+        "queen_thesis",
+        "floor_reason",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
     add_column_if_missing(conn, "queen_thesis", "stop_distance_pct", "REAL")?;
     add_column_if_missing(conn, "queen_thesis", "target_multiple", "REAL")?;
     add_column_if_missing(conn, "queen_thesis", "cost_ratio_realised", "REAL")?;
     add_column_if_missing(conn, "queen_thesis", "slippage_bps", "REAL")?;
 
     // Adaptive override learning columns (Phase 1 foundation)
-    add_column_if_missing(conn, "queen_thesis", "outcome_pct", "REAL")?;          // Actual P&L % when trade fills (NULL if not filled yet)
-    add_column_if_missing(conn, "queen_thesis", "thesis_correct", "BOOLEAN")?;   // Whether the thesis played out (win/loss/break-even)
+    add_column_if_missing(conn, "queen_thesis", "outcome_pct", "REAL")?; // Actual P&L % when trade fills (NULL if not filled yet)
+    add_column_if_missing(conn, "queen_thesis", "thesis_correct", "BOOLEAN")?; // Whether the thesis played out (win/loss/break-even)
     add_column_if_missing(conn, "queen_thesis", "position_size_pct", "REAL")?; // Position size as % of equity
-    add_column_if_missing(conn, "queen_thesis", "time_to_fill", "INTEGER")?;   // Bars between entry and fill
+    add_column_if_missing(conn, "queen_thesis", "time_to_fill", "INTEGER")?; // Bars between entry and fill
 
     // The evidence gate used to journal its refusals as `hold`, the same kind
     // as the Queen's own decisions, so the dashboard's veto card could not
@@ -466,7 +480,10 @@ mod tests {
         let class: String = conn
             .query_row("SELECT edge_class FROM queen_calibration", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(class, "other", "an unclassifiable old row is other, not trend");
+        assert_eq!(
+            class, "other",
+            "an unclassifiable old row is other, not trend"
+        );
     }
 
     #[test]

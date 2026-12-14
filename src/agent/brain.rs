@@ -618,8 +618,7 @@ pub fn repeated_phrase(content: &str) -> Option<String> {
     if words.len() < REPEAT_WINDOW_WORDS * REPEAT_MIN_COUNT {
         return None;
     }
-    let mut counts: std::collections::HashMap<&[String], usize> =
-        std::collections::HashMap::new();
+    let mut counts: std::collections::HashMap<&[String], usize> = std::collections::HashMap::new();
     for window in words.windows(REPEAT_WINDOW_WORDS) {
         let count = counts.entry(window).or_insert(0);
         *count += 1;
@@ -1226,9 +1225,9 @@ fn rebuild_decision_json(content: &str) -> Option<String> {
     let actions = rebuild_actions(content)?;
     let rationale = field_value(content, "rationale")?;
     Some(match field_value(content, "reviewed") {
-        Some(reviewed) => format!(
-            r#"{{"actions":{actions},"reviewed":{reviewed},"rationale":{rationale}}}"#
-        ),
+        Some(reviewed) => {
+            format!(r#"{{"actions":{actions},"reviewed":{reviewed},"rationale":{rationale}}}"#)
+        }
         None => format!(r#"{{"actions":{actions},"rationale":{rationale}}}"#),
     })
 }
@@ -1547,7 +1546,10 @@ mod tests {
     fn every_scalar_field_survives_compaction() {
         let mut payload = serde_json::Map::new();
         for i in 0..20 {
-            payload.insert(format!("filler_padding_padding_{i:02}"), serde_json::json!(i));
+            payload.insert(
+                format!("filler_padding_padding_{i:02}"),
+                serde_json::json!(i),
+            );
         }
         payload.insert("a_mid".into(), serde_json::json!(7));
         payload.insert("ema10".into(), serde_json::json!("61254.71"));

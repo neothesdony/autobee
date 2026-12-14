@@ -15,8 +15,7 @@ pub const GUARD_YES: f64 = 0.7;
 /// Between the two the judgment is unsettled: it is logged and adds nothing.
 pub const GUARD_NO: f64 = 0.3;
 
-const GUARD_INSTRUCTIONS: &str = 
-    "Does this sentence state a rule the CODE enforces (rejects a trade, caps risk, \
+const GUARD_INSTRUCTIONS: &str = "Does this sentence state a rule the CODE enforces (rejects a trade, caps risk, \
      requires a stop, vetoes an action), rather than advice the QUEEN may follow or ignore? \
      Code rules: 'stop < 0.5% is refused', 'max 2 positions', 'leverage ≤ 20x'. \
      Guidelines: 'prefer higher volume', 'avoid choppy markets', 'size from stop'.";

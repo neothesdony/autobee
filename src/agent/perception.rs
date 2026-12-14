@@ -5,8 +5,8 @@ use typesafe_sdk::{Client, Question};
 
 use crate::agent::labels::{
     ChoiceOption, DIRECTION_2WAY_INSTRUCTIONS, DIRECTION_2WAY_OPTIONS_FORWARD,
-    DIRECTION_2WAY_OPTIONS_REVERSED, DIRECTION_QUESTION_ID, GATE_QUESTION_ID,
-    NEWS_MAX_OPTIONS, RECOMMENDATION_INSTRUCTIONS, RECOMMENDATION_OPTIONS, RecommendationLabel,
+    DIRECTION_2WAY_OPTIONS_REVERSED, DIRECTION_QUESTION_ID, GATE_QUESTION_ID, NEWS_MAX_OPTIONS,
+    RECOMMENDATION_INSTRUCTIONS, RECOMMENDATION_OPTIONS, RecommendationLabel,
 };
 use crate::agent::perception_state::PerceptionState;
 use crate::agent::recommend::Recommendation;
@@ -535,7 +535,12 @@ pub async fn perceive_coin_with(
         "perception request"
     );
     match judge
-        .choice_named(GATE_QUESTION_ID, snapshot, RECOMMENDATION_INSTRUCTIONS, options)
+        .choice_named(
+            GATE_QUESTION_ID,
+            snapshot,
+            RECOMMENDATION_INSTRUCTIONS,
+            options,
+        )
         .await
     {
         Ok(choice) => {
