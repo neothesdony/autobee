@@ -1,0 +1,137 @@
+//! Regime detection: a pure vote over the tape, no I/O.
+//!
+//! A coin is a bear cell when the 1h EMA20 slope is negative and price sits
+//! in the lower half of its 1h range — v40's invalidation #1 test. The
+//! regime flips to Bear when at least `BEAR_CELL_THRESHOLD` coins are bear
+//! cells; otherwise it is Bull. Missing readings never count.
+
+use crate::agent::playbook_review::TapeRow;
+
+/// The regime the vote lands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Regime {
+    #[default]
+    Bull,
+    Bear,
+}
+
+impl std::fmt::Display for Regime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Regime::Bull => write!(f, "bull"),
+            Regime::Bear => write!(f, "bear"),
+        }
+    }
+}
+
+/// A coin is a bear cell when the 1h EMA20 slope is negative and price sits
+/// in the lower half of its 1h range — v40's invalidation #1 test.
+fn is_bear_cell(row: &TapeRow) -> bool {
+    row.slope_1h_pct.is_some_and(|slope| slope < -0.05)
+        && row.range_1h.is_some_and(|range| range < 0.5)
+}
+
+/// How many coins must be bear cells for the vote to flip to Bear.
+const BEAR_CELL_THRESHOLD: usize = 3;
+
+/// Vote over the tape. Returns (regime, bear_cell_count, total_coins_with_readings).
+/// Missing readings never count.
+pub fn regime_vote(tape: &[TapeRow]) -> (Regime, usize, usize) {
+    let mut bear = 0usize;
+    let mut total = 0usize;
+    for row in tape {
+        if row.slope_1h_pct.is_some() || row.range_1h.is_some() {
+            total += 1;
+        }
+        if is_bear_cell(row) {
+            bear += 1;
+        }
+    }
+    let regime = if bear >= BEAR_CELL_THRESHOLD {
+        Regime::Bear
+    } else {
+        Regime::Bull
+    };
+    (regime, bear, total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::playbook_review::TapeRow;
+
+    fn row(slope: Option<f64>, range: Option<f64>) -> TapeRow {
+        TapeRow {
+            coin: "X".to_string(),
+            last_completed_1h_close: 100.0,
+            rsi_1h: None,
+            vs_ema_1h_pct: None,
+            slope_1h_pct: slope,
+            range_1h: range,
+            vs_ema_15m_pct: None,
+            higher_lows_15m: 0,
+            volume_ratio_15m: 0.0,
+            volume_ratio_bars: 10,
+            rsi_15m: None,
+            atr_15m_pct: None,
+            rsi_5m: None,
+            vs_ema_5m_pct: None,
+            volume_ratio_5m: 0.0,
+            atr_5m_pct: None,
+            rsi_1m: None,
+            vs_ema_1m_pct: None,
+            volume_ratio_1m: 0.0,
+            funding: None,
+        }
+    }
+
+    #[test]
+    fn bear_cells_flip_to_bear() {
+        let tape = vec![
+            row(Some(-0.10), Some(0.2)),
+            row(Some(-0.06), Some(0.4)),
+            row(Some(-0.055), Some(0.1)),
+            row(Some(0.10), Some(0.2)),
+        ];
+        let (regime, count, total) = regime_vote(&tape);
+        assert_eq!(regime, Regime::Bear);
+        assert_eq!(count, 3);
+        assert_eq!(total, 4);
+    }
+
+    #[test]
+    fn fewer_than_threshold_stays_bull() {
+        let tape = vec![row(Some(-0.10), Some(0.2)), row(Some(0.10), Some(0.2))];
+        let (regime, count, _total) = regime_vote(&tape);
+        assert_eq!(regime, Regime::Bull);
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn missing_readings_never_count() {
+        let tape = vec![row(None, None), row(None, None)];
+        let (regime, _count, total) = regime_vote(&tape);
+        assert_eq!(regime, Regime::Bull);
+        assert_eq!(total, 0);
+    }
+
+    #[test]
+    fn slope_ok_but_range_high_is_not_a_bear_cell() {
+        let tape = vec![row(Some(-0.10), Some(0.9))];
+        let (regime, count, _total) = regime_vote(&tape);
+        assert_eq!(regime, Regime::Bull);
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn exactly_threshold_flips() {
+        let tape = vec![
+            row(Some(-0.06), Some(0.2)),
+            row(Some(-0.06), Some(0.2)),
+            row(Some(-0.06), Some(0.2)),
+        ];
+        let (regime, count, _total) = regime_vote(&tape);
+        assert_eq!(regime, Regime::Bear);
+        assert_eq!(count, 3);
+    }
+}

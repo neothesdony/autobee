@@ -28,6 +28,7 @@ pub mod questions;
 pub mod readings;
 pub mod recommend;
 pub mod reconciler;
+pub mod regime;
 pub mod risk;
 pub mod runtime;
 pub mod sizing;
@@ -39,6 +40,5 @@ pub mod triggers;
 pub mod types;
 pub mod validate;
 
-
+pub use evolution_runner::{EvolutionConfig, EvolutionResult, EvolutionRunner, Triggers};
 pub use r#loop::{DecisionMaker, LoopConfig, QueenLoop};
-pub use evolution_runner::{EvolutionRunner, EvolutionConfig, EvolutionResult, Triggers};
