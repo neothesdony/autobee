@@ -68,7 +68,7 @@ pub struct RegimeDwell {
     pub regime: Regime,
     pub entered_at: i64,
     pub confirmed_at: Option<i64>,
-    dwell_hours: i64,
+    pub(crate) dwell_hours: i64,
 }
 
 impl RegimeDwell {

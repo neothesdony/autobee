@@ -10,8 +10,10 @@
 //! candidate and starts a window, so the engine can fill it over its next
 //! cycles.
 
+use std::env;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -27,6 +29,7 @@ use crate::agent::playbook_review::{
     BrainAnalyzer, PlaybookAnalyzer, ReviewRequest, TapeRow, build_tape, combine_verdict,
     diff_playbooks, tape_table,
 };
+use crate::agent::regime::{Regime, RegimeDwell, regime_vote, try_regime_flip};
 use crate::agent::spend::SpendTracker;
 use crate::exchange::types::MarketApi;
 
@@ -118,8 +121,8 @@ impl EvolutionConfig {
     /// automation already uses are the ones the loop runs with.
     #[must_use]
     pub fn from_config(cfg: &crate::config::Config) -> Self {
-        let export_dir = std::env::var("PLAYBOOK_EXPORT_DIR")
-            .unwrap_or_else(|_| "docs/playbook".into());
+        let export_dir =
+            std::env::var("PLAYBOOK_EXPORT_DIR").unwrap_or_else(|_| "docs/playbook".into());
         Self {
             shadow_trades: cfg.agent_shadow_trades,
             shadow_days: 7,
@@ -275,6 +278,47 @@ impl EvolutionRunner {
         let version = active.version;
         let evaluation = Self::evaluate_playbook(&active.body, &tape);
 
+        // Regime flip: when the regime vote has held for the configured dwell
+        // window, auto-activate the matching stored body. Runs every cycle so
+        // a downtrend deadlock cannot outlive its own invalidation clause.
+        if env::var("AGENT_REGIME_FLIP").unwrap_or_else(|_| "true".to_string()) == "true" {
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            let (vote, _bear_count, _total) = regime_vote(&tape);
+            let mut dwell = RegimeDwell::new(vote, now_ms);
+            if let Some((regime_str, entered_at, confirmed_at)) =
+                self.memory.regime_state().unwrap_or_default()
+            {
+                let regime = match regime_str.as_str() {
+                    "bear" => Regime::Bear,
+                    _ => Regime::Bull,
+                };
+                dwell = RegimeDwell {
+                    regime,
+                    entered_at,
+                    confirmed_at,
+                    dwell_hours: 24,
+                };
+            }
+            if let Ok(Some(v)) = try_regime_flip(&self.memory, &mut dwell, now_ms, vote, &active) {
+                return Ok(EvolutionResult {
+                    step: "REGIME_FLIP".into(),
+                    decision: "NEW_VERSION".into(),
+                    version: active.version,
+                    candidate_version: Some(v),
+                    tape_summary: evaluation.tape_summary.clone(),
+                    triggers: evaluation.triggers.clone(),
+                    evaluation: Some(evaluation.clone()),
+                    shadow_metrics: None,
+                    promotion: None,
+                    review: None,
+                    rationale: format!("regime flipped to {vote}; activated v{v}"),
+                    new_playbook_path: None,
+                });
+            }
+        }
+
         // A recorded window is the real A/B evidence. Judge the newest one that
         // is still newer than the active playbook and was recorded under the
         // rules the replay uses now.
@@ -328,7 +372,9 @@ impl EvolutionRunner {
         }
 
         let trigger_reason = force_trigger.unwrap_or("invalidation trigger");
-        let candidate_body = self.propose_body(&active.body, &evaluation, trigger_reason).await?;
+        let candidate_body = self
+            .propose_body(&active.body, &evaluation, trigger_reason)
+            .await?;
         validate_playbook_body(&candidate_body)
             .map_err(|reasons| format!("candidate validation failed: {}", reasons.join("; ")))?;
         let candidate_version = self.store_candidate(&candidate_body, trigger_reason)?;
@@ -563,12 +609,9 @@ impl EvolutionRunner {
         let version = active.version;
         let candidate_version = window.version;
         let (live_result, candidate_result) = window.evaluate(self.config.start_cash);
-        let (brier, samples) = self
-            .memory
-            .pooled_calibration()
-            .map_or((0.0, 0), |pool| {
-                (pool.effective_brier, pool.effective_samples.round() as i64)
-            });
+        let (brier, samples) = self.memory.pooled_calibration().map_or((0.0, 0), |pool| {
+            (pool.effective_brier, pool.effective_samples.round() as i64)
+        });
         let promotion = Self::gate_promotion(
             &live_result,
             &candidate_result,
@@ -674,8 +717,8 @@ impl EvolutionRunner {
         let expectancy_pass = promo.candidate_expectancy >= promo.current_expectancy + edge_floor;
         let drawdown_pass = promo.candidate_drawdown <= promo.current_drawdown + dd_buffer
             && promo.candidate_drawdown <= promo.account_equity * DRAWDOWN_TOLERANCE;
-        let min_trades_pass = candidate.trades
-            >= usize::try_from(config.evolve_min_trades).unwrap_or(usize::MAX);
+        let min_trades_pass =
+            candidate.trades >= usize::try_from(config.evolve_min_trades).unwrap_or(usize::MAX);
         let supersedure_pass = supersede_due(
             brier,
             config.supersede_brier,
@@ -740,8 +783,7 @@ impl EvolutionRunner {
         )
         .await
         .ok()
-        .flatten()
-        else {
+        .flatten() else {
             return Ok(ReviewResult {
                 verdict: "uncertain".into(),
                 fits_tape: false,
