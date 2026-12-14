@@ -141,15 +141,40 @@ pub struct NewsJudgement {
     pub sentiment: f64,
 }
 
-/// A candidate whose ranking probability clears this is about the coin.
+/// A headline is relevant when its ranking probability beats the uniform
+/// share of the option set.
 ///
 /// The ranking is a Choice distribution over the candidates, so its
 /// probabilities always sum to 1 and some candidate ranks first even when
-/// none of them is about the coin. The threshold is what separates "this
-/// headline is about BTC" from "this headline is the closest of a bad
-/// set". It is code-owned, and it is a threshold to tune against the
-/// live feed, not a rule the judge writes.
-const NEWS_RELEVANCE_THRESHOLD: f64 = 0.5;
+/// none of them is about the coin. An ABSOLUTE cutoff cannot separate "this
+/// headline is about BTC" from "this headline is the closest of a bad set":
+/// the mass spreads over every option, so the cutoff rejects every headline
+/// once a coin has more than a couple of stories — exactly the most-covered
+/// coins, whose flow the quorum needs most.
+///
+/// The uniform share scales with the option count, so the test means the same
+/// thing for two candidates and for twelve: the judge put more mass on this
+/// headline than an even split would. An even split is neutral (no headline
+/// stands out); a single candidate is relevant by construction, because there
+/// is nothing to rank it against and the caller already filtered candidates
+/// to the coin.
+fn relevant_titles(
+    titles: &[String],
+    labels: &[String],
+    probabilities: &HashMap<String, f64>,
+) -> Vec<String> {
+    if titles.len() <= 1 {
+        return titles.to_vec();
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let uniform = 1.0 / titles.len() as f64;
+    titles
+        .iter()
+        .zip(labels)
+        .filter(|(_, label)| probabilities.get(*label).is_some_and(|p| *p > uniform))
+        .map(|(title, _)| title.clone())
+        .collect()
+}
 
 /// The signed value of each news direction level, in wire order.
 pub const DIRECTION_VALUES: [f64; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
@@ -183,9 +208,9 @@ pub fn news_direction(probabilities: &[f64]) -> f64 {
 /// Which of `candidates` are about `coin`, and what direction they point.
 ///
 /// Two questions in two requests. The first RANKS the candidates by how
-/// well each is about the coin; the code keeps those that clear the
-/// relevance threshold. The second reads the DIRECTION of the selected
-/// headlines, because the direction is a different question and the
+/// well each is about the coin; the code keeps those that stand out from an
+/// even split over the candidates. The second reads the DIRECTION of the
+/// selected headlines, because the direction is a different question and the
 /// state it reads does not exist until the first has answered.
 ///
 /// `None` means NO JUDGMENT: the judge failed, or there was nothing to
@@ -247,17 +272,7 @@ pub async fn judge_news(
         "news relevance ranking"
     );
 
-    let relevant: Vec<String> = titles
-        .iter()
-        .zip(&labels)
-        .filter(|(_, label)| {
-            ranking
-                .probabilities
-                .get(*label)
-                .is_some_and(|p| *p >= NEWS_RELEVANCE_THRESHOLD)
-        })
-        .map(|(title, _)| title.clone())
-        .collect();
+    let relevant = relevant_titles(&titles, &labels, &ranking.probabilities);
 
     // The feed says nothing about this coin: that is a real reading of
     // neutral, and it is a reading the code can act on.
@@ -1622,7 +1637,7 @@ mod tests {
 
         assert!(
             judgement.relevant.is_empty(),
-            "nothing clears the relevance threshold: {:?}",
+            "no headline stands out from an even split: {:?}",
             judgement.relevant
         );
         assert_eq!(judgement.sentiment, 0.0, "no news is neutral");
@@ -1652,6 +1667,105 @@ mod tests {
         assert!(
             judgement.sentiment < 0.0,
             "bearish news must read bearish, not bullish: {}",
+            judgement.sentiment
+        );
+    }
+
+    /// Regression for the 2026-12-14 deadlock: a heavily-covered coin ranks
+    /// many headlines, so the Choice mass spreads. The old absolute 0.5 cutoff
+    /// rejected every one and forced a false "flow absent" for BTC/ETH/XRP.
+    #[tokio::test]
+    async fn a_spread_ranking_still_selects_the_top_headline() {
+        let judge = FakeJudge {
+            choice: Some(choice(
+                "h1",
+                0.135,
+                &[
+                    ("h1", 0.135),
+                    ("h2", 0.122),
+                    ("h3", 0.122),
+                    ("h4", 0.112),
+                    ("h5", 0.099),
+                    ("h6", 0.083),
+                    ("h7", 0.077),
+                    ("h8", 0.075),
+                    ("h9", 0.062),
+                    ("h10", 0.050),
+                    ("h11", 0.031),
+                    ("h12", 0.028),
+                ],
+            )),
+            score_probabilities: Some(vec![0.0, 0.0, 0.0, 0.0, 1.0]),
+            ..Default::default()
+        };
+        let candidates: Vec<crate::market::rss_news::Headline> = (1..=12)
+            .map(|i| crate::market::rss_news::Headline {
+                title: format!("Bitcoin headline {i}"),
+                ts: 0,
+            })
+            .collect();
+
+        let judgement = judge_news(&judge, "BTCUSDT", &candidates).await.unwrap();
+
+        assert!(
+            !judgement.relevant.is_empty(),
+            "a spread ranking is not 'no news': {:?}",
+            judgement.relevant
+        );
+        assert_eq!(judgement.relevant[0], "Bitcoin headline 1");
+        assert!(
+            judgement.sentiment > 0.0,
+            "directional news must vote: {}",
+            judgement.sentiment
+        );
+    }
+
+    /// An exactly-uniform ranking carries no discriminating evidence: it is a
+    /// neutral reading, not permission to pick the arbitrary first option.
+    #[tokio::test]
+    async fn a_uniform_ranking_is_no_news() {
+        let even = 1.0 / 3.0;
+        let judge = FakeJudge {
+            choice: Some(choice(
+                "h1",
+                even,
+                &[("h1", even), ("h2", even), ("h3", even)],
+            )),
+            ..Default::default()
+        };
+        let candidates: Vec<crate::market::rss_news::Headline> = (1..=3)
+            .map(|i| crate::market::rss_news::Headline {
+                title: format!("Bitcoin headline {i}"),
+                ts: 0,
+            })
+            .collect();
+
+        let judgement = judge_news(&judge, "BTCUSDT", &candidates).await.unwrap();
+
+        assert!(judgement.relevant.is_empty(), "{:?}", judgement.relevant);
+        assert_eq!(judgement.sentiment, 0.0, "uniform is neutral");
+    }
+
+    /// One candidate is not a distribution. There is nothing to rank it
+    /// against, and the caller already filtered candidates to the coin.
+    #[tokio::test]
+    async fn a_single_candidate_is_relevant_by_construction() {
+        let judge = FakeJudge {
+            choice: Some(choice("h1", 1.0, &[("h1", 1.0)])),
+            score_probabilities: Some(vec![0.0, 0.0, 0.0, 1.0, 0.0]),
+            ..Default::default()
+        };
+        let candidates = vec![crate::market::rss_news::Headline {
+            title: "Bitcoin surges past ATH".into(),
+            ts: 0,
+        }];
+
+        let judgement = judge_news(&judge, "BTCUSDT", &candidates).await.unwrap();
+
+        assert_eq!(judgement.relevant.len(), 1);
+        assert!(
+            (judgement.sentiment - 1.0).abs() < 1e-9,
+            "{}",
             judgement.sentiment
         );
     }
