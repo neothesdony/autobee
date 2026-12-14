@@ -75,6 +75,16 @@ pub const RECOMMENDATION_INSTRUCTIONS: &str =
 
 /// The three options the recommendation question offers (V1 — deprecated).
 ///
+/// The wire id the V1 recommendation question is asked under.
+///
+/// Laya keys the fitted heads and the per-question calibration by this id, so
+/// the runtime has to send the same string the fit used. Ask it as anything
+/// else and the answer comes back from the raw engine, uncalibrated.
+pub const GATE_QUESTION_ID: &str = "gate";
+
+/// The wire id the V2 direction question is asked under.
+pub const DIRECTION_QUESTION_ID: &str = "gate_v2";
+
 /// Explicit probability thresholds make labels mutually exclusive and
 /// collectively exhaustive. Swapping order is the second encoding for
 /// presentation-invariance (guide: option order moves answer on every checkpoint).

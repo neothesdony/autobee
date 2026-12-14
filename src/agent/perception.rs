@@ -5,8 +5,8 @@ use typesafe_sdk::{Client, Question};
 
 use crate::agent::labels::{
     ChoiceOption, DIRECTION_2WAY_INSTRUCTIONS, DIRECTION_2WAY_OPTIONS_FORWARD,
-    DIRECTION_2WAY_OPTIONS_REVERSED, NEWS_MAX_OPTIONS, RECOMMENDATION_INSTRUCTIONS,
-    RECOMMENDATION_OPTIONS, RecommendationLabel,
+    DIRECTION_2WAY_OPTIONS_REVERSED, DIRECTION_QUESTION_ID, GATE_QUESTION_ID,
+    NEWS_MAX_OPTIONS, RECOMMENDATION_INSTRUCTIONS, RECOMMENDATION_OPTIONS, RecommendationLabel,
 };
 use crate::agent::perception_state::PerceptionState;
 use crate::agent::recommend::Recommendation;
@@ -86,6 +86,23 @@ pub trait Judge: Send + Sync {
         instructions: &str,
         options: &[ChoiceOption<'_>],
     ) -> Result<ChoiceOutcome, String>;
+
+    /// [`Judge::choice`] asked under a named question id.
+    ///
+    /// Laya keys its fitted heads and its per-question calibration by id, so
+    /// the id the runtime sends has to be the id the fit used: the same state
+    /// asked as `q` comes back from the raw engine, while asked as the fitted
+    /// id it comes from the head and through the calibration. Judges that do
+    /// not key on the id keep the default and ignore `name`.
+    async fn choice_named(
+        &self,
+        _name: &str,
+        state: &str,
+        instructions: &str,
+        options: &[ChoiceOption<'_>],
+    ) -> Result<ChoiceOutcome, String> {
+        self.choice(state, instructions, options).await
+    }
     async fn score(
         &self,
         state: &str,
@@ -328,7 +345,8 @@ pub async fn perceive_coin_averaged(
         RECOMMENDATION_OPTIONS[0],
     ];
     let first = judge
-        .choice(
+        .choice_named(
+            GATE_QUESTION_ID,
             snapshot,
             RECOMMENDATION_INSTRUCTIONS,
             &RECOMMENDATION_OPTIONS,
@@ -336,7 +354,12 @@ pub async fn perceive_coin_averaged(
         .await
         .ok()?;
     let second = judge
-        .choice(snapshot, RECOMMENDATION_INSTRUCTIONS, &reversed)
+        .choice_named(
+            GATE_QUESTION_ID,
+            snapshot,
+            RECOMMENDATION_INSTRUCTIONS,
+            &reversed,
+        )
         .await
         .ok()?;
     recommendation_from_pair(coin, &first, &second)
@@ -358,7 +381,8 @@ pub async fn perceive_coin_v2(
     snapshot: &str,
 ) -> Option<Recommendation> {
     let first = judge
-        .choice(
+        .choice_named(
+            DIRECTION_QUESTION_ID,
             snapshot,
             DIRECTION_2WAY_INSTRUCTIONS,
             &DIRECTION_2WAY_OPTIONS_FORWARD,
@@ -366,7 +390,8 @@ pub async fn perceive_coin_v2(
         .await
         .ok()?;
     let second = judge
-        .choice(
+        .choice_named(
+            DIRECTION_QUESTION_ID,
             snapshot,
             DIRECTION_2WAY_INSTRUCTIONS,
             &DIRECTION_2WAY_OPTIONS_REVERSED,
@@ -485,7 +510,7 @@ pub async fn perceive_coin_with(
         "perception request"
     );
     match judge
-        .choice(snapshot, RECOMMENDATION_INSTRUCTIONS, options)
+        .choice_named(GATE_QUESTION_ID, snapshot, RECOMMENDATION_INSTRUCTIONS, options)
         .await
     {
         Ok(choice) => {
@@ -686,9 +711,19 @@ impl Judge for HttpJudge {
         instructions: &str,
         options: &[ChoiceOption<'_>],
     ) -> Result<ChoiceOutcome, String> {
+        self.choice_named("q", state, instructions, options).await
+    }
+
+    async fn choice_named(
+        &self,
+        name: &str,
+        state: &str,
+        instructions: &str,
+        options: &[ChoiceOption<'_>],
+    ) -> Result<ChoiceOutcome, String> {
         tracing::debug!(
             target: crate::agent::brain::BRAIN_LOG_TARGET,
-            question = "choice",
+            question = name,
             state = %crate::redact::redact(state),
             instructions,
             options = ?options,
@@ -699,7 +734,7 @@ impl Judge for HttpJudge {
             .system_one(
                 state,
                 [(
-                    "q",
+                    name,
                     Question::choice(instructions, choice_criteria(options)),
                 )],
             )
@@ -709,7 +744,7 @@ impl Judge for HttpJudge {
             Err(err) => {
                 tracing::debug!(
                     target: crate::agent::brain::BRAIN_LOG_TARGET,
-                    question = "choice",
+                    question = name,
                     error = %err,
                     "judge request failed"
                 );
@@ -717,7 +752,7 @@ impl Judge for HttpJudge {
             }
         };
         let outcome = response
-            .choice("q")
+            .choice(name)
             .map(|answer| ChoiceOutcome {
                 label: answer.choice.clone(),
                 confidence: answer.confidence,
@@ -726,7 +761,7 @@ impl Judge for HttpJudge {
             .map_err(|e| e.to_string());
         tracing::debug!(
             target: crate::agent::brain::BRAIN_LOG_TARGET,
-            question = "choice",
+            question = name,
             result = ?outcome,
             "judge response"
         );
@@ -1165,6 +1200,77 @@ mod tests {
                 .await
                 .is_none(),
             "a label the question never offered is not a reading"
+        );
+    }
+
+    /// Records the question id every choice is asked under.
+    #[derive(Default)]
+    struct NameJudge {
+        seen: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Judge for NameJudge {
+        async fn noul(&self, _state: &str, _instructions: &str) -> Result<NoulOutcome, String> {
+            Err("no noul".into())
+        }
+
+        async fn choice(
+            &self,
+            _state: &str,
+            _instructions: &str,
+            _options: &[ChoiceOption<'_>],
+        ) -> Result<ChoiceOutcome, String> {
+            self.seen.lock().unwrap().push("q".to_string());
+            Ok(choice("HOLD", 0.9, &[("HOLD", 0.9)]))
+        }
+
+        async fn choice_named(
+            &self,
+            name: &str,
+            _state: &str,
+            _instructions: &str,
+            _options: &[ChoiceOption<'_>],
+        ) -> Result<ChoiceOutcome, String> {
+            self.seen.lock().unwrap().push(name.to_string());
+            Ok(choice("HOLD", 0.9, &[("HOLD", 0.9)]))
+        }
+
+        async fn score(
+            &self,
+            _state: &str,
+            _instructions: &str,
+            _levels: &[&str],
+        ) -> Result<ScoreOutcome, String> {
+            Err("no score".into())
+        }
+    }
+
+    /// The fitted head and the calibration are keyed by question id, so V1 has
+    /// to ask under `gate`. Asked as anything else, the answer skips both and
+    /// comes back from the raw engine.
+    #[tokio::test]
+    async fn v1_asks_the_gate_question_under_its_fitted_id() {
+        let judge = NameJudge::default();
+        let _ = perceive_coin_averaged(&judge, "BTCUSDT", "equity=100").await;
+        let seen = judge.seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![GATE_QUESTION_ID.to_string(), GATE_QUESTION_ID.to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn v2_asks_the_direction_question_under_its_fitted_id() {
+        let judge = NameJudge::default();
+        let _ = perceive_coin_v2(&judge, "BTCUSDT", "equity=100").await;
+        let seen = judge.seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![
+                DIRECTION_QUESTION_ID.to_string(),
+                DIRECTION_QUESTION_ID.to_string()
+            ]
         );
     }
 
