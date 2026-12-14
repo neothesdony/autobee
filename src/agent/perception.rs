@@ -1790,30 +1790,29 @@ mod tests {
             (
                 "BTCUSDT",
                 [
-                    0.135, 0.122, 0.122, 0.112, 0.099, 0.083, 0.077, 0.075, 0.062, 0.050,
-                    0.031, 0.028,
+                    0.135, 0.122, 0.122, 0.112, 0.099, 0.083, 0.077, 0.075, 0.062, 0.050, 0.031,
+                    0.028,
                 ],
             ),
             (
                 "ETHUSDT",
                 [
-                    0.242, 0.150, 0.130, 0.110, 0.095, 0.080, 0.060, 0.050, 0.040, 0.025,
-                    0.010, 0.008,
+                    0.242, 0.150, 0.130, 0.110, 0.095, 0.080, 0.060, 0.050, 0.040, 0.025, 0.010,
+                    0.008,
                 ],
             ),
             (
                 "XRPUSDT",
                 [
-                    0.207, 0.160, 0.140, 0.120, 0.100, 0.080, 0.060, 0.050, 0.040, 0.025,
-                    0.010, 0.008,
+                    0.207, 0.160, 0.140, 0.120, 0.100, 0.080, 0.060, 0.050, 0.040, 0.025, 0.010,
+                    0.008,
                 ],
             ),
         ];
 
         for (coin, probs) in cases {
             let labels: Vec<String> = (1..=12).map(|i| format!("h{i}")).collect();
-            let probabilities: HashMap<String, f64> =
-                labels.iter().cloned().zip(probs).collect();
+            let probabilities: HashMap<String, f64> = labels.iter().cloned().zip(probs).collect();
             let judge = FakeJudge {
                 choice: Some(ChoiceOutcome {
                     label: "h1".into(),
