@@ -273,6 +273,16 @@ pub async fn judge_news(
     );
 
     let relevant = relevant_titles(&titles, &labels, &ranking.probabilities);
+    if relevant.is_empty() && candidates.len() > 1 {
+        // A coin with headlines but no discriminating option means the flow
+        // channel has abstained. Log it: a silent abstention on every cycle is
+        // how the 2026-12-14 deadlock stayed invisible.
+        tracing::warn!(
+            coin,
+            candidates = candidates.len(),
+            "news relevance selected nothing; flow reads neutral"
+        );
+    }
 
     // The feed says nothing about this coin: that is a real reading of
     // neutral, and it is a reading the code can act on.
@@ -1768,6 +1778,71 @@ mod tests {
             "{}",
             judgement.sentiment
         );
+    }
+
+    /// The configured watchlist is the three most-covered coins. Their ranking
+    /// mass spreads across twelve options, so the count-relative test must keep
+    /// a flow reading for each. The vectors are the top-12 probabilities
+    /// observed on the 2026-12-14 tape (rounded).
+    #[tokio::test]
+    async fn the_covered_majors_keep_a_flow_reading() {
+        let cases: [(&str, [f64; 12]); 3] = [
+            (
+                "BTCUSDT",
+                [
+                    0.135, 0.122, 0.122, 0.112, 0.099, 0.083, 0.077, 0.075, 0.062, 0.050,
+                    0.031, 0.028,
+                ],
+            ),
+            (
+                "ETHUSDT",
+                [
+                    0.242, 0.150, 0.130, 0.110, 0.095, 0.080, 0.060, 0.050, 0.040, 0.025,
+                    0.010, 0.008,
+                ],
+            ),
+            (
+                "XRPUSDT",
+                [
+                    0.207, 0.160, 0.140, 0.120, 0.100, 0.080, 0.060, 0.050, 0.040, 0.025,
+                    0.010, 0.008,
+                ],
+            ),
+        ];
+
+        for (coin, probs) in cases {
+            let labels: Vec<String> = (1..=12).map(|i| format!("h{i}")).collect();
+            let probabilities: HashMap<String, f64> =
+                labels.iter().cloned().zip(probs).collect();
+            let judge = FakeJudge {
+                choice: Some(ChoiceOutcome {
+                    label: "h1".into(),
+                    confidence: probs[0],
+                    probabilities,
+                }),
+                score_probabilities: Some(vec![0.0, 0.0, 0.0, 0.0, 1.0]),
+                ..Default::default()
+            };
+            let candidates: Vec<crate::market::rss_news::Headline> = (1..=12)
+                .map(|i| crate::market::rss_news::Headline {
+                    title: format!("{coin} headline {i}"),
+                    ts: 0,
+                })
+                .collect();
+
+            let judgement = judge_news(&judge, coin, &candidates).await.unwrap();
+
+            assert!(
+                !judgement.relevant.is_empty(),
+                "{coin} lost its flow reading: {:?}",
+                judgement.relevant
+            );
+            assert!(
+                judgement.sentiment > 0.0,
+                "{coin} must read the directional score: {}",
+                judgement.sentiment
+            );
+        }
     }
 
     #[test]
