@@ -55,6 +55,53 @@ pub fn regime_vote(tape: &[TapeRow]) -> (Regime, usize, usize) {
     (regime, bear, total)
 }
 
+/// 24-hour sustained dwell state for a regime vote.
+///
+/// The flip only fires when the vote has held the same regime for
+/// `dwell_hours` continuous hours. A bounce day resets the clock.
+#[derive(Debug, Clone)]
+pub struct RegimeDwell {
+    pub regime: Regime,
+    pub entered_at: i64,
+    pub confirmed_at: Option<i64>,
+    dwell_hours: i64,
+}
+
+impl RegimeDwell {
+    pub fn new(regime: Regime, now_ms: i64) -> Self {
+        Self {
+            regime,
+            entered_at: now_ms,
+            confirmed_at: None,
+            dwell_hours: 24,
+        }
+    }
+
+    /// Update with the latest vote. Returns true when dwell just became satisfied.
+    pub fn update(&mut self, vote: Regime, now_ms: i64) -> bool {
+        if vote != self.regime {
+            self.regime = vote;
+            self.entered_at = now_ms;
+            self.confirmed_at = None;
+            return false;
+        }
+        if self.confirmed_at.is_some() {
+            return false;
+        }
+        let ms = self.dwell_hours * 3_600_000;
+        if now_ms - self.entered_at >= ms {
+            self.confirmed_at = Some(now_ms);
+            return true;
+        }
+        false
+    }
+
+    /// True when dwell is satisfied and this regime differs from `active`.
+    pub fn is_eligible_for(&self, active: Regime) -> bool {
+        self.confirmed_at.is_some() && self.regime != active
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +180,44 @@ mod tests {
         let (regime, count, _total) = regime_vote(&tape);
         assert_eq!(regime, Regime::Bear);
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn dwell_confirms_after_24h() {
+        let mut dwell = RegimeDwell::new(Regime::Bear, 0);
+        assert!(!dwell.update(Regime::Bear, 0));
+        assert!(!dwell.update(Regime::Bear, 23 * 3_600_000));
+        assert!(dwell.update(Regime::Bear, 24 * 3_600_000));
+        assert_eq!(dwell.confirmed_at, Some(24 * 3_600_000));
+    }
+
+    #[test]
+    fn bounce_day_does_not_confirm() {
+        let mut dwell = RegimeDwell::new(Regime::Bull, 0);
+        dwell.update(Regime::Bull, 0);
+        dwell.update(Regime::Bear, 12 * 3_600_000);
+        assert!(!dwell.update(Regime::Bear, 24 * 3_600_000));
+        assert_eq!(dwell.confirmed_at, None);
+        dwell.update(Regime::Bull, 36 * 3_600_000);
+        assert_eq!(dwell.regime, Regime::Bull);
+        assert_eq!(dwell.confirmed_at, None);
+    }
+
+    #[test]
+    fn confirmed_stays_until_vote_flips_back() {
+        let mut dwell = RegimeDwell::new(Regime::Bear, 0);
+        dwell.update(Regime::Bear, 0);
+        assert!(dwell.update(Regime::Bear, 24 * 3_600_000));
+        assert!(!dwell.update(Regime::Bear, 48 * 3_600_000));
+        assert_eq!(dwell.confirmed_at, Some(24 * 3_600_000));
+    }
+
+    #[test]
+    fn eligible_when_confirmed_and_differs_from_active() {
+        let mut dwell = RegimeDwell::new(Regime::Bear, 0);
+        dwell.update(Regime::Bear, 0);
+        assert!(dwell.update(Regime::Bear, 24 * 3_600_000));
+        assert!(dwell.is_eligible_for(Regime::Bull));
+        assert!(!dwell.is_eligible_for(Regime::Bear));
     }
 }

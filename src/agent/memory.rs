@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::agent::metrics::{ClassStat, ClosedTrade};
-use crate::agent::types::{Action, EdgeClass, QueenIntent, FloorDecision};
+use crate::agent::types::{Action, EdgeClass, FloorDecision, QueenIntent};
 use crate::ledger::Ledger;
 use crate::snapshot::GateSummary;
 
@@ -352,6 +352,58 @@ impl Memory {
         let mut stmt = conn.prepare("SELECT value FROM meta WHERE key = ?1")?;
         let mut rows = stmt.query_map(params![key], |row| row.get(0))?;
         rows.next().transpose()
+    }
+
+    /// Persisted regime-dwell state: (regime, entered_at_ms, confirmed_at_ms).
+    /// `confirmed_at` is None until the 24-hour dwell has been satisfied.
+    pub fn regime_state(&self) -> rusqlite::Result<Option<(String, i64, Option<i64>)>> {
+        let conn = self.guard();
+        let mut stmt = conn.prepare(
+            "SELECT value FROM meta WHERE key = 'regime'
+             UNION ALL SELECT value FROM meta WHERE key = 'regime_entered_at'
+             UNION ALL SELECT value FROM meta WHERE key = 'regime_confirmed_at'",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let vals: Vec<String> = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        if vals.is_empty() {
+            return Ok(None);
+        }
+        let regime = vals.first().cloned().unwrap_or_default();
+        let entered = vals.get(1).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+        let confirmed = vals.get(2).and_then(|v| v.parse::<i64>().ok());
+        Ok(Some((regime, entered, confirmed)))
+    }
+
+    pub fn set_regime_state(
+        &self,
+        regime: &str,
+        entered_at: i64,
+        confirmed_at: Option<i64>,
+    ) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('regime', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![regime],
+        )?;
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('regime_entered_at', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![entered_at.to_string()],
+        )?;
+        if let Some(v) = confirmed_at {
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('regime_confirmed_at', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![v.to_string()],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM meta WHERE key = 'regime_confirmed_at'",
+                params![],
+            )?;
+        }
+        Ok(())
     }
 
     /// A meta key scoped to this run. Paper keeps the historical unsuffixed
@@ -1197,11 +1249,7 @@ impl Memory {
         )
     }
 
-    fn pool(
-        &self,
-        class: Option<&str>,
-        rows: Option<usize>,
-    ) -> rusqlite::Result<CalibrationPool> {
+    fn pool(&self, class: Option<&str>, rows: Option<usize>) -> rusqlite::Result<CalibrationPool> {
         let (live_samples, live_hits, live_brier) =
             self.calibration_stats_of(&self.mode, class, rows)?;
         let (paper_samples, paper_hits, paper_brier) =
@@ -2112,7 +2160,10 @@ mod tests {
             .append_calibration_for("mean-reversion", 0.5, 0.0, 0.25)
             .unwrap();
         assert_eq!(
-            memory.pooled_calibration_for("trend", 30).unwrap().live_samples,
+            memory
+                .pooled_calibration_for("trend", 30)
+                .unwrap()
+                .live_samples,
             1
         );
         assert_eq!(
@@ -2123,7 +2174,10 @@ mod tests {
             1
         );
         assert_eq!(
-            memory.pooled_calibration_for("other", 30).unwrap().live_samples,
+            memory
+                .pooled_calibration_for("other", 30)
+                .unwrap()
+                .live_samples,
             0
         );
     }
@@ -2144,9 +2198,7 @@ mod tests {
         let trend = memory.pooled_calibration_for("trend", 30).unwrap();
         assert_eq!(trend.live_samples, 5);
         assert!((trend.effective_brier - 0.36).abs() < 1e-9);
-        let mr = memory
-            .pooled_calibration_for("mean-reversion", 30)
-            .unwrap();
+        let mr = memory.pooled_calibration_for("mean-reversion", 30).unwrap();
         assert_eq!(mr.live_samples, 7);
     }
 
@@ -2154,7 +2206,9 @@ mod tests {
     fn the_window_keeps_only_the_newest_rows() {
         let memory = Memory::in_memory().unwrap();
         for _ in 0..10 {
-            memory.append_calibration_for("trend", 0.6, 0.0, 0.9).unwrap();
+            memory
+                .append_calibration_for("trend", 0.6, 0.0, 0.9)
+                .unwrap();
         }
         for _ in 0..5 {
             memory
@@ -2172,10 +2226,14 @@ mod tests {
         let memory = Memory::in_memory().unwrap();
         // All rows land in the same second; rowid breaks the tie.
         for _ in 0..8 {
-            memory.append_calibration_for("trend", 0.6, 0.0, 0.36).unwrap();
+            memory
+                .append_calibration_for("trend", 0.6, 0.0, 0.36)
+                .unwrap();
         }
         for _ in 0..4 {
-            memory.append_calibration_for("trend", 0.6, 1.0, 0.16).unwrap();
+            memory
+                .append_calibration_for("trend", 0.6, 1.0, 0.16)
+                .unwrap();
         }
         let first = memory.pooled_calibration_for("trend", 6).unwrap();
         let second = memory.pooled_calibration_for("trend", 6).unwrap();
