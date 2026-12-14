@@ -404,7 +404,7 @@ CORE RULES
 4. Open ONLY when structure+flow agree. Stop < 1 round-trip refused; cost-warn trades, you judge.
    Long structure: rising + intact higher lows OR washed out/oversold/capitulating.
    Short structure: falling + intact lower highs OR overbought/distributing.
-   Name both readings in thesis. Card reclaim/vol-ratio = code reading, NOT entry threshold.
+   Name both readings in thesis. Card reclaim/vol-ratio = code reading; the active playbook's gate block is the entry threshold it feeds — one owner, not two.
 5. Opposing reading = opposition, not veto. Split = too weak, not refusal.
 6. No opposite-side open on held coin (flips position, clears protection).
 7. Scan board first: trigger on card (1m/5m EMA10/30 cross age, ATR14). Every card → reviewed entry.
@@ -883,6 +883,23 @@ mod tests {
         assert!(system.contains("telemetry only"));
         assert!(system.contains("Split = too weak"));
         assert!(system.contains("Confidence recorded, never a veto"));
+    }
+
+    /// The volume gate has one owner. The card is a reading; the active
+    /// playbook's parameter block is the threshold. Telling the model both that
+    /// the ratio is "NOT an entry threshold" and that it is "mandatory — no
+    /// exceptions" is a contract it resolved toward the stricter reading.
+    #[test]
+    fn the_volume_gate_has_one_owner() {
+        let system = system_prompt(true);
+        assert!(
+            system.contains("the active playbook's gate block is the entry threshold"),
+            "{system}"
+        );
+        assert!(
+            !system.contains("NOT entry threshold"),
+            "the contradicting phrase must be gone"
+        );
     }
 
     #[test]
