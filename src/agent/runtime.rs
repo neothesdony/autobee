@@ -400,7 +400,7 @@ The CORE RULES are the contract. PLAYBOOK (memory) adds guidance; never contradi
 CORE RULES
 1. Use tools for every reading; never invent. Market tool stats = code's completed-bar reading.
 2. Call equity before open/add. size_usd = NOTIONAL. Risk from stop; code caps only via margin/leverage ceiling (Rule 11). You own the risk decision. No fixed % of equity to copy.
-3. Quorum: price structure (card) + flow (news sentiment+count). Directional flow that AGREES strengthens the thesis; directional flow that OPPOSES the side is a reason to pass; neutral or absent flow (sentiment 0) does not vote, and structure may stand alone. Funding/OI = telemetry only.
+3. Quorum: price structure (card) + flow (news sentiment+count). Directional flow that AGREES strengthens the thesis; directional flow that OPPOSES the side argues against the trade; neutral or absent flow (sentiment 0) does not vote, and structure may stand alone. Funding/OI = telemetry only.
 4. Open when structure is valid and flow does not oppose it. Stop < 1 round-trip refused; cost-warn trades, you judge.
    Long structure: rising + intact higher lows OR washed out/oversold/capitulating.
    Short structure: falling + intact lower highs OR overbought/distributing.
