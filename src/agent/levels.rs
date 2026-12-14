@@ -38,6 +38,10 @@ pub const PRIOR_LOW_BARS: usize = 20;
 pub struct GateParams {
     pub volume_bars: usize,
     pub volume_ratio: f64,
+    /// Leverage the playbook body declares for this regime.
+    pub leverage: f64,
+    /// Target R multiple the playbook body declares.
+    pub target_r: f64,
 }
 
 impl Default for GateParams {
@@ -45,6 +49,8 @@ impl Default for GateParams {
         Self {
             volume_bars: VOLUME_BASELINE_BARS,
             volume_ratio: VOLUME_RATIO,
+            leverage: 3.0,
+            target_r: 4.0,
         }
     }
 }
@@ -203,7 +209,8 @@ pub fn parse_gate_params(body: &str) -> Result<Option<GateParams>, Vec<String>> 
             "selection.short_floor"
             | "selection.chase_high"
             | "selection.prior_low_bars"
-            | "selection.require_range_reading" => {}
+            | "selection.require_range_reading"
+            | "regime" => {}
             "selection.volume_bars" => match parse_bars(value) {
                 Ok(v) => params.volume_bars = v,
                 Err(reason) => reasons.push(reason),
@@ -213,6 +220,14 @@ pub fn parse_gate_params(body: &str) -> Result<Option<GateParams>, Vec<String>> 
                 _ => reasons.push(format!(
                     "selection.volume_ratio must be a number in 1..=10, got `{value}`"
                 )),
+            },
+            "risk.leverage" => match value.parse::<f64>() {
+                Ok(v) if (1.0..=20.0).contains(&v) => params.leverage = v,
+                _ => reasons.push(format!("risk.leverage must be 1..=20, got `{value}`")),
+            },
+            "risk.target_r" => match value.parse::<f64>() {
+                Ok(v) if v > 0.0 => params.target_r = v,
+                _ => reasons.push(format!("risk.target_r must be > 0, got `{value}`")),
             },
             other => reasons.push(format!("unknown parameter `{other}`")),
         }
@@ -228,11 +243,84 @@ pub fn parse_gate_params(body: &str) -> Result<Option<GateParams>, Vec<String>> 
     }
 }
 
+/// Which regime a playbook body is for, declared in its front matter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyRegime {
+    Bull,
+    Bear,
+}
+
+/// Read the `regime: bull | bear` key from a playbook body's parameter block.
+pub fn parse_regime(body: &str) -> Option<BodyRegime> {
+    let block = body
+        .trim_start()
+        .strip_prefix(GATE_BLOCK_FENCE)
+        .and_then(|rest| rest.strip_prefix('\n'))
+        .and_then(|rest| rest.find(GATE_BLOCK_FENCE).map(|end| &rest[..end]))
+        .unwrap_or("");
+    for line in block.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("regime:") {
+            return match rest.trim() {
+                "bull" => Some(BodyRegime::Bull),
+                "bear" => Some(BodyRegime::Bear),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
 fn parse_bars(value: &str) -> Result<usize, String> {
     match value.parse::<usize>() {
         Ok(v) if (1..=500).contains(&v) => Ok(v),
         _ => Err(format!(
             "bar count must be an integer in 1..=500, got `{value}`"
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate_params_accepts_risk_and_regime_keys() {
+        let body = "---\nrisk.leverage: 3.0\nrisk.target_r: 4.0\nregime: bear\n---\nbody";
+        let params = parse_gate_params(body).unwrap().unwrap();
+        assert_eq!(params.leverage, 3.0);
+        assert_eq!(params.target_r, 4.0);
+        assert_eq!(parse_regime(body), Some(BodyRegime::Bear));
+    }
+
+    #[test]
+    fn gate_params_rejects_out_of_range_leverage() {
+        let body = "---\nrisk.leverage: 0.5\nrisk.target_r: 4.0\n---\nbody";
+        assert!(parse_gate_params(body).is_err());
+    }
+
+    #[test]
+    fn gate_params_rejects_zero_target_r() {
+        let body = "---\nrisk.leverage: 3.0\nrisk.target_r: 0\n---\nbody";
+        assert!(parse_gate_params(body).is_err());
+    }
+
+    #[test]
+    fn unknown_parameter_still_refused() {
+        let body = "---\nselection.volume_bars: 10\nbogus.key: 1\n---\nbody";
+        assert!(parse_gate_params(body).is_err());
+    }
+
+    #[test]
+    fn defaults_have_risk_envelope() {
+        let params = GateParams::default();
+        assert_eq!(params.leverage, 3.0);
+        assert_eq!(params.target_r, 4.0);
+    }
+
+    #[test]
+    fn parse_regime_returns_none_without_block() {
+        assert_eq!(parse_regime("no block here"), None);
+        assert_eq!(parse_regime("---\nselection.volume_bars: 10\n---"), None);
     }
 }
