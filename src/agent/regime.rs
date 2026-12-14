@@ -5,6 +5,7 @@
 //! regime flips to Bear when at least `BEAR_CELL_THRESHOLD` coins are bear
 //! cells; otherwise it is Bull. Missing readings never count.
 
+use crate::agent::levels::{BodyRegime, GATE_BLOCK_FENCE, GateParams};
 use crate::agent::playbook_review::TapeRow;
 
 /// The regime the vote lands on.
@@ -100,6 +101,59 @@ impl RegimeDwell {
     pub fn is_eligible_for(&self, active: Regime) -> bool {
         self.confirmed_at.is_some() && self.regime != active
     }
+}
+
+/// Max ratio the candidate envelope may differ from the active book's envelope.
+const ENV_BAND: f64 = 2.0;
+
+/// Does `candidate` fall within the active book's risk envelope?
+///
+/// Returns `Ok(())` when the auto-flip may adopt the candidate; `Err(reason)`
+/// when refused.
+pub fn envelope_guard(
+    active: &GateParams,
+    candidate: &GateParams,
+    candidate_regime: BodyRegime,
+    active_regime: BodyRegime,
+) -> Result<(), String> {
+    if candidate_regime != active_regime {
+        return Err(format!(
+            "regime mismatch: candidate is {candidate_regime:?}, active is {active_regime:?}"
+        ));
+    }
+    let lo = active.leverage / ENV_BAND;
+    let hi = active.leverage * ENV_BAND;
+    if candidate.leverage < lo || candidate.leverage > hi {
+        return Err(format!(
+            "leverage {} outside band [{lo:.1}, {hi:.1}] of active {}",
+            candidate.leverage, active.leverage
+        ));
+    }
+    let lo = active.target_r / ENV_BAND;
+    let hi = active.target_r * ENV_BAND;
+    if candidate.target_r < lo || candidate.target_r > hi {
+        return Err(format!(
+            "target_r {} outside band [{lo:.1}, {hi:.1}] of active {}",
+            candidate.target_r, active.target_r
+        ));
+    }
+    Ok(())
+}
+
+/// True when the body's front matter explicitly declares both risk keys.
+pub fn declares_risk_envelope(body: &str) -> bool {
+    let block = body
+        .trim_start()
+        .strip_prefix(GATE_BLOCK_FENCE)
+        .and_then(|rest| rest.strip_prefix('\n'))
+        .and_then(|rest| rest.find(GATE_BLOCK_FENCE).map(|end| &rest[..end]))
+        .unwrap_or("");
+    block
+        .lines()
+        .any(|l| l.trim().starts_with("risk.leverage:"))
+        && block
+            .lines()
+            .any(|l| l.trim().starts_with("risk.target_r:"))
 }
 
 #[cfg(test)]
@@ -219,5 +273,96 @@ mod tests {
         assert!(dwell.update(Regime::Bear, 24 * 3_600_000));
         assert!(dwell.is_eligible_for(Regime::Bull));
         assert!(!dwell.is_eligible_for(Regime::Bear));
+    }
+
+    #[test]
+    fn matching_envelope_passes() {
+        let active = GateParams {
+            leverage: 3.0,
+            target_r: 4.0,
+            ..Default::default()
+        };
+        let cand = GateParams {
+            leverage: 3.0,
+            target_r: 4.0,
+            ..Default::default()
+        };
+        assert!(envelope_guard(&active, &cand, BodyRegime::Bear, BodyRegime::Bear).is_ok());
+    }
+
+    #[test]
+    fn candidate_within_band_passes() {
+        let active = GateParams {
+            leverage: 3.0,
+            target_r: 4.0,
+            ..Default::default()
+        };
+        let cand = GateParams {
+            leverage: 5.0,
+            target_r: 6.0,
+            ..Default::default()
+        };
+        assert!(envelope_guard(&active, &cand, BodyRegime::Bear, BodyRegime::Bear).is_ok());
+    }
+
+    #[test]
+    fn over_leverage_refused() {
+        let active = GateParams {
+            leverage: 3.0,
+            target_r: 4.0,
+            ..Default::default()
+        };
+        let cand = GateParams {
+            leverage: 10.0,
+            target_r: 4.0,
+            ..Default::default()
+        };
+        let err = envelope_guard(&active, &cand, BodyRegime::Bear, BodyRegime::Bear).unwrap_err();
+        assert!(err.contains("leverage"));
+    }
+
+    #[test]
+    fn over_target_r_refused() {
+        let active = GateParams {
+            leverage: 3.0,
+            target_r: 4.0,
+            ..Default::default()
+        };
+        let cand = GateParams {
+            leverage: 3.0,
+            target_r: 100.0,
+            ..Default::default()
+        };
+        let err = envelope_guard(&active, &cand, BodyRegime::Bear, BodyRegime::Bear).unwrap_err();
+        assert!(err.contains("target_r"));
+    }
+
+    #[test]
+    fn regime_mismatch_refused() {
+        let active = GateParams::default();
+        let cand = GateParams::default();
+        let err = envelope_guard(&active, &cand, BodyRegime::Bear, BodyRegime::Bull).unwrap_err();
+        assert!(err.contains("regime"));
+    }
+
+    #[test]
+    fn declares_risk_envelope_detects_both_keys() {
+        let body = "---\nrisk.leverage: 3.0\nrisk.target_r: 4.0\n---\n";
+        assert!(declares_risk_envelope(body));
+    }
+
+    #[test]
+    fn declares_risk_envelope_missing_one_key() {
+        let body = "---\nrisk.leverage: 3.0\n---\n";
+        assert!(!declares_risk_envelope(body));
+        let body = "---\nrisk.target_r: 4.0\n---\n";
+        assert!(!declares_risk_envelope(body));
+    }
+
+    #[test]
+    fn declares_risk_envelope_none() {
+        assert!(!declares_risk_envelope(
+            "---\nselection.volume_bars: 10\n---\n"
+        ));
     }
 }
