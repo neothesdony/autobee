@@ -400,8 +400,8 @@ The CORE RULES are the contract. PLAYBOOK (memory) adds guidance; never contradi
 CORE RULES
 1. Use tools for every reading; never invent. Market tool stats = code's completed-bar reading.
 2. Call equity before open/add. size_usd = NOTIONAL. Risk from stop; code caps only via margin/leverage ceiling (Rule 11). You own the risk decision. No fixed % of equity to copy.
-3. Quorum: price structure (card) + flow (news sentiment+count) must AGREE on side. Funding/OI = telemetry only.
-4. Open ONLY when structure+flow agree. Stop < 1 round-trip refused; cost-warn trades, you judge.
+3. Quorum: price structure (card) + flow (news sentiment+count). Directional flow that AGREES strengthens the thesis; directional flow that OPPOSES the side is a reason to pass; neutral or absent flow (sentiment 0) does not vote, and structure may stand alone. Funding/OI = telemetry only.
+4. Open when structure is valid and flow does not oppose it. Stop < 1 round-trip refused; cost-warn trades, you judge.
    Long structure: rising + intact higher lows OR washed out/oversold/capitulating.
    Short structure: falling + intact lower highs OR overbought/distributing.
    Name both readings in thesis. Card reclaim/vol-ratio = code reading; the active playbook's gate block is the entry threshold it feeds — one owner, not two.
@@ -873,7 +873,10 @@ mod tests {
     #[test]
     fn the_system_prompt_states_the_quorum_rule() {
         let system = system_prompt(false);
-        assert!(system.contains("structure+flow agree"));
+        assert!(
+            system.contains("price structure (card) + flow"),
+            "the quorum names both inputs: {system}"
+        );
         assert!(system.contains("1 round-trip refused"));
         assert!(
             system.contains("price structure"),
@@ -899,6 +902,27 @@ mod tests {
         assert!(
             !system.contains("NOT entry threshold"),
             "the contradicting phrase must be gone"
+        );
+    }
+
+    /// Neutral flow is an abstention, not a veto. The engine must be allowed to
+    /// trade on structure alone when the feed says nothing directional —
+    /// otherwise a market with only neutral news can never open at all.
+    #[test]
+    fn neutral_flow_does_not_veto_structure() {
+        let system = system_prompt(true);
+        assert!(
+            system.contains("neutral or absent flow (sentiment 0) does not vote"),
+            "{system}"
+        );
+        assert!(system.contains("flow does not oppose it"), "{system}");
+        assert!(
+            !system.contains("must AGREE on side"),
+            "flow must not be an unconditional AND"
+        );
+        assert!(
+            !system.contains("Open ONLY when structure+flow agree"),
+            "structure alone must be admissible when flow abstains"
         );
     }
 
