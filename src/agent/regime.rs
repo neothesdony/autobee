@@ -5,7 +5,10 @@
 //! regime flips to Bear when at least `BEAR_CELL_THRESHOLD` coins are bear
 //! cells; otherwise it is Bull. Missing readings never count.
 
-use crate::agent::levels::{BodyRegime, GATE_BLOCK_FENCE, GateParams};
+use crate::agent::levels::{
+    BodyRegime, GATE_BLOCK_FENCE, GateParams, parse_gate_params, parse_regime,
+};
+use crate::agent::memory::{Memory, Playbook};
 use crate::agent::playbook_review::TapeRow;
 
 /// The regime the vote lands on.
@@ -110,17 +113,7 @@ const ENV_BAND: f64 = 2.0;
 ///
 /// Returns `Ok(())` when the auto-flip may adopt the candidate; `Err(reason)`
 /// when refused.
-pub fn envelope_guard(
-    active: &GateParams,
-    candidate: &GateParams,
-    candidate_regime: BodyRegime,
-    active_regime: BodyRegime,
-) -> Result<(), String> {
-    if candidate_regime != active_regime {
-        return Err(format!(
-            "regime mismatch: candidate is {candidate_regime:?}, active is {active_regime:?}"
-        ));
-    }
+pub fn envelope_guard(active: &GateParams, candidate: &GateParams) -> Result<(), String> {
     let lo = active.leverage / ENV_BAND;
     let hi = active.leverage * ENV_BAND;
     if candidate.leverage < lo || candidate.leverage > hi {
@@ -156,10 +149,88 @@ pub fn declares_risk_envelope(body: &str) -> bool {
             .any(|l| l.trim().starts_with("risk.target_r:"))
 }
 
+/// Select the newest stored inactive body matching `wanted` regime that
+/// passes the envelope guard.
+pub fn select_flip_body(
+    memory: &Memory,
+    active: &Playbook,
+    active_params: &GateParams,
+    wanted: BodyRegime,
+) -> Result<Option<i64>, String> {
+    let bodies = memory.playbook_versions().map_err(|e| e.to_string())?;
+    let mut best: Option<i64> = None;
+    for p in bodies {
+        if p.active || p.version == active.version {
+            continue;
+        }
+        let Some(regime) = parse_regime(&p.body) else {
+            continue;
+        };
+        if regime != wanted {
+            continue;
+        }
+        let Some(params) = parse_gate_params(&p.body).map_err(|e| e.join("; "))? else {
+            continue;
+        };
+        if !declares_risk_envelope(&p.body) {
+            continue;
+        }
+        if envelope_guard(active_params, &params).is_err() {
+            continue;
+        }
+        best = match best {
+            None => Some(p.version),
+            Some(v) if p.version > v => Some(p.version),
+            Some(v) => Some(v),
+        };
+    }
+    Ok(best)
+}
+
+/// Attempt a regime flip.
+///
+/// Returns `Ok(Some(version))` when a flip happened, `Ok(None)` when
+/// ineligible or no eligible body exists.
+pub fn try_regime_flip(
+    memory: &Memory,
+    dwell: &mut RegimeDwell,
+    now_ms: i64,
+    vote: Regime,
+    active: &Playbook,
+) -> Result<Option<i64>, String> {
+    dwell.update(vote, now_ms);
+    let active_body_regime = parse_regime(&active.body).unwrap_or(BodyRegime::Bull);
+    let active_regime = match active_body_regime {
+        BodyRegime::Bull => Regime::Bull,
+        BodyRegime::Bear => Regime::Bear,
+    };
+    if !dwell.is_eligible_for(active_regime) {
+        return Ok(None);
+    }
+    let active_params = parse_gate_params(&active.body)
+        .map_err(|e| e.join("; "))?
+        .unwrap_or_default();
+    let wanted = match vote {
+        Regime::Bear => BodyRegime::Bear,
+        Regime::Bull => BodyRegime::Bull,
+    };
+    let version = select_flip_body(memory, active, &active_params, wanted)?;
+    if let Some(v) = version {
+        let reason = format!("regime flip: {vote} confirmed for 24h; activating v{v}");
+        memory
+            .activate_playbook(v, "regime", &reason)
+            .map_err(|e| e.to_string())?;
+        return Ok(Some(v));
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::playbook_review::TapeRow;
+    use std::path::Path;
+    use tempfile::tempdir;
 
     fn row(slope: Option<f64>, range: Option<f64>) -> TapeRow {
         TapeRow {
@@ -287,7 +358,7 @@ mod tests {
             target_r: 4.0,
             ..Default::default()
         };
-        assert!(envelope_guard(&active, &cand, BodyRegime::Bear, BodyRegime::Bear).is_ok());
+        assert!(envelope_guard(&active, &cand).is_ok());
     }
 
     #[test]
@@ -302,7 +373,7 @@ mod tests {
             target_r: 6.0,
             ..Default::default()
         };
-        assert!(envelope_guard(&active, &cand, BodyRegime::Bear, BodyRegime::Bear).is_ok());
+        assert!(envelope_guard(&active, &cand).is_ok());
     }
 
     #[test]
@@ -317,7 +388,7 @@ mod tests {
             target_r: 4.0,
             ..Default::default()
         };
-        let err = envelope_guard(&active, &cand, BodyRegime::Bear, BodyRegime::Bear).unwrap_err();
+        let err = envelope_guard(&active, &cand).unwrap_err();
         assert!(err.contains("leverage"));
     }
 
@@ -333,16 +404,17 @@ mod tests {
             target_r: 100.0,
             ..Default::default()
         };
-        let err = envelope_guard(&active, &cand, BodyRegime::Bear, BodyRegime::Bear).unwrap_err();
+        let err = envelope_guard(&active, &cand).unwrap_err();
         assert!(err.contains("target_r"));
     }
 
     #[test]
-    fn regime_mismatch_refused() {
+    fn regime_mismatch_does_not_block_envelope_guard() {
+        // The guard checks leverage/target_r bands only; regime matching is
+        // handled separately by body selection.
         let active = GateParams::default();
         let cand = GateParams::default();
-        let err = envelope_guard(&active, &cand, BodyRegime::Bear, BodyRegime::Bull).unwrap_err();
-        assert!(err.contains("regime"));
+        assert!(envelope_guard(&active, &cand).is_ok());
     }
 
     #[test]
@@ -364,5 +436,135 @@ mod tests {
         assert!(!declares_risk_envelope(
             "---\nselection.volume_bars: 10\n---\n"
         ));
+    }
+
+    #[test]
+    fn select_flip_body_picks_newest_matching_inactive() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = Memory::open(&dir.path().join("regime_test.sqlite")).unwrap();
+
+        let v40_body = "---\nselection.volume_bars: 10\nselection.volume_ratio: 1.5\nregime: bull\n---\n## edge_thesis\nx\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx";
+        let v41_body = "---\nselection.volume_bars: 10\nselection.volume_ratio: 1.5\nrisk.leverage: 3.0\nrisk.target_r: 4.0\nregime: bear\n---\n## edge_thesis\nx\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx";
+        memory
+            .save_playbook_version(&Playbook {
+                version: 40,
+                body: v40_body.to_string(),
+                reason: "active".to_string(),
+                created: 1,
+                active: true,
+            })
+            .unwrap();
+        memory
+            .save_playbook_version(&Playbook {
+                version: 41,
+                body: v41_body.to_string(),
+                reason: "candidate".to_string(),
+                created: 2,
+                active: false,
+            })
+            .unwrap();
+
+        let active = memory.current_playbook().unwrap();
+        let active_params = GateParams::default();
+        let version = select_flip_body(&memory, &active, &active_params, BodyRegime::Bear).unwrap();
+        assert_eq!(version, Some(41));
+    }
+
+    #[test]
+    fn try_regime_flip_activates_when_confirmed_and_eligible() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = Memory::open(&dir.path().join("regime_test.sqlite")).unwrap();
+
+        let v40_body = "---\nselection.volume_bars: 10\nselection.volume_ratio: 1.5\nregime: bull\n---\n## edge_thesis\nx\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx";
+        let v41_body = "---\nselection.volume_bars: 10\nselection.volume_ratio: 1.5\nrisk.leverage: 3.0\nrisk.target_r: 4.0\nregime: bear\n---\n## edge_thesis\nx\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx";
+        memory
+            .save_playbook_version(&Playbook {
+                version: 40,
+                body: v40_body.to_string(),
+                reason: "active".to_string(),
+                created: 1,
+                active: true,
+            })
+            .unwrap();
+        memory
+            .save_playbook_version(&Playbook {
+                version: 41,
+                body: v41_body.to_string(),
+                reason: "candidate".to_string(),
+                created: 2,
+                active: false,
+            })
+            .unwrap();
+
+        let active = memory.current_playbook().unwrap();
+        let mut dwell = RegimeDwell::new(Regime::Bear, 0);
+        // Confirm dwell first
+        dwell.update(Regime::Bear, 24 * 3_600_000);
+        let version =
+            try_regime_flip(&memory, &mut dwell, 24 * 3_600_000, Regime::Bear, &active).unwrap();
+        assert_eq!(version, Some(41));
+        let active_after = memory.current_playbook().unwrap();
+        assert_eq!(active_after.version, 41);
+    }
+
+    #[test]
+    fn try_regime_flip_no_op_when_dwell_not_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = Memory::open(&dir.path().join("regime_test.sqlite")).unwrap();
+
+        let v40_body = "---\nselection.volume_bars: 10\nselection.volume_ratio: 1.5\nregime: bull\n---\n## edge_thesis\nx\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx";
+        let v41_body = "---\nselection.volume_bars: 10\nselection.volume_ratio: 1.5\nrisk.leverage: 3.0\nrisk.target_r: 4.0\nregime: bear\n---\n## edge_thesis\nx\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx";
+        memory
+            .save_playbook_version(&Playbook {
+                version: 40,
+                body: v40_body.to_string(),
+                reason: "active".to_string(),
+                created: 1,
+                active: true,
+            })
+            .unwrap();
+        memory
+            .save_playbook_version(&Playbook {
+                version: 41,
+                body: v41_body.to_string(),
+                reason: "candidate".to_string(),
+                created: 2,
+                active: false,
+            })
+            .unwrap();
+
+        let active = memory.current_playbook().unwrap();
+        let mut dwell = RegimeDwell::new(Regime::Bear, 0);
+        // Only 12 hours elapsed — dwell not confirmed
+        let version =
+            try_regime_flip(&memory, &mut dwell, 12 * 3_600_000, Regime::Bear, &active).unwrap();
+        assert_eq!(version, None);
+        let active_after = memory.current_playbook().unwrap();
+        assert_eq!(active_after.version, 40);
+    }
+
+    #[test]
+    fn try_regime_flip_no_op_when_no_eligible_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = Memory::open(&dir.path().join("regime_test.sqlite")).unwrap();
+
+        // Only v40 exists (active, bull). No bear body stored.
+        let v40_body = "---\nselection.volume_bars: 10\nselection.volume_ratio: 1.5\nregime: bull\n---\n## edge_thesis\nx\n## risk_model\nx\n## selection\nx\n## invalidation\nx\n## tool_preferences\nx";
+        memory
+            .save_playbook_version(&Playbook {
+                version: 40,
+                body: v40_body.to_string(),
+                reason: "active".to_string(),
+                created: 1,
+                active: true,
+            })
+            .unwrap();
+
+        let active = memory.current_playbook().unwrap();
+        let mut dwell = RegimeDwell::new(Regime::Bear, 0);
+        dwell.update(Regime::Bear, 24 * 3_600_000);
+        let version =
+            try_regime_flip(&memory, &mut dwell, 24 * 3_600_000, Regime::Bear, &active).unwrap();
+        assert_eq!(version, None);
     }
 }
