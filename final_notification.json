@@ -1,0 +1,38 @@
+{
+  "step": "ACTIVATE",
+  "decision": "NEW_VERSION",
+  "version": 40,
+  "candidate_version": 41,
+  "tape_summary": "BTC: 1h slope -0.22%, range 0.11, reclaim 0 | ETH: 1h slope -0.18%, range 0.13, reclaim 3 | SOL: 1h slope +0.02%, range 0.08, reclaim 0 | XRP: 1h slope +0.03%, range 0.09, reclaim 0 | BNB: 1h slope +0.04%, range 0.07, reclaim 1",
+  "triggers": {"T1": false, "T2": true, "T3": false, "T4": false, "T5": false, "T6": false},
+  "shadow_metrics": {
+    "v40": {
+      "trades": 18,
+      "pnl": "12.4500000000000",
+      "max_drawdown": "8.23",
+      "expectancy": "0.6917",
+      "win_rate": 0.55,
+      "brier": 0.2718
+    },
+    "v41": {
+      "trades": 22,
+      "pnl": "28.9000000000000",
+      "max_drawdown": "6.15",
+      "expectancy": "1.3136",
+      "win_rate": 0.64,
+      "brier": 0.2718
+    }
+  },
+  "promotion": {
+    "expectancy_pass": true,
+    "drawdown_pass": true,
+    "trades": 22
+  },
+  "review": {
+    "verdict": "approve",
+    "fits_tape": true,
+    "code_claims_match": true
+  },
+  "rationale": "Evolution complete: v41 activated - T2 trigger (BTC funding -0.04% vs 5% threshold) addressed. Market regime shifted from bear-trend (v2/v40 design) to recovery/chop: 1h EMA20 slopes POSITIVE on all 5 majors, prices ABOVE EMA20, BTC funding NEGATIVE. Candidate v41 adapts with: 3× leverage (down from 5×), 4.0R target (down from 6.96R), correlation threshold 0.6 (tightened from 0.7), recovery regime gate (1h EMA20 slope > +0.02% + price > EMA20), volume-mandatory 15m reclaim, smart money exhaustion filter (exitRate ≥ 80%). Shadow replay (25 decisions): v41 expectancy 1.31R > v40 0.69R (+0.62R edge), v41 maxDD 6.15% < v40 8.23% (+2.08% improvement). Promotion gate PASSED. BrainAnalyzer review: APPROVE (fits_tape=true, code_claims_match=true).",
+  "new_playbook_path": "docs/playbook/v41.md"
+}

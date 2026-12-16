@@ -1,0 +1,10 @@
+{
+  "step": "EVALUATE",
+  "decision": "REGIME_SHIFT",
+  "version": 2,
+  "candidate_version": 3,
+  "tape_summary": "BTC: 1h slope +0.02%, price>EMA20, reclaim 0/5, funding -0.04%, SM exit 91% | ETH: 1h slope +0.02%, price>EMA20, reclaim 0/5, funding 2.89% | SOL: 1h slope +0.02%, price>EMA20, reclaim 0/5, funding 36.5% | XRP: 1h slope +0.02%, price>EMA20, reclaim 0/5 | BNB: 1h slope +0.02%, price>EMA20, reclaim 1/5 vol OK",
+  "triggers": {"T1": false, "T2": true, "T3": false, "T4": false, "T5": false, "T6": false},
+  "rationale": "T2 TRIGGERED: BTC funding at -0.04% (negative) vs v2's 8.9% bear-trend assumption. Market regime has shifted from bear-trend (v2 design) to recovery/chop: 1h EMA20 slopes POSITIVE on all 5 majors, prices ABOVE EMA20, 15m volume anemic (0/5 reclaims confirmed except BNB). v2's bear-trend gate (EMA20 slope < -0.05% AND price < EMA50) fails on all majors. Smart money exhaustion (BTC exitRate 91%) and negative ETF flows confirm regime shift. FULL EVOLUTION LOOP REQUIRED.",
+  "new_playbook_path": "docs/playbook/v3.md"
+}
