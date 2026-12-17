@@ -52,7 +52,7 @@ AutoBees is configured entirely through environment variables. This document lis
 ### Perception Gate (Local Model)
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AGENT_PROVIDER` | `laya` | Perception: `laya`, `typesafe`, `jev`, `lmstudio`, `other` |
+| `AGENT_PROVIDER` | `laya` | Perception: `laya`, `typesafe`, `jev`, `lmstudio`, `nemotron`, `nvidia`, `other` |
 | `AGENT_PERCEPTION_GATE` | `0.5` | Probability threshold for `no_edge` veto (0–1) |
 | `AGENT_PERCEPTION_COINS` | `6` | Coins sensed per cycle |
 | `AGENT_PERCEPTION_HEADLINES` | `12` | Headline titles in perception state |
@@ -96,6 +96,14 @@ AutoBees is configured entirely through environment variables. This document lis
 | `LMSTUDIO_MODEL` | `laya-beebots-futures` | Model name |
 | `LMSTUDIO_TIMEOUT_MS` | `10000` | Request timeout |
 | `LMSTUDIO_API_KEY` | — | Bearer token (blank = `local` placeholder) |
+
+#### Nemotron / NVIDIA (hosted Decision model)
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NEMOTRON_API_KEY` | — | Bearer token from build.nvidia.com (also reads `NVIDIA_API_KEY`) |
+| `NEMOTRON_BASE_URL` | `https://integrate.api.nvidia.com` | API base (SDK appends `/v1/systemone`) |
+| `NEMOTRON_MODEL` | `nvidia/nemotron-3.5-decision-8b` | Model selector |
+| `NEMOTRON_TIMEOUT_MS` | `10000` | Request timeout |
 
 #### Custom Provider (HTTP)
 | Variable | Default | Description |

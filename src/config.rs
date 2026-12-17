@@ -236,6 +236,19 @@ pub struct Config {
     /// Sent as a bearer token. Blank is the SDK's harmless `local` placeholder,
     /// which is what a local server that checks nothing expects.
     pub lmstudio_api_key: Option<String>,
+    /// Base URL of the NVIDIA-hosted Decision endpoint. The SDK appends
+    /// `/v1/systemone`; do not include it here. A self-hosted vLLM/SGLang/NIM
+    /// server that speaks the same wire takes its address here instead.
+    pub nemotron_base_url: String,
+    /// The hosted Decision model selector, e.g.
+    /// `nvidia/nemotron-3.5-decision-8b`.
+    pub nemotron_model: String,
+    /// Per-call timeout for the hosted endpoint, which sits behind rate
+    /// limits and retries; the local providers answer in milliseconds.
+    pub nemotron_timeout_ms: u64,
+    /// Bearer token from build.nvidia.com. `NVIDIA_API_KEY` is the fallback,
+    /// the name NVIDIA's own examples use.
+    pub nemotron_api_key: Option<String>,
     pub deep_timeout_ms: u64,
     /// The most output tokens one deep-model step may return. `0` leaves the
     /// field off the request and lets the provider decide. A turn that loops
@@ -489,6 +502,10 @@ impl Config {
             lmstudio_model: get_or("LMSTUDIO_MODEL", "laya-beebots-futures"),
             lmstudio_timeout_ms: parse_or("LMSTUDIO_TIMEOUT_MS", 10_000)?,
             lmstudio_api_key: get("LMSTUDIO_API_KEY"),
+            nemotron_base_url: get_or("NEMOTRON_BASE_URL", "https://integrate.api.nvidia.com"),
+            nemotron_model: get_or("NEMOTRON_MODEL", "nvidia/nemotron-3.5-decision-8b"),
+            nemotron_timeout_ms: parse_or("NEMOTRON_TIMEOUT_MS", 10_000)?,
+            nemotron_api_key: get("NEMOTRON_API_KEY").or_else(|| get("NVIDIA_API_KEY")),
 
             deep_timeout_ms: parse_or("AGENT_DEEP_TIMEOUT_MS", 45_000)?,
             agent_max_output_tokens: parse_or("AGENT_MAX_OUTPUT_TOKENS", 2_048)?,

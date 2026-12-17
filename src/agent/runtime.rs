@@ -594,6 +594,18 @@ pub fn build_judge(cfg: &Config) -> Option<Arc<dyn crate::agent::perception::Jud
         )
         .ok()
         .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>),
+        // Hosted NVIDIA Decision endpoint, same /v1/systemone wire. Like the
+        // typesafe arm: no key, no judge, and the engine fails closed.
+        "nemotron" | "nvidia" => cfg.nemotron_api_key.as_ref().and_then(|key| {
+            HttpJudge::new(
+                cfg.nemotron_base_url.clone(),
+                Some(key.clone()),
+                cfg.nemotron_model.clone(),
+                cfg.nemotron_timeout_ms,
+            )
+            .ok()
+            .map(|j| Arc::new(j) as Arc<dyn crate::agent::perception::Judge>)
+        }),
         "other" => cfg.agent_provider_base_url.as_ref().and_then(|base| {
             HttpJudge::new(
                 base.clone(),
