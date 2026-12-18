@@ -255,6 +255,73 @@ impl Default for LoopConfig {
     }
 }
 
+impl LoopConfig {
+    /// The one adapter from the operator-facing `Config` to the loop's own
+    /// knobs. Two fields are derived, not copied: `review_secs` is the review
+    /// interval in minutes times 60, and `venue` is "demo" iff a demo API
+    /// base is configured. The watchlist arrives as a parameter because the
+    /// runtime resolves it (auto-fill or `Config::watchlist()`) before the
+    /// loop is built. `playbook_export_dir` and `vegaml_learner_dir` keep
+    /// reading their env vars here exactly as the runtime did before the
+    /// adapter existed — same construction-time semantics, one home.
+    pub fn from_config(cfg: &crate::config::Config, watchlist: Vec<String>) -> Self {
+        Self {
+            agent_enabled: cfg.agent_enabled,
+            max_positions: cfg.agent_max_positions,
+            correlation_cap: cfg.agent_correlation_cap,
+            short_fade_veto: cfg.agent_short_fade_veto,
+            cost_ratio_max: cfg.agent_cost_ratio_max,
+            taker_bps: cfg.agent_taker_bps,
+            slip_bps: cfg.agent_slip_bps,
+            funding_bps: cfg.agent_funding_bps,
+            review_secs: cfg.agent_review_min * 60,
+            tick_secs: cfg.agent_tick_secs,
+            trigger_candle: cfg.agent_trigger_candle.clone(),
+            move_atr: cfg.agent_move_atr,
+            stop_proximity_atr: cfg.agent_stop_proximity_atr,
+            protection_max_mark_age_secs: cfg.agent_protection_max_mark_age_secs,
+            allow_protection_widen: cfg.agent_allow_protection_widen,
+            evolve_trades: cfg.agent_evolve_trades,
+            shadow_trades: cfg.agent_shadow_trades,
+            supersede_brier: cfg.agent_supersede_brier,
+            evolve_min_trades: cfg.agent_evolve_min_trades,
+            supersede_min_samples: cfg.agent_supersede_min_samples,
+            min_profit_r: cfg.agent_min_profit_r,
+            stale_bars: cfg.agent_stale_bars,
+            queen_close: cfg.agent_queen_close,
+            protect_min_atr: cfg.agent_protect_min_atr,
+            protect_min_pct: cfg.agent_protect_min_pct,
+            playbook_auto_approve: cfg.agent_playbook_auto_approve,
+            playbook_review: cfg.agent_playbook_review,
+            playbook_review_coins: cfg.agent_playbook_review_coins,
+            playbook_review_deadline_ms: cfg.agent_playbook_review_deadline_ms,
+            watchlist,
+            universe_max: cfg.agent_universe_max,
+            mode: cfg.mode.clone(),
+            venue: if cfg.binance_demo_api_base.is_some() {
+                "demo".into()
+            } else {
+                "mainnet".into()
+            },
+            start_cash: cfg.start_cash,
+            playbook_export_dir: std::env::var("PLAYBOOK_EXPORT_DIR").map_or_else(
+                |_| std::path::PathBuf::from("docs/playbook"),
+                std::path::PathBuf::from,
+            ),
+            sim_fee_bps: cfg.sim_fee_bps,
+            sim_slip_bps: cfg.sim_slip_bps,
+            perception_gate: cfg.agent_perception_gate,
+            perception_coins: cfg.agent_perception_coins,
+            perception_headlines: cfg.agent_perception_headlines,
+            perception_v2: cfg.agent_perception_v2,
+            vegaml_learner_dir: std::env::var("AGENT_VEGAML_LEARNER_DIR")
+                .ok()
+                .map(std::path::PathBuf::from),
+            reconcile_secs: cfg.agent_reconcile_secs,
+        }
+    }
+}
+
 pub struct QueenLoop {
     pub memory: Arc<Memory>,
     pub ledger: Arc<RwLock<Ledger>>,
@@ -2950,6 +3017,55 @@ mod tests {
             live.archive_handle().is_some(),
             "with_archive after with_venue must install the archive handle"
         );
+    }
+
+    /// The config adapter maps every sampled knob, including the two derived
+    /// fields: `review_secs` is `agent_review_min * 60`, and `venue` is
+    /// "demo" iff a demo API base is configured. A knob fed from the wrong
+    /// field, or a derivation lost in the move, fails here.
+    #[test]
+    #[allow(unsafe_code)] // edition 2024 makes env mutation unsafe; the mutex serialises it
+    fn from_config_maps_the_sampled_knobs() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap();
+
+        // Env var names verified against config.rs's from_env on 2026-12-18.
+        let overrides = [
+            ("AGENT_MAX_POSITIONS", "7"),
+            ("AGENT_EVOLVE_TRADES", "11"),
+            ("AGENT_SHADOW_TRADES", "13"),
+            ("AGENT_PERCEPTION_GATE", "0.42"),
+            ("AGENT_PERCEPTION_COINS", "3"),
+            ("AGENT_TICK_SECS", "5"),
+            ("AGENT_REVIEW_MIN", "30"), // → review_secs = 1800
+            ("AGENT_RECONCILE_SECS", "600"),
+            ("MODE", "paper"),
+            // → venue = "demo"
+            ("BINANCE_DEMO_API_BASE", "https://demo-fapi.binance.com"),
+            ("AUTOBEES_START_CASH", "5000"),
+        ];
+        for (k, v) in overrides {
+            unsafe { std::env::set_var(k, v) };
+        }
+        let cfg = crate::config::Config::from_env().expect("from_env with test overrides");
+        let watchlist = vec!["SOLUSDT".to_string()];
+        let loop_cfg = LoopConfig::from_config(&cfg, watchlist.clone());
+        for (k, _) in overrides {
+            unsafe { std::env::remove_var(k) };
+        }
+
+        assert_eq!(loop_cfg.max_positions, 7);
+        assert_eq!(loop_cfg.evolve_trades, 11);
+        assert_eq!(loop_cfg.shadow_trades, 13);
+        assert_eq!(loop_cfg.perception_gate, 0.42);
+        assert_eq!(loop_cfg.perception_coins, 3);
+        assert_eq!(loop_cfg.tick_secs, 5);
+        assert_eq!(loop_cfg.review_secs, 1800); // 30 min × 60 — the derivation
+        assert_eq!(loop_cfg.reconcile_secs, 600);
+        assert_eq!(loop_cfg.mode, "paper");
+        assert_eq!(loop_cfg.venue, "demo"); // derived from the demo base URL
+        assert_eq!(loop_cfg.start_cash, Decimal::from(5000));
+        assert_eq!(loop_cfg.watchlist, watchlist);
     }
 
     /// A drawdown must be measured from the account's starting equity, not

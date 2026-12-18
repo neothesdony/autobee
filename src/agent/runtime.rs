@@ -747,68 +747,11 @@ pub fn init(
             .with_take_profit(cfg.agent_enforce_take_profit)
     });
     let trend_cal = Arc::new(crate::market::trend_cal::TrendCalCache::new());
-    let mut queen = QueenLoop::new(
-        memory,
-        exec,
-        maker,
-        LoopConfig {
-            agent_enabled: cfg.agent_enabled,
-            max_positions: cfg.agent_max_positions,
-            correlation_cap: cfg.agent_correlation_cap,
-            short_fade_veto: cfg.agent_short_fade_veto,
-            cost_ratio_max: cfg.agent_cost_ratio_max,
-            taker_bps: cfg.agent_taker_bps,
-            slip_bps: cfg.agent_slip_bps,
-            funding_bps: cfg.agent_funding_bps,
-            review_secs: cfg.agent_review_min * 60,
-            tick_secs: cfg.agent_tick_secs,
-            trigger_candle: cfg.agent_trigger_candle.clone(),
-            move_atr: cfg.agent_move_atr,
-            stop_proximity_atr: cfg.agent_stop_proximity_atr,
-            protection_max_mark_age_secs: cfg.agent_protection_max_mark_age_secs,
-            allow_protection_widen: cfg.agent_allow_protection_widen,
-            evolve_trades: cfg.agent_evolve_trades,
-            shadow_trades: cfg.agent_shadow_trades,
-            supersede_brier: cfg.agent_supersede_brier,
-            evolve_min_trades: cfg.agent_evolve_min_trades,
-            supersede_min_samples: cfg.agent_supersede_min_samples,
-            min_profit_r: cfg.agent_min_profit_r,
-            stale_bars: cfg.agent_stale_bars,
-            queen_close: cfg.agent_queen_close,
-            protect_min_atr: cfg.agent_protect_min_atr,
-            protect_min_pct: cfg.agent_protect_min_pct,
-            playbook_auto_approve: cfg.agent_playbook_auto_approve,
-            playbook_review: cfg.agent_playbook_review,
-            playbook_review_coins: cfg.agent_playbook_review_coins,
-            playbook_review_deadline_ms: cfg.agent_playbook_review_deadline_ms,
-            watchlist,
-            universe_max: cfg.agent_universe_max,
-            mode: cfg.mode.clone(),
-            venue: if cfg.binance_demo_api_base.is_some() {
-                "demo".into()
-            } else {
-                "mainnet".into()
-            },
-            start_cash: cfg.start_cash,
-            playbook_export_dir: std::env::var("PLAYBOOK_EXPORT_DIR").map_or_else(
-                |_| std::path::PathBuf::from("docs/playbook"),
-                std::path::PathBuf::from,
-            ),
-            sim_fee_bps: cfg.sim_fee_bps,
-            sim_slip_bps: cfg.sim_slip_bps,
-            perception_gate: cfg.agent_perception_gate,
-            perception_coins: cfg.agent_perception_coins,
-            perception_headlines: cfg.agent_perception_headlines,
-            perception_v2: cfg.agent_perception_v2,
-            vegaml_learner_dir: std::env::var("AGENT_VEGAML_LEARNER_DIR")
-                .ok()
-                .map(std::path::PathBuf::from),
-            reconcile_secs: cfg.agent_reconcile_secs,
-        },
-    )
-    .with_reviewer(reviewer)
-    .with_spend(spend)
-    .with_trend_cal(trend_cal);
+    let loop_cfg = LoopConfig::from_config(cfg, watchlist);
+    let mut queen = QueenLoop::new(memory, exec, maker, loop_cfg)
+        .with_reviewer(reviewer)
+        .with_spend(spend)
+        .with_trend_cal(trend_cal);
 
     if let Some(guard) = guard {
         queen = queen.with_guard(guard);
