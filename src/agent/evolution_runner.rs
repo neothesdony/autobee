@@ -608,7 +608,7 @@ impl EvolutionRunner {
     ) -> Result<EvolutionResult, String> {
         let version = active.version;
         let candidate_version = window.version;
-        let (live_result, candidate_result) = window.evaluate(self.config.start_cash);
+        let (live_result, candidate_result) = window.evaluate(self.config.start_cash).await;
         let (brier, samples) = self.memory.pooled_calibration().map_or((0.0, 0), |pool| {
             (pool.effective_brier, pool.effective_samples.round() as i64)
         });

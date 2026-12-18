@@ -1,13 +1,18 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rust_decimal::Decimal;
 use rust_decimal::prelude::Signed;
 use serde::{Deserialize, Serialize};
+use tokio::sync::RwLock;
 
-use crate::agent::r#loop::QueenLoop;
+use crate::agent::book::{Book, ExitOrigin};
 use crate::agent::memory::{Memory, Playbook, PlaybookError};
+use crate::agent::protection::VenueProtection;
+use crate::agent::r#loop::QueenLoop;
 use crate::agent::types::{Action, EdgeClass, QueenDecision, QueenIntent, Side};
+use crate::events::EventBus;
 use crate::ledger::Ledger;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +89,7 @@ pub fn propose_playbook_edit(
 /// reductions exit on the opposite side of the position, and the fee is the
 /// same basis-point rate the live path charges.
 #[allow(clippy::implicit_hasher)]
-pub fn shadow_run(
+pub async fn shadow_run(
     version: u32,
     trades: usize,
     intents: &[QueenIntent],
@@ -99,6 +104,7 @@ pub fn shadow_run(
         starting_cash,
         Decimal::ZERO,
     )
+    .await
 }
 
 /// The venue a replay measures against: no lot step, no minimum, no bracket.
@@ -135,9 +141,28 @@ impl crate::agent::validate::VenueView for ReplayVenue {
     }
 }
 
+/// The replay has no venue: protection converges nowhere, so the book's
+/// protection sync is a no-op for the whole window.
+struct ReplayNoVenue;
+
+#[async_trait::async_trait]
+impl VenueProtection for ReplayNoVenue {
+    async fn sync(&self, _symbol: &str) {}
+}
+
 /// One replay book, with the edge each open position was declared under.
+///
+/// The booking half lives in `Book` — the same step the cycle crosses
+/// (ADR-0006) — so the sequencing cannot drift between the two paths. The
+/// replay's booking side effects (trade rows, calibration) land in a
+/// throwaway in-memory database, never the live one.
 struct Replay {
-    ledger: Ledger,
+    book: Book,
+    /// The throwaway booking side of the book. Only the parity test reads it:
+    /// the replay is a measurement, and a measurement never writes history
+    /// anywhere but here.
+    #[allow(dead_code)]
+    memory: Arc<Memory>,
     model: crate::agent::book::PaperModel,
     lots: HashMap<String, Decimal>,
     floor: crate::agent::book::FloorRules,
@@ -162,8 +187,22 @@ impl Replay {
         floor: crate::agent::book::FloorRules,
         start_at: i64,
     ) -> Self {
+        let start_cash = book.cash;
+        // In-memory SQLite is effectively infallible; a failure here is a bug,
+        // not a runtime condition.
+        let memory = Arc::new(Memory::in_memory().expect("replay book: in-memory database"));
+        let book = Book::new(
+            Arc::new(RwLock::new(book)),
+            Arc::new(RwLock::new(HashMap::new())),
+            memory.clone(),
+            EventBus::default(),
+            Arc::new(ReplayNoVenue),
+            "shadow".into(),
+            start_cash,
+        );
         Self {
-            ledger: book,
+            book,
+            memory,
             model,
             lots,
             floor,
@@ -183,18 +222,20 @@ impl Replay {
     /// window stores one mark map per decision, and the drawdown it reports
     /// is sampled on the same decisions, so a finer stop path would make the
     /// loss curve more precise than the metric that consumes it.
-    fn closed_at_stops(&mut self, marks: &HashMap<String, Decimal>, seq: u64) {
-        let breached: Vec<(String, Decimal)> = self
-            .ledger
-            .positions
-            .values()
-            .filter_map(|pos| {
-                let mark = marks.get(&pos.symbol).copied()?;
-                crate::agent::guard::stop_breached(pos, mark).then(|| (pos.symbol.clone(), mark))
-            })
-            .collect();
+    async fn closed_at_stops(&mut self, marks: &HashMap<String, Decimal>, seq: u64) {
+        let breached: Vec<(String, Decimal)> = {
+            let ledger = self.book.ledger().read().await;
+            ledger
+                .positions
+                .values()
+                .filter_map(|pos| {
+                    let mark = marks.get(&pos.symbol).copied()?;
+                    crate::agent::guard::stop_breached(pos, mark).then(|| (pos.symbol.clone(), mark))
+                })
+                .collect()
+        };
         for (symbol, mark) in breached {
-            let Some(pos) = self.ledger.positions.get(&symbol).cloned() else {
+            let Some(pos) = self.book.ledger().read().await.positions.get(&symbol).cloned() else {
                 continue;
             };
             let id = format!("abr{seq}-{symbol}");
@@ -206,20 +247,15 @@ impl Replay {
             let Ok(fill) = crate::agent::book::paper_fill(&req, mark, None, self.model) else {
                 continue;
             };
-            let reducing = self
-                .ledger
-                .positions
-                .get(&symbol)
-                .is_some_and(|pos| !pos.qty.is_zero() && pos.qty.signum() != fill.side.signum());
-            let cash_before = self.ledger.cash;
-            self.ledger.apply_fill(&fill);
-            // One number: the ledger's own cash delta, fee included — the
-            // same source Book::apply_exit reads. The replay never re-derives
-            // the fill formula a second time.
-            let pnl = self.ledger.cash - cash_before;
             // A stop has no intent of its own, so it realises against the
             // edge that opened the position.
             let edge = self.edges.get(&symbol).copied().unwrap_or(EdgeClass::Other);
+            let reducing = !pos.qty.is_zero() && pos.qty.signum() != fill.side.signum();
+            // The booking crosses the same Book step the cycle's guard crosses.
+            let pnl = self
+                .book
+                .apply_intent(Action::Close, &fill, None, None, ExitOrigin::Guard)
+                .await;
             *self.edge_pnl.entry(edge).or_insert(Decimal::ZERO) += pnl;
             if reducing {
                 *self.edge_exits.entry(edge).or_insert(0) += 1;
@@ -229,16 +265,17 @@ impl Replay {
     }
 
     /// One recorded intent, booked the way the live path books it: the order
-    /// is built by the same builder, the fill is the same paper fill, and a
+    /// is built by the same builder, the fill is the same paper fill, and the
+    /// booking itself crosses the same `Book` step the cycle uses. A
     /// reduction exits on the opposite side of the position.
-    fn apply(&mut self, intent: &QueenIntent, marks: &HashMap<String, Decimal>, at: i64) {
+    async fn apply(&mut self, intent: &QueenIntent, marks: &HashMap<String, Decimal>, at: i64) {
         if matches!(intent.action, Action::Hold | Action::Unknown) {
             return;
         }
         let Some(coin) = intent.coin.clone() else {
             return;
         };
-        let position = self.ledger.positions.get(&coin).cloned();
+        let position = self.book.ledger().read().await.positions.get(&coin).cloned();
         let mut order = intent.clone();
         if matches!(intent.action, Action::Close | Action::Trim) {
             let Some(pos) = position.as_ref() else {
@@ -269,8 +306,11 @@ impl Replay {
         if intent.action == Action::Add && position.is_none() {
             return;
         }
-        let Ok(req) = crate::agent::book::to_order(&order, &self.ledger, marks, &ReplayVenue, None)
-        else {
+        let req = {
+            let ledger = self.book.ledger().read().await;
+            crate::agent::book::to_order(&order, &ledger, marks, &ReplayVenue, None)
+        };
+        let Ok(req) = req else {
             return;
         };
         let Some(mark) = marks
@@ -290,23 +330,20 @@ impl Replay {
         let Ok(fill) = crate::agent::book::paper_fill(&req, mark, lot, self.model) else {
             return;
         };
-        let reducing = self
-            .ledger
-            .positions
-            .get(&coin)
-            .is_some_and(|pos| !pos.qty.is_zero() && pos.qty.signum() != fill.side.signum());
-        let cash_before = self.ledger.cash;
-        self.ledger.apply_fill(&fill);
-        // One number: the ledger's own cash delta, fee included — the same
-        // source Book::apply_exit reads.
-        let pnl = self.ledger.cash - cash_before;
-        // The cycle arms the position with the levels the order carried, and
-        // so does the replay: without this the book has no stop to breach and
-        // the guard's rule can never fire.
-        if matches!(intent.action, Action::Open | Action::Add) {
-            self.ledger
-                .set_protection(&coin, req.stop_px, req.take_profit_px);
-        }
+        let reducing =
+            position.is_some_and(|pos| !pos.qty.is_zero() && pos.qty.signum() != fill.side.signum());
+        // The booking half — mark, ledger, arming, protection sync, exit
+        // recording — is the one sequence the cycle and this replay share.
+        let pnl = self
+            .book
+            .apply_intent(
+                intent.action,
+                &fill,
+                req.stop_px,
+                req.take_profit_px,
+                ExitOrigin::Queen,
+            )
+            .await;
         *self
             .edge_pnl
             .entry(intent.edge_class)
@@ -325,7 +362,7 @@ impl Replay {
 
 /// The replay with a fee rate. `fee_bps` is in basis points.
 #[allow(clippy::implicit_hasher)]
-pub fn shadow_run_with_fees(
+pub async fn shadow_run_with_fees(
     version: u32,
     trades: usize,
     intents: &[QueenIntent],
@@ -352,6 +389,7 @@ pub fn shadow_run_with_fees(
         crate::agent::book::FloorRules::default(),
         0,
     )
+    .await
 }
 
 /// Replay intents against marks, starting from `start`.
@@ -360,7 +398,7 @@ pub fn shadow_run_with_fees(
 /// how long a position has been held; a missing entry means unknown, and the
 /// window start stands in.
 #[allow(clippy::implicit_hasher, clippy::too_many_arguments)]
-fn replay_on(
+async fn replay_on(
     version: u32,
     intents: &[QueenIntent],
     marks: &[HashMap<String, Decimal>],
@@ -389,16 +427,19 @@ fn replay_on(
             continue;
         };
         let closed = at.get(i).copied().unwrap_or(0);
-        replay.closed_at_stops(step_marks, u64::try_from(i).unwrap_or(u64::MAX));
-        replay.apply(intent, step_marks, closed);
-        let equity = replay.ledger.equity(step_marks);
+        replay
+            .closed_at_stops(step_marks, u64::try_from(i).unwrap_or(u64::MAX))
+            .await;
+        replay.apply(intent, step_marks, closed).await;
+        let equity = replay.book.ledger().read().await.equity(step_marks);
         peak = peak.max(equity);
         max_drawdown = max_drawdown.max(peak - equity);
     }
 
-    let ending = marks
-        .last()
-        .map_or(starting_cash, |m| replay.ledger.equity(m));
+    let ending = match marks.last() {
+        Some(m) => replay.book.ledger().read().await.equity(m),
+        None => starting_cash,
+    };
 
     ShadowResult {
         version,
@@ -631,7 +672,7 @@ impl ShadowWindow {
     }
 
     /// Replay both sides from the window's starting book.
-    pub fn evaluate(&self, start_cash: Decimal) -> (ShadowResult, ShadowResult) {
+    pub async fn evaluate(&self, start_cash: Decimal) -> (ShadowResult, ShadowResult) {
         let version = u32::try_from(self.version).unwrap_or(0);
         let mut start = self.start.clone();
         // A window recorded before the book was carried starts flat, as it
@@ -662,7 +703,8 @@ impl ShadowWindow {
             &self.start_edges,
             floor,
             self.start_at,
-        );
+        )
+        .await;
         let cand = replay_on(
             version,
             &self.cand,
@@ -674,7 +716,8 @@ impl ShadowWindow {
             &self.start_edges,
             floor,
             self.start_at,
-        );
+        )
+        .await;
         (live, cand)
     }
 }
@@ -972,7 +1015,7 @@ pub(crate) async fn step(q: &QueenLoop, marks: &HashMap<String, Decimal>, live: 
         return;
     };
 
-    let (live_result, candidate_result) = window.evaluate(q.cfg.start_cash);
+    let (live_result, candidate_result) = window.evaluate(q.cfg.start_cash).await;
     let version = window.version;
     let body = window.body.clone();
     let current = q.memory.current_playbook().map_or(0, |p| p.version);
@@ -1094,4 +1137,239 @@ pub(crate) async fn step(q: &QueenLoop, marks: &HashMap<String, Decimal>, live: 
             "candidate_pnl": candidate_result.pnl.to_string(),
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::book::{FloorRules, PaperModel, paper_fill, to_order};
+    use crate::agent::guard::{close_order, stop_breached};
+    use crate::agent::types::FloorDecision;
+
+    fn intent(action: Action, size: Decimal, stop: Option<Decimal>) -> QueenIntent {
+        QueenIntent {
+            action,
+            coin: Some("BTCUSDT".into()),
+            side: Some(Side::Long),
+            size_usd: Some(size),
+            leverage: Some(2.0),
+            stop_px: stop,
+            take_profit_px: None,
+            edge_class: EdgeClass::Funding,
+            thesis: "funding flip".into(),
+            invalidation: "funding normalises".into(),
+            confidence: 0.6,
+            evidence: Vec::new(),
+            floor_decision: FloorDecision::Admit,
+            floor_reason: String::new(),
+            stop_distance_pct: None,
+            target_multiple: None,
+        }
+    }
+
+    fn marks(mark: Decimal) -> HashMap<String, Decimal> {
+        HashMap::from([("BTCUSDT".to_string(), mark)])
+    }
+
+    /// Open, add, a stop breach between decisions, re-entry, trim, close.
+    fn sequence() -> Vec<(QueenIntent, HashMap<String, Decimal>)> {
+        vec![
+            (
+                intent(Action::Open, Decimal::from(400), Some(Decimal::from(95))),
+                marks(Decimal::from(100)),
+            ),
+            (
+                intent(Action::Add, Decimal::from(200), Some(Decimal::from(95))),
+                marks(Decimal::from(105)),
+            ),
+            (
+                intent(Action::Hold, Decimal::ZERO, None),
+                marks(Decimal::from(92)),
+            ),
+            (
+                intent(Action::Open, Decimal::from(200), Some(Decimal::from(85))),
+                marks(Decimal::from(88)),
+            ),
+            (
+                intent(Action::Trim, Decimal::from(100), None),
+                marks(Decimal::from(95)),
+            ),
+            (
+                intent(Action::Close, Decimal::ZERO, None),
+                marks(Decimal::from(97)),
+            ),
+        ]
+    }
+
+    fn model() -> PaperModel {
+        PaperModel {
+            fee_bps: Decimal::from(4),
+            slip_bps: Decimal::ZERO,
+        }
+    }
+
+    /// Path (a): the sequence through `Replay`, as the shadow run books it.
+    async fn replay_side(seq: &[(QueenIntent, HashMap<String, Decimal>)]) -> Replay {
+        let mut replay = Replay::new(
+            Ledger {
+                cash: Decimal::from(1_000),
+                ..Ledger::default()
+            },
+            model(),
+            HashMap::new(),
+            HashMap::new(),
+            FloorRules::default(),
+            0,
+        );
+        for (i, (intent, step_marks)) in seq.iter().enumerate() {
+            replay
+                .closed_at_stops(step_marks, u64::try_from(i).unwrap_or(u64::MAX))
+                .await;
+            replay.apply(intent, step_marks, 0).await;
+        }
+        replay
+    }
+
+    /// Path (b): the same sequence through the cycle's booking rules, driven
+    /// on a `Book` seeded identically — the guard's stop sampling crosses
+    /// `apply_exit`, the intent fills cross `apply_intent`.
+    async fn book_side(
+        seq: &[(QueenIntent, HashMap<String, Decimal>)],
+    ) -> (Arc<RwLock<Ledger>>, Arc<Memory>) {
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        let ledger = Arc::new(RwLock::new(Ledger {
+            cash: Decimal::from(1_000),
+            ..Ledger::default()
+        }));
+        let book = Book::new(
+            ledger.clone(),
+            Arc::new(RwLock::new(HashMap::new())),
+            memory.clone(),
+            EventBus::default(),
+            Arc::new(ReplayNoVenue),
+            "live".into(),
+            Decimal::from(1_000),
+        );
+        for (i, (intent, step_marks)) in seq.iter().enumerate() {
+            // The guard's sampling: a stop breached between decisions is
+            // booked on the next one, through apply_exit — the cycle's guard
+            // crosses the same method.
+            let breached: Vec<(String, Decimal)> = {
+                let ledger = ledger.read().await;
+                ledger
+                    .positions
+                    .values()
+                    .filter_map(|pos| {
+                        let mark = step_marks.get(&pos.symbol).copied()?;
+                        stop_breached(pos, mark).then(|| (pos.symbol.clone(), mark))
+                    })
+                    .collect()
+            };
+            for (symbol, mark) in breached {
+                let pos = ledger
+                    .read()
+                    .await
+                    .positions
+                    .get(&symbol)
+                    .cloned()
+                    .expect("a breached position exists");
+                let req = close_order(&pos, mark, format!("abp{i}-{symbol}"));
+                let fill = paper_fill(&req, mark, None, model()).expect("a stop fill");
+                book.apply_exit(&fill, ExitOrigin::Guard, true).await;
+            }
+            if matches!(intent.action, Action::Hold | Action::Unknown) {
+                continue;
+            }
+            // The cycle's execute path: the same builder, the same paper
+            // fill, the same booking step.
+            let coin = intent.coin.clone().expect("a coin");
+            let mut order = intent.clone();
+            if matches!(intent.action, Action::Close | Action::Trim) {
+                let ledger = ledger.read().await;
+                if let Some(pos) = ledger.positions.get(&coin) {
+                    order.side = Some(pos.side.exit_side());
+                }
+            }
+            let req = {
+                let ledger = ledger.read().await;
+                to_order(&order, &ledger, step_marks, &ReplayVenue, None)
+            };
+            let Ok(req) = req else { continue };
+            let mark = match step_marks.get(&coin).copied() {
+                Some(m) => Some(m),
+                None => ledger
+                    .read()
+                    .await
+                    .positions
+                    .get(&coin)
+                    .map(|pos| pos.entry),
+            };
+            let Some(mark) = mark else {
+                continue;
+            };
+            let Ok(fill) = paper_fill(&req, mark, None, model()) else {
+                continue;
+            };
+            book.apply_intent(
+                intent.action,
+                &fill,
+                req.stop_px,
+                req.take_profit_px,
+                ExitOrigin::Queen,
+            )
+            .await;
+        }
+        (ledger, memory)
+    }
+
+    fn position_shape(
+        pos: &crate::ledger::Position,
+    ) -> (Side, Decimal, Decimal, Option<Decimal>, Option<Decimal>) {
+        (pos.side, pos.qty, pos.entry, pos.stop_px, pos.take_profit_px)
+    }
+
+    /// ADR-0006: the cycle and the shadow run cross one Book step. The same
+    /// scripted sequence — open, add, a stop breach between decisions,
+    /// re-entry, trim, close — must land on the same book whichever path
+    /// books it. If this fails, the two paths have drifted apart again.
+    #[tokio::test]
+    async fn cycle_and_shadow_book_the_same_sequence_the_same_way() {
+        let seq = sequence();
+
+        let replay = replay_side(&seq).await;
+        let replay_ledger = replay.book.ledger().read().await.clone();
+        let mut replay_trades: Vec<_> = replay
+            .memory
+            .closed_trades(20)
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.coin, t.edge_class, t.pnl, t.partial, t.r_multiple))
+            .collect();
+        replay_trades.reverse(); // closed_trades is newest-first; compare in booking order
+
+        let (ledger, memory) = book_side(&seq).await;
+        let book_ledger = ledger.read().await.clone();
+        let mut book_trades: Vec<_> = memory
+            .closed_trades(20)
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.coin, t.edge_class, t.pnl, t.partial, t.r_multiple))
+            .collect();
+        book_trades.reverse();
+
+        assert_eq!(book_ledger.cash, replay_ledger.cash, "cash must match");
+        let mut book_syms: Vec<_> = book_ledger.positions.keys().cloned().collect();
+        let mut replay_syms: Vec<_> = replay_ledger.positions.keys().cloned().collect();
+        book_syms.sort();
+        replay_syms.sort();
+        assert_eq!(book_syms, replay_syms, "the positions held must match");
+        for symbol in &book_syms {
+            assert_eq!(
+                position_shape(book_ledger.positions.get(symbol).unwrap()),
+                position_shape(replay_ledger.positions.get(symbol).unwrap()),
+                "position {symbol} must match in side, qty, entry and protection"
+            );
+        }
+        assert_eq!(book_trades, replay_trades, "trade rows must match");
+    }
 }

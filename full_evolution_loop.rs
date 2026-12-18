@@ -200,7 +200,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         window.version, window.decisions, window.max
     );
 
-    let (live_result, candidate_result) = window.evaluate(Decimal::from(10_000));
+    let (live_result, candidate_result) = window.evaluate(Decimal::from(10_000)).await;
 
     println!("\nShadow Metrics:");
     let live_expectancy = if live_result.trades > 0 {

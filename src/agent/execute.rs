@@ -689,18 +689,20 @@ impl QueenLoop {
                             } else {
                                 Decimal::ZERO
                             };
-                            let cash_before = self.ledger.read().await.cash;
-                            {
-                                let mut ledger = self.ledger.write().await;
-                                ledger.apply_fill(&fill);
-                                if matches!(clamped.action, Action::Open | Action::Add) {
-                                    let _ = ledger.set_protection(
-                                        &fill.symbol,
-                                        clamped.stop_px,
-                                        clamped.take_profit_px,
-                                    );
-                                }
-                            }
+                            // The booking half of the fill — mark, ledger,
+                            // arming, protection sync, exit recording — is
+                            // the one sequence the cycle and the shadow run
+                            // share (ADR-0006).
+                            let pnl = self
+                                .book
+                                .apply_intent(
+                                    clamped.action,
+                                    &fill,
+                                    clamped.stop_px,
+                                    clamped.take_profit_px,
+                                    ExitOrigin::Queen,
+                                )
+                                .await;
                             // The venue takes the entry commission from the
                             // wallet at the fill. An open writes no trade row,
                             // so book it now; otherwise the next parity check
@@ -714,13 +716,11 @@ impl QueenLoop {
                                     let _ = self.memory.record_adjustment(delta);
                                 }
                             }
-                            let cash_after = self.ledger.read().await.cash;
                             tracing::debug!(
                                 cycle = round,
                                 index,
                                 symbol = %fill.symbol,
-                                cash_before = %cash_before,
-                                cash_after = %cash_after,
+                                pnl = %pnl,
                                 released = %released,
                                 "fill applied to the ledger"
                             );
@@ -733,21 +733,6 @@ impl QueenLoop {
                                 {
                                     tracing::warn!("paper ledger snapshot not saved: {err}");
                                 }
-                            }
-                            // Open, add, trim and close all change the
-                            // position the venue should be protecting.
-                            // One call converges the venue's orders on
-                            // the book that now exists.
-                            self.book.sync_protection(&fill.symbol).await;
-                            if matches!(clamped.action, Action::Close | Action::Trim) {
-                                self.book
-                                    .record_exit(
-                                        &fill,
-                                        cash_before,
-                                        ExitOrigin::Queen,
-                                        clamped.action == Action::Close,
-                                    )
-                                    .await;
                             }
                             if matches!(clamped.action, Action::Open | Action::Add) {
                                 if let Some(coin) = clamped.coin.as_deref() {

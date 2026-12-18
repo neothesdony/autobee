@@ -500,6 +500,52 @@ impl Book {
         self.protect.sync(&fill.symbol).await;
         pnl
     }
+
+    /// Book one admitted intent's fill in the one order both paths must use:
+    /// note the fill's price as the coin's mark, apply the fill, arm the
+    /// levels the order carries on new risk, converge the venue's protection
+    /// on the book that now exists, and record the exit a reduction produced.
+    /// Admission is not this module's business (ADR-0006); neither is the
+    /// venue — the fill arrives from the path's own venue or paper model.
+    ///
+    /// Returns the pnl the fill realised: the ledger's own cash delta, fee
+    /// included, so each path attributes it without re-deriving the fill
+    /// arithmetic a second time.
+    pub async fn apply_intent(
+        &self,
+        action: Action,
+        fill: &Fill,
+        stop_px: Option<Decimal>,
+        take_profit_px: Option<Decimal>,
+        origin: ExitOrigin,
+    ) -> Decimal {
+        // A fill price of zero is a malformed response, not a collapsed
+        // market: it must never become a mark.
+        if fill.price > Decimal::ZERO {
+            self.marks
+                .write()
+                .await
+                .insert(fill.symbol.clone(), fill.price);
+        }
+        let cash_before = self.ledger.read().await.cash;
+        {
+            let mut ledger = self.ledger.write().await;
+            ledger.apply_fill(fill);
+            if matches!(action, Action::Open | Action::Add) {
+                let _ = ledger.set_protection(&fill.symbol, stop_px, take_profit_px);
+            }
+        }
+        // Open, add, trim and close all change the position the venue should
+        // be protecting. One call converges the venue's orders on the book
+        // that now exists.
+        self.sync_protection(&fill.symbol).await;
+        if matches!(action, Action::Close | Action::Trim) {
+            return self
+                .record_exit(fill, cash_before, origin, action == Action::Close)
+                .await;
+        }
+        self.ledger.read().await.cash - cash_before
+    }
 }
 
 pub(crate) fn thesis_edge(thesis: Option<&Thesis>) -> (EdgeClass, Option<f64>) {
