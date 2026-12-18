@@ -507,7 +507,11 @@ impl QueenLoop {
     #[must_use]
     pub fn with_archive(mut self, archive: Arc<Archive>) -> Self {
         self.archive = Some(archive.clone());
-        self.book.set_archive(Some(archive));
+        self.book.set_archive(Some(archive.clone()));
+        // The reconciler may already have been built by with_venue (runtime
+        // wires venue before archive); install the handle so builder order
+        // cannot lose it.
+        self.reconciler.set_archive(Some(archive));
         self
     }
 
@@ -2973,6 +2977,64 @@ mod tests {
         async fn decide(&self, _ctx: &ToolCtx<'_>) -> QueenDecision {
             QueenDecision::hold("stub")
         }
+    }
+
+    struct StubVenue;
+
+    impl VenueView for StubVenue {
+        fn symbol_exists(&self, _symbol: &str) -> bool {
+            true
+        }
+        fn min_notional(&self, _symbol: &str) -> Decimal {
+            Decimal::ONE
+        }
+        fn bracket_max_leverage(&self, _symbol: &str, _notional: Decimal) -> f64 {
+            20.0
+        }
+        fn lot_size(&self, _symbol: &str) -> Decimal {
+            Decimal::ONE
+        }
+        fn tick_size(&self, _symbol: &str) -> Decimal {
+            Decimal::ONE
+        }
+        fn position_qty(&self, _symbol: &str) -> Decimal {
+            Decimal::ZERO
+        }
+        fn position_mark(&self, _symbol: &str) -> Decimal {
+            Decimal::ZERO
+        }
+        fn position_side(&self, _symbol: &str) -> Option<Side> {
+            None
+        }
+    }
+
+    /// The production builder order from runtime::init is venue first,
+    /// archive second. The reconciler must still end up archived: the
+    /// archive handle is installed after construction, not captured at it.
+    #[test]
+    fn with_archive_after_with_venue_leaves_the_reconciler_archived() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = Arc::new(crate::archive::Archive::new(dir.path(), "live", 1));
+        let queen = QueenLoop::new(
+            Arc::new(Memory::in_memory().unwrap()),
+            Arc::new(StubExec),
+            Box::new(StubMaker),
+            LoopConfig {
+                mode: "live".into(),
+                ..LoopConfig::default()
+            },
+        )
+        .with_venue(Arc::new(StubVenue))
+        .with_archive(archive);
+        let live = queen
+            .reconciler
+            .as_any()
+            .and_then(|r| r.downcast_ref::<crate::agent::reconciler::LiveReconciler>())
+            .expect("live mode builds a LiveReconciler");
+        assert!(
+            live.archive_handle().is_some(),
+            "with_archive after with_venue must install the archive handle"
+        );
     }
 
     /// A drawdown must be measured from the account's starting equity, not

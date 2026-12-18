@@ -82,6 +82,16 @@ pub trait Reconciler: Send + Sync {
 
     /// Whether the venue book is currently considered OK (last reconcile succeeded).
     fn venue_ok(&self) -> bool;
+
+    /// Install the archive handle after construction, so builder order cannot
+    /// lose it. Default no-op: only the live reconciler writes archive rows.
+    fn set_archive(&self, _archive: Option<Arc<Archive>>) {}
+
+    /// Test hook: lets a test downcast to the concrete reconciler after the
+    /// builder chain. Trivial by design; not part of the seam's behavior.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
 }
 
 /// No-op reconciler for paper mode and tests.
@@ -126,17 +136,29 @@ impl Reconciler for UnreconciledReconciler {
 /// Live reconciler — performs actual venue reconciliation.
 pub struct LiveReconciler {
     ctx: ReconcilerContext,
+    /// Set after construction by the runtime's archive wiring (with_archive),
+    /// so the venue-before-archive builder order cannot lose it; a mutex only
+    /// because the cycle may write it while a reconcile is mid-flight.
+    /// Mirrors Book's archive cell.
+    archive: std::sync::Mutex<Option<Arc<Archive>>>,
     venue_ok: AtomicBool,
     reconcile_due: AtomicBool,
 }
 
 impl LiveReconciler {
     pub fn new(ctx: ReconcilerContext) -> Self {
+        let archive = ctx.archive.clone();
         Self {
             ctx,
+            archive: std::sync::Mutex::new(archive),
             venue_ok: AtomicBool::new(false),
             reconcile_due: AtomicBool::new(false),
         }
+    }
+
+    /// The installed archive handle, if the runtime wired one.
+    pub(crate) fn archive_handle(&self) -> Option<Arc<Archive>> {
+        self.archive.lock().unwrap().clone()
     }
 
     /// The venue-side idempotency key for a guard close.
@@ -384,7 +406,7 @@ impl Reconciler for LiveReconciler {
                         "",
                         None,
                     );
-                    if let Some(archive) = &self.ctx.archive {
+                    if let Some(archive) = self.archive_handle() {
                         archive.append_daily(
                             "funding",
                             &serde_json::json!({
@@ -440,6 +462,14 @@ impl Reconciler for LiveReconciler {
 
     fn venue_ok(&self) -> bool {
         self.venue_ok.load(Ordering::Relaxed)
+    }
+
+    fn set_archive(&self, archive: Option<Arc<Archive>>) {
+        *self.archive.lock().unwrap() = archive;
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
     }
 }
 
@@ -594,7 +624,7 @@ impl LiveReconciler {
                 self.ctx
                     .memory
                     .append_calibration_for(edge.as_str(), confidence, realised, brier);
-            if let Some(archive) = &self.ctx.archive {
+            if let Some(archive) = self.archive_handle() {
                 archive.append_daily(
                     "calibration",
                     &serde_json::json!({
@@ -655,7 +685,7 @@ impl LiveReconciler {
             .ctx
             .memory
             .append_journal("reconcile_close", Some(coin), &text, "", None);
-        if let Some(archive) = &self.ctx.archive {
+        if let Some(archive) = self.archive_handle() {
             archive.append_daily(
                 "theses",
                 &serde_json::json!({
@@ -1136,6 +1166,23 @@ mod tests {
             archive: None,
             book,
         })
+    }
+
+    #[test]
+    fn the_live_reconciler_archive_cell_can_be_set_after_construction() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = Arc::new(crate::archive::Archive::new(dir.path(), "live", 1));
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        let exec = Arc::new(ParityExec {
+            wallet: StdMutex::new(Decimal::ZERO),
+            funding: StdMutex::new(Decimal::ZERO),
+        });
+        // The production state: with_venue builds the reconciler before
+        // with_archive runs, so the cell starts empty.
+        let reconciler = live_reconciler(memory, exec);
+        assert!(reconciler.archive_handle().is_none());
+        reconciler.set_archive(Some(archive));
+        assert!(reconciler.archive_handle().is_some());
     }
 
     #[tokio::test]
