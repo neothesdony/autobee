@@ -9,8 +9,7 @@
     clippy::too_many_lines,
     clippy::similar_names,
     clippy::unreadable_literal,
-    clippy::doc_markdown,
-    dead_code
+    clippy::doc_markdown
 )]
 
 pub mod agent;

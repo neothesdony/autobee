@@ -161,14 +161,6 @@ impl LiveReconciler {
         self.archive.lock().unwrap().clone()
     }
 
-    /// The venue-side idempotency key for a guard close.
-    fn guard_close_id(symbol: &str) -> String {
-        format!(
-            "abg{}{}",
-            &symbol[..symbol.len().min(16)],
-            chrono::Utc::now().timestamp_millis()
-        )
-    }
 }
 
 #[async_trait::async_trait]

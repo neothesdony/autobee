@@ -181,6 +181,8 @@ struct RawReading {
     p11: f64,
     nis_mean: f64,
     /// The last level gain, exposed so tests can pin the Kalata conversion.
+    /// Only the test build reads it; production code never does.
+    #[allow(dead_code)]
     gain: f64,
 }
 

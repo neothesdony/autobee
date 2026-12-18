@@ -333,11 +333,6 @@ pub(crate) fn higher_lows(candles: &[Candle]) -> usize {
 /// The baseline the review tape's 15m volume ratio is measured against.
 pub const VOLUME_RATIO_BARS: usize = 10;
 
-/// The last completed bar's volume over the mean of the ten before it.
-pub(crate) fn volume_ratio(candles: &[Candle]) -> f64 {
-    volume_ratio_with(candles, VOLUME_RATIO_BARS)
-}
-
 /// The last completed bar's volume over the mean of `baseline_bars` before
 /// it. The v9 long confirmation reads a configurable baseline; the review
 /// tape keeps the ten-bar one.

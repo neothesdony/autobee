@@ -41,7 +41,7 @@ use crate::agent::validate::{VenueView, partition_actions, partition_invalid};
 use crate::alerts;
 use crate::archive::Archive;
 use crate::events::EventBus;
-use crate::exchange::types::{Executor, Fill, MarketApi, Side, VenueAccount};
+use crate::exchange::types::{Executor, Fill, MarketApi, Side};
 use crate::ledger::Ledger;
 use crate::market::rss_news::NewsApi;
 use crate::market::trend_cal::TrendCalCache;
@@ -888,20 +888,6 @@ impl QueenLoop {
         self.bus
             .publish("flatten", serde_json::json!({ "closed": closed }));
         closed
-    }
-
-    /// True when the last successful mark refresh is older than three ticks
-    /// (and never less than a minute). A stop judged against a stale price is
-    /// a guess; the venue's resting stop is what protects that window.
-    pub fn marks_are_stale(&self) -> bool {
-        let updated = self.market_updated_at.load(Ordering::Relaxed);
-        if updated == 0 {
-            return true;
-        }
-        let limit = i64::try_from(self.cfg.tick_secs.max(1).saturating_mul(3))
-            .unwrap_or(30)
-            .max(60);
-        chrono::Utc::now().timestamp().saturating_sub(updated) > limit
     }
 
     /// Record that the marks were refreshed just now. The runner calls it on
@@ -2701,77 +2687,6 @@ fn watch_mark_insert(is_position: bool, guard_running: bool) -> bool {
     !is_position || !guard_running
 }
 
-/// Build the venue order for a validated intent.
-///
-/// A reduction is expressed in base units, not quote notional: the position is
-/// held in base units, and a notional-sized reduction leaves dust whenever the
-/// venue's fill price differs from the mark the size was computed at. A close
-/// carries the whole position quantity so the fill is exact.
-///
-/// A trim is sized in quote terms, so it converts at the mark — the price the
-/// Queen was looking at — and not at the entry price. Converting at the entry
-/// price makes a trim close the whole position whenever the price has risen
-/// against the entry.
-/// True when two books hold the same positions at the same sizes.
-///
-/// Used only to detect that the book moved while a reconcile was in flight; a
-/// price or a protective level is allowed to move, a position is not.
-/// The human-readable differences between the local book and the venue's.
-fn divergence_notes(local: &Ledger, account: &VenueAccount) -> Vec<String> {
-    let mut notes = Vec::new();
-    for venue in &account.positions {
-        match local.positions.get(&venue.symbol) {
-            None => {
-                notes.push(format!(
-                    "{}: venue holds {} and the local book is flat",
-                    venue.symbol, venue.qty
-                ));
-            }
-            Some(position) if materially_different(position.qty.abs(), venue.qty) => {
-                notes.push(format!(
-                    "{}: venue {} vs local {}",
-                    venue.symbol,
-                    venue.qty,
-                    position.qty.abs()
-                ));
-            }
-            Some(_) => {}
-        }
-    }
-    for symbol in local.positions.keys() {
-        if !account.positions.iter().any(|p| &p.symbol == symbol) {
-            notes.push(format!(
-                "{symbol}: local holds a position the venue does not"
-            ));
-        }
-    }
-    notes
-}
-
-fn same_book(a: &Ledger, b: &Ledger) -> bool {
-    if a.positions.len() != b.positions.len() {
-        return false;
-    }
-    a.positions.iter().all(|(symbol, position)| {
-        b.positions.get(symbol).is_some_and(|other| {
-            position.side == other.side && !materially_different(position.qty, other.qty)
-        })
-    })
-}
-
-/// True when two position sizes differ by more than rounding noise.
-///
-/// A fill quantity carries the venue's precision while the venue reports the
-/// position rounded to the symbol's step, so an exact comparison would report
-/// a divergence on every reconcile.
-fn materially_different(a: Decimal, b: Decimal) -> bool {
-    let diff = (a - b).abs();
-    let tolerance = (b.abs() * Decimal::new(1, 4)).max(Decimal::new(1, 6));
-    diff > tolerance
-}
-
-/// The venue-side idempotency key for one action.
-///
 #[cfg(test)]
 mod tests {
     use super::*;
