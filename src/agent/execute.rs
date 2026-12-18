@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 
-use crate::agent::book::{client_order_id, to_order};
+use crate::agent::book::{ExitOrigin, client_order_id, to_order};
 use crate::agent::r#loop::QueenLoop;
 use crate::agent::memory::Thesis;
 use crate::agent::risk::RiskContext;
@@ -744,7 +744,7 @@ impl QueenLoop {
                                     .record_exit(
                                         &fill,
                                         cash_before,
-                                        "queen",
+                                        ExitOrigin::Queen,
                                         clamped.action == Action::Close,
                                     )
                                     .await;

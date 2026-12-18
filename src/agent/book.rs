@@ -26,6 +26,33 @@ use crate::events::EventBus;
 use crate::exchange::types::{Fill, OrderReq, Side};
 use crate::ledger::Ledger;
 
+/// The path that filled an exit order. Closed: a new origin is a new variant,
+/// never a new spelling that a `match` catch-all silently drops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitOrigin {
+    /// The guard closed a stop breach (ADR-0004).
+    Guard,
+    /// A recovered or restarted cycle closed what the book could not explain.
+    Recover,
+    /// The reconciler booked a venue-side close.
+    Reconciled,
+    /// The Queen's discretionary close.
+    Queen,
+}
+
+impl ExitOrigin {
+    /// The wire spelling for journals and archive rows — byte-identical to
+    /// the strings callers passed before the enum closed the seam.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Guard => "guard",
+            Self::Recover => "recovered",
+            Self::Reconciled => "reconciled",
+            Self::Queen => "queen",
+        }
+    }
+}
+
 /// The venue-side idempotency key for one intended order.
 ///
 /// A decision is persisted before any order is sent, so `(decision_id, index)`
@@ -284,7 +311,7 @@ impl Book {
     /// (a full-position, reduce-only order by construction), which ends the
     /// thesis even if the venue left dust behind. Other paths pass false and
     /// let the book decide.
-    pub async fn apply_exit(&self, fill: &Fill, origin: &str, closed: bool) -> Decimal {
+    pub async fn apply_exit(&self, fill: &Fill, origin: ExitOrigin, closed: bool) -> Decimal {
         // A fill price of zero is not a collapsed market, it is a malformed
         // response; it must never become a mark.
         if fill.price > Decimal::ZERO {
@@ -305,7 +332,7 @@ impl Book {
             // position in the opposite direction, so nothing is booked.
             tracing::warn!(
                 symbol = %fill.symbol,
-                origin,
+                origin = origin.as_str(),
                 "exit fill for a symbol the book does not hold"
             );
             return Decimal::ZERO;
@@ -328,7 +355,7 @@ impl Book {
         &self,
         fill: &Fill,
         cash_before: Decimal,
-        origin: &str,
+        origin: ExitOrigin,
         closed: bool,
     ) -> Decimal {
         let thesis = self.memory.open_thesis_by_coin(&fill.symbol).ok().flatten();
@@ -350,7 +377,7 @@ impl Book {
             fee = %fill.fee,
             pnl = %pnl,
             flat,
-            origin,
+            origin = origin.as_str(),
             "exit fill booked"
         );
         if flat {
@@ -388,7 +415,7 @@ impl Book {
                             "realised": realised,
                             "brier": brier,
                             "pnl": pnl.to_string(),
-                            "exit": origin,
+                            "exit": origin.as_str(),
                         }),
                     );
                 }
@@ -419,7 +446,7 @@ impl Book {
                     "qty": fill.qty.to_string(),
                     "price": fill.price.to_string(),
                     "leverage": fill.leverage,
-                    "exit": origin,
+                    "exit": origin.as_str(),
                     "ts": chrono::Utc::now().to_rfc3339(),
                 }),
             );
@@ -439,7 +466,7 @@ impl Book {
         // something; a discretionary or recovered close already journals what
         // it did on its own path.
         match origin {
-            "guard" => {
+            ExitOrigin::Guard => {
                 let _ = self.memory.append_journal(
                     "guard",
                     Some(&fill.symbol),
@@ -456,7 +483,7 @@ impl Book {
                     }),
                 );
             }
-            "reconciled" => {
+            ExitOrigin::Reconciled => {
                 let _ = self.memory.append_journal(
                     "reconcile_close",
                     Some(&fill.symbol),
@@ -465,7 +492,7 @@ impl Book {
                     None,
                 );
             }
-            _ => {}
+            ExitOrigin::Recover | ExitOrigin::Queen => {}
         }
         // Flat is cancel-only: `sync_protection` cancels the orphaned legs and
         // places nothing for a zero quantity. A trim re-sizes them to what is
@@ -606,5 +633,84 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("step"), "{err}");
+    }
+
+    struct NoProtect;
+
+    #[async_trait::async_trait]
+    impl VenueProtection for NoProtect {
+        async fn sync(&self, _symbol: &str) {}
+    }
+
+    /// Book one full close for the given origin on a seeded ledger and return
+    /// the journal kinds the coin carries afterwards.
+    async fn journal_kinds_for_origin(origin: ExitOrigin) -> Vec<String> {
+        let memory = Arc::new(Memory::in_memory_with_mode("live").unwrap());
+        let ledger = Arc::new(RwLock::new(Ledger::default()));
+        ledger.write().await.positions.insert(
+            "BTCUSDT".into(),
+            crate::ledger::Position {
+                symbol: "BTCUSDT".into(),
+                side: Side::Long,
+                qty: Decimal::ONE,
+                entry: Decimal::from(100),
+                leverage: 2.0,
+                stop_px: None,
+                take_profit_px: None,
+            },
+        );
+        let book = Book::new(
+            ledger,
+            Arc::new(RwLock::new(HashMap::new())),
+            memory.clone(),
+            EventBus::default(),
+            Arc::new(NoProtect),
+            "live".into(),
+            Decimal::from(10_000),
+        );
+        let fill = Fill {
+            symbol: "BTCUSDT".into(),
+            side: Side::Short,
+            qty: Decimal::ONE,
+            price: Decimal::from(90),
+            fee: Decimal::ZERO,
+            leverage: 2.0,
+        };
+        book.apply_exit(&fill, origin, true).await;
+        memory
+            .recent_journal_for("BTCUSDT", 10)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect()
+    }
+
+    /// A close booked through the book is attributed by origin, and origin is
+    /// a closed vocabulary: each variant books the journal row that names its
+    /// path, and the paths that journal on their own add nothing. A new exit
+    /// path is a new variant, never a new spelling that silently falls into
+    /// a catch-all arm.
+    #[tokio::test]
+    async fn every_origin_is_booked_without_a_spelling_match() {
+        let guard = journal_kinds_for_origin(ExitOrigin::Guard).await;
+        assert!(
+            guard.contains(&"guard".to_string()),
+            "the guard's close journals its own row: {guard:?}"
+        );
+        let reconciled = journal_kinds_for_origin(ExitOrigin::Reconciled).await;
+        assert!(
+            reconciled.contains(&"reconcile_close".to_string()),
+            "a reconciled close journals its own row: {reconciled:?}"
+        );
+        let recover = journal_kinds_for_origin(ExitOrigin::Recover).await;
+        assert!(
+            recover.is_empty(),
+            "the recovery path journals on its own; the book adds nothing: {recover:?}"
+        );
+        let queen = journal_kinds_for_origin(ExitOrigin::Queen).await;
+        assert!(
+            queen.is_empty(),
+            "the discretionary close journals on its own; the book adds nothing: {queen:?}"
+        );
     }
 }

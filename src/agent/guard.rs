@@ -235,7 +235,8 @@ impl Guard {
                     // A guard close is a full-position, reduce-only order by
                     // construction: the thesis is over even if the venue
                     // leaves dust behind.
-                    book.apply_exit(&fill, "guard", true).await;
+                    book.apply_exit(&fill, crate::agent::book::ExitOrigin::Guard, true)
+                        .await;
                     closed += 1;
                 }
                 Ok(fill) => {

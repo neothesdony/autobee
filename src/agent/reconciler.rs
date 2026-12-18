@@ -505,7 +505,11 @@ impl LiveReconciler {
                 fee: close.fee,
                 leverage: pos.leverage,
             };
-            let pnl = self.ctx.book.apply_exit(&fill, "reconciled", false).await;
+            let pnl = self
+                .ctx
+                .book
+                .apply_exit(&fill, crate::agent::book::ExitOrigin::Reconciled, false)
+                .await;
             tracing::debug!(symbol = %fill.symbol, pnl = %pnl, "reconciled close booked");
             booked.push(symbol.clone());
         }

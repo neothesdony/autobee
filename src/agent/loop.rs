@@ -11,7 +11,7 @@ use rust_decimal::prelude::ToPrimitive;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::book::Book;
+use crate::agent::book::{Book, ExitOrigin};
 use crate::agent::diagnose;
 use crate::agent::evolution;
 use crate::agent::execute::ExecEnv;
@@ -1021,7 +1021,7 @@ impl QueenLoop {
             fee: venue.fee,
             leverage: pos.leverage,
         };
-        let pnl = self.book.apply_exit(&fill, "recovered", false).await;
+        let pnl = self.book.apply_exit(&fill, ExitOrigin::Recover, false).await;
         let _ = self.memory.append_journal(
             "close_recovered",
             Some(coin),

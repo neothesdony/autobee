@@ -135,29 +135,6 @@ impl crate::agent::validate::VenueView for ReplayVenue {
     }
 }
 
-/// What one fill realised: the closed portion priced against the book's
-/// entry, and whether the fill reduced the position at all.
-fn realised(
-    ledger: &Ledger,
-    symbol: &str,
-    side: Side,
-    qty: Decimal,
-    price: Decimal,
-) -> (Decimal, bool) {
-    let (old_qty, entry) = ledger
-        .positions
-        .get(symbol)
-        .map_or((Decimal::ZERO, Decimal::ZERO), |pos| (pos.qty, pos.entry));
-    let reducing = !old_qty.is_zero() && old_qty.signum() != side.signum();
-    let realised = if reducing {
-        let close_qty = qty.min(old_qty.abs());
-        (price - entry) * close_qty * old_qty.signum()
-    } else {
-        Decimal::ZERO
-    };
-    (realised, reducing)
-}
-
 /// One replay book, with the edge each open position was declared under.
 struct Replay {
     ledger: Ledger,
@@ -229,12 +206,21 @@ impl Replay {
             let Ok(fill) = crate::agent::book::paper_fill(&req, mark, None, self.model) else {
                 continue;
             };
-            let (pnl, reducing) = realised(&self.ledger, &symbol, fill.side, fill.qty, fill.price);
+            let reducing = self
+                .ledger
+                .positions
+                .get(&symbol)
+                .is_some_and(|pos| !pos.qty.is_zero() && pos.qty.signum() != fill.side.signum());
+            let cash_before = self.ledger.cash;
             self.ledger.apply_fill(&fill);
+            // One number: the ledger's own cash delta, fee included — the
+            // same source Book::apply_exit reads. The replay never re-derives
+            // the fill formula a second time.
+            let pnl = self.ledger.cash - cash_before;
             // A stop has no intent of its own, so it realises against the
             // edge that opened the position.
             let edge = self.edges.get(&symbol).copied().unwrap_or(EdgeClass::Other);
-            *self.edge_pnl.entry(edge).or_insert(Decimal::ZERO) += pnl - fill.fee;
+            *self.edge_pnl.entry(edge).or_insert(Decimal::ZERO) += pnl;
             if reducing {
                 *self.edge_exits.entry(edge).or_insert(0) += 1;
             }
@@ -304,8 +290,16 @@ impl Replay {
         let Ok(fill) = crate::agent::book::paper_fill(&req, mark, lot, self.model) else {
             return;
         };
-        let (pnl, reducing) = realised(&self.ledger, &coin, fill.side, fill.qty, fill.price);
+        let reducing = self
+            .ledger
+            .positions
+            .get(&coin)
+            .is_some_and(|pos| !pos.qty.is_zero() && pos.qty.signum() != fill.side.signum());
+        let cash_before = self.ledger.cash;
         self.ledger.apply_fill(&fill);
+        // One number: the ledger's own cash delta, fee included — the same
+        // source Book::apply_exit reads.
+        let pnl = self.ledger.cash - cash_before;
         // The cycle arms the position with the levels the order carried, and
         // so does the replay: without this the book has no stop to breach and
         // the guard's rule can never fire.
@@ -316,7 +310,7 @@ impl Replay {
         *self
             .edge_pnl
             .entry(intent.edge_class)
-            .or_insert(Decimal::ZERO) += pnl - fill.fee;
+            .or_insert(Decimal::ZERO) += pnl;
         if reducing {
             *self.edge_exits.entry(intent.edge_class).or_insert(0) += 1;
         }
