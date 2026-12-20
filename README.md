@@ -14,9 +14,9 @@ AutoBees runs the "Queen" — a single LLM-based decision maker that opens, size
 ### Paper Mode (Default)
 
 ```bash
-git clone https://github.com/your-org/autobees
+git clone https://github.com/neothesdony/autobee.git
 cd autobees
-cp .env.example .env
+cp env.example .env
 docker compose up -d --build
 ```
 
@@ -233,3 +233,9 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 MIT. See [LICENSE](LICENSE) if present.
 
+# Support me
+**Bitcoin (BTC) on Bitcoin network**
+
+<img src="donate-btc.png" alt="Bitcoin donation QR code" width="160">
+
+Address: `bc1qdfpzym9pw5m7lk9tse2hkh5dy30jsyapmttz9x`
