@@ -111,6 +111,8 @@ pub struct Params {
     pub ema_fast: usize,
     /// Slow EMA period, applied on both the 1m and the 5m timeframe.
     pub ema_slow: usize,
+    /// Wilder ATR period, applied on both the 1m and the 5m timeframe.
+    pub atr_period: usize,
     pub stop_tf: StopTf,
     /// Restrict entries to one side (None = both).
     pub side_filter: Option<Side>,
@@ -137,6 +139,7 @@ impl Default for Params {
             min_qty: 0.001,
             ema_fast: EMA_FAST,
             ema_slow: EMA_SLOW,
+            atr_period: ATR_PERIOD,
             stop_tf: StopTf::OneMinute,
             side_filter: None,
             vol_ratio_min: 0.0,
@@ -372,7 +375,7 @@ fn pick_atr(atr1: Option<f64>, atr5: Option<f64>, price: f64, tf: StopTf) -> Opt
 fn build_series(symbol: &str, bars: Vec<Candle>, params: &Params) -> Series {
     let same_bar = params.same_bar;
     let close: Vec<f64> = bars.iter().map(|b| dec(b.close)).collect();
-    let atr = wilder_atr(&bars, ATR_PERIOD);
+    let atr = wilder_atr(&bars, params.atr_period);
 
     let fast1 = ema_path(&close, params.ema_fast);
     let slow1 = ema_path(&close, params.ema_slow);
@@ -402,7 +405,7 @@ fn build_series(symbol: &str, bars: Vec<Candle>, params: &Params) -> Series {
         .map(|(i, b)| (b.open_time, i))
         .collect();
 
-    let atr5_bars = wilder_atr(&bars5, ATR_PERIOD);
+    let atr5_bars = wilder_atr(&bars5, params.atr_period);
     let mut atr5 = vec![None; bars.len()];
     for (i, bar) in bars.iter().enumerate() {
         let bucket = bar.open_time - bar.open_time.rem_euclid(MS_5M);
