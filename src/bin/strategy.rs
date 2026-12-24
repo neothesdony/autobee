@@ -100,6 +100,16 @@ fn parse_day(raw: &str) -> Result<i64, Box<dyn Error>> {
         .timestamp_millis())
 }
 
+/// Research-tuned parameters for the autonomous strategy loop (program.md).
+///
+/// The specification defaults in `autobees::strategy::Params` stay untouched
+/// so the unit tests keep testing the written spec; `backtest.sh` runs this
+/// binary, so the configuration under research lives here. Explicit CLI flags
+/// still override these values.
+fn research_params() -> Params {
+    Params { risk_frac: 0.0025, ..Params::default() }
+}
+
 #[allow(clippy::too_many_lines)]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -127,7 +137,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .filter(|s| !s.is_empty())
         .collect();
 
-    let mut params = Params::default();
+    let mut params = research_params();
     if let Some(v) = arg(&args, "--cash").and_then(|v| v.parse().ok()) {
         params.start_capital = v;
     }
