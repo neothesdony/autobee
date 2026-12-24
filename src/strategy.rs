@@ -107,6 +107,10 @@ pub struct Params {
     pub taker_bps: f64,
     pub funding_bps_8h: f64,
     pub min_qty: f64,
+    /// Fast EMA period, applied on both the 1m and the 5m timeframe.
+    pub ema_fast: usize,
+    /// Slow EMA period, applied on both the 1m and the 5m timeframe.
+    pub ema_slow: usize,
     pub stop_tf: StopTf,
     /// Restrict entries to one side (None = both).
     pub side_filter: Option<Side>,
@@ -131,6 +135,8 @@ impl Default for Params {
             taker_bps: 4.0,
             funding_bps_8h: 1.0,
             min_qty: 0.001,
+            ema_fast: EMA_FAST,
+            ema_slow: EMA_SLOW,
             stop_tf: StopTf::OneMinute,
             side_filter: None,
             vol_ratio_min: 0.0,
@@ -368,8 +374,8 @@ fn build_series(symbol: &str, bars: Vec<Candle>, params: &Params) -> Series {
     let close: Vec<f64> = bars.iter().map(|b| dec(b.close)).collect();
     let atr = wilder_atr(&bars, ATR_PERIOD);
 
-    let fast1 = ema_path(&close, EMA_FAST);
-    let slow1 = ema_path(&close, EMA_SLOW);
+    let fast1 = ema_path(&close, params.ema_fast);
+    let slow1 = ema_path(&close, params.ema_slow);
     let mut cross_long = vec![false; bars.len()];
     let mut cross_short = vec![false; bars.len()];
     for i in 1..bars.len() {
@@ -388,8 +394,8 @@ fn build_series(symbol: &str, bars: Vec<Candle>, params: &Params) -> Series {
 
     let bars5 = resample_5m(&bars);
     let close5: Vec<f64> = bars5.iter().map(|b| dec(b.close)).collect();
-    let fast5 = ema_path(&close5, EMA_FAST);
-    let slow5 = ema_path(&close5, EMA_SLOW);
+    let fast5 = ema_path(&close5, params.ema_fast);
+    let slow5 = ema_path(&close5, params.ema_slow);
     let index5: HashMap<i64, usize> = bars5
         .iter()
         .enumerate()
@@ -409,14 +415,14 @@ fn build_series(symbol: &str, bars: Vec<Candle>, params: &Params) -> Series {
 
     let mut confirm_long = vec![false; bars.len()];
     let mut confirm_short = vec![false; bars.len()];
-    let k_fast = 2.0 / (EMA_FAST as f64 + 1.0);
-    let k_slow = 2.0 / (EMA_SLOW as f64 + 1.0);
+    let k_fast = 2.0 / (params.ema_fast as f64 + 1.0);
+    let k_slow = 2.0 / (params.ema_slow as f64 + 1.0);
     for (i, bar) in bars.iter().enumerate() {
         let bucket = bar.open_time - bar.open_time.rem_euclid(MS_5M);
         let Some(&b) = index5.get(&bucket) else {
             continue;
         };
-        if b < EMA_SLOW || b == 0 {
+        if b < params.ema_slow || b == 0 {
             continue;
         }
         if same_bar == SameBar::CloseOnly && bar.open_time.rem_euclid(MS_5M) != MS_5M - MS_1M {
