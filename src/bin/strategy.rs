@@ -170,11 +170,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Some("auto") => params.stop_tf = StopTf::Auto,
         _ => {}
     }
-    params.side_filter = match arg(&args, "--side").as_deref() {
-        Some("long") => Some(Side::Long),
-        Some("short") => Some(Side::Short),
-        _ => None,
-    };
+    // Only override the research default when the flag is actually passed,
+    // so research_params() can set a side filter for the fixed evaluator.
+    match arg(&args, "--side").as_deref() {
+        Some("long") => params.side_filter = Some(Side::Long),
+        Some("short") => params.side_filter = Some(Side::Short),
+        _ => {}
+    }
     if arg(&args, "--be-mode").as_deref() == Some("guard") {
         params.be_mode = BeMode::Protective;
     }
