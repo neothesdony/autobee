@@ -12,10 +12,13 @@
 //!   0.001 contracts, 5× leverage, and a trade is rejected when its margin
 //!   would exceed 95% of capital;
 //! - stop at 2×ATR from entry, target at 6.96R, both checked intrabar against
-//!   the bar's high and low and filled at the level as a taker;
+//!   the bar's high and low: a target is a resting limit filling at the level;
+//!   a stop is a taker order filling at the level, or at the open when the bar
+//!   gaps through it, worse by `slippage_bps`;
 //! - while a position is open, once price is 1×ATR in its favor the stop moves
 //!   to entry ± 1.5%, whichever is tighter, and never moves back;
-//! - 4bp taker on entry and exit, funding every 8h against open positions, and
+//! - 4bp taker on entry and exit, funding every 8h against open positions,
+//!   optional adverse slippage on taker exits (`slippage_bps`, 0 = off), and
 //!   any position still open at the end of the data closes at the last price.
 //!
 //! Two readings of "the same bar" are possible for the 5m confirmation; see
@@ -77,10 +80,11 @@ impl StopTf {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BeMode {
     /// The specification as written: the stop moves to entry ± 1.5% whenever
-    /// the trade is 1×ATR in favor. On a 1m ATR the new level usually sits on
-    /// the far side of the mark, so the next bar fills it at the lock price —
-    /// a fill the market never offered. This is what reproduces the claimed
-    /// ninety-day numbers.
+    /// the trade is 1×ATR in favor. When the new level sits on the far side of
+    /// the mark the position closes at the market (the bar's close), the price
+    /// actually on offer. This path used to book the fill at the lock price —
+    /// a fill the market never offered, which is what reproduced the claimed
+    /// ninety-day numbers; fixed 2026-12-25.
     Literal,
     /// The live guard's rule: a stop may only tighten on the protective side
     /// of the mark. With a 1m ATR stop the 1.5% lock can never arm.
@@ -105,6 +109,10 @@ pub struct Params {
     /// Locked profit at the ratchet, as a fraction of entry.
     pub be_lock_pct: f64,
     pub taker_bps: f64,
+    /// Adverse slippage in basis points, applied to taker exits (stop,
+    /// ratchet-market, reverse, end-of-data). Targets are resting limits
+    /// and fill at the level. 0 disables.
+    pub slippage_bps: f64,
     pub funding_bps_8h: f64,
     pub min_qty: f64,
     /// Fast EMA period, applied on both the 1m and the 5m timeframe.
@@ -135,6 +143,7 @@ impl Default for Params {
             be_trigger_atr: 1.0,
             be_lock_pct: 0.015,
             taker_bps: 4.0,
+            slippage_bps: 0.0,
             funding_bps_8h: 1.0,
             min_qty: 0.001,
             ema_fast: EMA_FAST,
@@ -478,8 +487,15 @@ fn book_exit(
     params: &Params,
     reason: ExitReason,
 ) {
-    let gross = (price - pos.entry) * pos.side.sign() * pos.qty;
-    let exit_fee = fee(params.taker_bps, pos.qty * price);
+    // Taker exits fill worse by slippage; a target is a resting limit and
+    // fills at the level.
+    let slip = params.slippage_bps / 10_000.0;
+    let fill = match reason {
+        ExitReason::TakeProfit => price,
+        _ => price * (1.0 - pos.side.sign() * slip),
+    };
+    let gross = (fill - pos.entry) * pos.side.sign() * pos.qty;
+    let exit_fee = fee(params.taker_bps, pos.qty * fill);
     let entry_fee = fee(params.taker_bps, pos.qty * pos.entry);
     *cash += gross - exit_fee;
     let pnl = gross - exit_fee - entry_fee - pos.funding_paid;
@@ -489,7 +505,7 @@ fn book_exit(
         entry_ts: pos.entry_ts,
         exit_ts: ts,
         entry: pos.entry,
-        exit: price,
+        exit: fill,
         qty: pos.qty,
         stop: pos.stop,
         take_profit: pos.take_profit,
@@ -591,7 +607,15 @@ fn simulate(series: &[Series], params: &Params) -> Report {
                 low <= p.take_profit
             };
             let exit = if hit_stop {
-                Some((p.stop, ExitReason::Stop))
+                // The bar can gap through the stop: the taker order then
+                // fills at the open (already beyond the level), not the level.
+                let open = dec(bar.open);
+                let fill = if p.side == Side::Long {
+                    p.stop.min(open)
+                } else {
+                    p.stop.max(open)
+                };
+                Some((fill, ExitReason::Stop))
             } else if hit_target {
                 Some((p.take_profit, ExitReason::TakeProfit))
             } else {
@@ -614,6 +638,7 @@ fn simulate(series: &[Series], params: &Params) -> Report {
 
         // Breakeven ratchet: armed once price is the trigger ATR in favor, it
         // moves the stop to entry ± lock and never back.
+        let mut ratchet_to_market = false;
         if let Some(p) = positions[s].as_mut() {
             if params.be_trigger_atr > 0.0 {
                 let armed = match p.side {
@@ -626,19 +651,40 @@ fn simulate(series: &[Series], params: &Params) -> Report {
                         Side::Long => target > p.stop,
                         Side::Short => target < p.stop,
                     };
-                    // A stop on the far side of the mark protects nothing: the
-                    // price is already past it, so the exit would book a fill
-                    // that never traded. The live guard refuses it; the literal
-                    // reading takes it and fills at the level.
+                    // A stop on the far side of the mark protects nothing:
+                    // the price is already past it, so a stop order placed
+                    // there fires into the market. The live guard refuses the
+                    // level; the literal reading takes it to market — closing
+                    // at this bar's close, the price actually on offer, not
+                    // booking a fill at a level that never traded.
                     let protective = match p.side {
                         Side::Long => target < mark,
                         Side::Short => target > mark,
                     };
                     if tighter && (params.be_mode == BeMode::Literal || protective) {
-                        p.stop = target;
-                        p.breakeven_armed = true;
+                        if protective {
+                            p.stop = target;
+                            p.breakeven_armed = true;
+                        } else {
+                            ratchet_to_market = true;
+                        }
                     }
                 }
+            }
+        }
+        if ratchet_to_market {
+            if let Some(mut p) = positions[s].take() {
+                p.breakeven_armed = true;
+                book_exit(
+                    &mut trades,
+                    &mut cash,
+                    p,
+                    mark,
+                    ts,
+                    &series[s].symbol,
+                    params,
+                    ExitReason::Stop,
+                );
             }
         }
 
@@ -937,10 +983,10 @@ mod tests {
         let bars = vec![
             candle(0, 100.0, 100.0, 100.0, 100.0),
             candle(1, 100.0, 100.5, 99.5, 100.0),
-            // Reaches 1xATR in favor: stop moves to 101.5.
-            candle(2, 100.0, 101.2, 100.4, 101.0),
+            // Reaches 1xATR in favor: stop moves to 101.5, below the mark.
+            candle(2, 100.0, 102.0, 100.4, 101.8),
             // Normal pullback takes the locked stop out.
-            candle(3, 101.0, 101.3, 101.0, 101.1),
+            candle(3, 101.8, 101.9, 101.4, 101.5),
         ];
         let mut series = flat(bars, 1.0);
         series.cross_long[1] = true;
@@ -953,6 +999,104 @@ mod tests {
         assert_eq!(trade.reason, ExitReason::Stop);
         assert!(near(trade.exit, 101.5, 1e-9));
         assert!(trade.pnl > 0.0, "pnl {}", trade.pnl);
+    }
+
+    #[test]
+    fn a_ratchet_on_the_wrong_side_of_the_mark_closes_at_the_market() {
+        // Entry 100, ATR 1, trigger 1xATR arms on bar 2 (high 101.2). The
+        // 1.5% lock would sit at 101.5 — above the mark (101.0), a level the
+        // market never traded. A sell-stop placed beyond the market fires
+        // into it: the position must close at the bar's close, not book 101.5.
+        let bars = vec![
+            candle(0, 100.0, 100.0, 100.0, 100.0),
+            candle(1, 100.0, 100.5, 99.5, 100.0),
+            candle(2, 100.0, 101.2, 100.4, 101.0),
+            candle(3, 101.0, 101.3, 101.0, 101.1),
+        ];
+        let mut series = flat(bars, 1.0);
+        series.cross_long[1] = true;
+        series.confirm_long[1] = true;
+
+        let report = simulate(&[series], &Params::default());
+        let trade = &report.trades[0];
+        assert!(trade.breakeven_armed);
+        assert_eq!(trade.reason, ExitReason::Stop);
+        assert!(near(trade.exit, 101.0, 1e-9), "exit {}", trade.exit);
+        assert_eq!(trade.exit_ts, 1_700_006_400_000 + 2 * MS_1M);
+    }
+
+    #[test]
+    fn a_long_stop_that_gaps_through_fills_at_the_open() {
+        // Entry 100, ATR 1 -> stop 98. Bar 2 opens at 97.0, already past the
+        // stop: the taker stop-market fills at the open (97.0), not 98.0.
+        let bars = vec![
+            candle(0, 100.0, 100.0, 100.0, 100.0),
+            candle(1, 100.0, 100.5, 99.5, 100.0),
+            candle(2, 97.0, 97.5, 96.0, 96.5),
+        ];
+        let mut series = flat(bars, 1.0);
+        series.cross_long[1] = true;
+        series.confirm_long[1] = true;
+
+        let report = simulate(&[series], &Params::default());
+        let trade = &report.trades[0];
+        assert_eq!(trade.reason, ExitReason::Stop);
+        assert!(near(trade.exit, 97.0, 1e-9), "exit {}", trade.exit);
+        assert!(trade.pnl < 0.0, "pnl {}", trade.pnl);
+    }
+
+    #[test]
+    fn slippage_worsens_taker_exits_but_not_targets() {
+        let params = Params {
+            slippage_bps: 10.0,
+            ..Params::default()
+        };
+        // A plain stop hit: level 98.0, 10bp against the long -> 97.902.
+        let bars = vec![
+            candle(0, 100.0, 100.0, 100.0, 100.0),
+            candle(1, 100.0, 100.5, 99.5, 100.0),
+            candle(2, 100.0, 100.2, 97.9, 98.5),
+        ];
+        let mut series = flat(bars, 1.0);
+        series.cross_long[1] = true;
+        series.confirm_long[1] = true;
+        let report = simulate(&[series], &params);
+        let trade = &report.trades[0];
+        assert!(near(trade.exit, 97.902, 1e-9), "exit {}", trade.exit);
+
+        // A target is a resting limit: it fills at the level, no slippage.
+        let bars = vec![
+            candle(0, 100.0, 100.0, 100.0, 100.0),
+            candle(1, 100.0, 100.5, 99.5, 100.0),
+            candle(2, 100.0, 115.0, 100.0, 114.0),
+        ];
+        let mut series = flat(bars, 1.0);
+        series.cross_long[1] = true;
+        series.confirm_long[1] = true;
+        let report = simulate(&[series], &params);
+        let trade = &report.trades[0];
+        assert_eq!(trade.reason, ExitReason::TakeProfit);
+        assert!(near(trade.exit, 113.92, 1e-9), "exit {}", trade.exit);
+    }
+
+    #[test]
+    fn a_short_stop_that_gaps_through_fills_at_the_open() {
+        // Short entry 100, ATR 1 -> stop 102. Bar 2 opens at 103.0, already
+        // past the stop: the buy-stop fills at the open (103.0), not 102.0.
+        let bars = vec![
+            candle(0, 100.0, 100.0, 100.0, 100.0),
+            candle(1, 100.0, 100.5, 99.5, 100.0),
+            candle(2, 103.0, 104.0, 102.5, 103.5),
+        ];
+        let mut series = flat(bars, 1.0);
+        series.cross_short[1] = true;
+        series.confirm_short[1] = true;
+
+        let report = simulate(&[series], &Params::default());
+        let trade = &report.trades[0];
+        assert_eq!(trade.side, Side::Short);
+        assert_eq!(trade.reason, ExitReason::Stop);
+        assert!(near(trade.exit, 103.0, 1e-9), "exit {}", trade.exit);
     }
 
     #[test]

@@ -162,6 +162,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if let Some(v) = arg(&args, "--funding-bps").and_then(|v| v.parse().ok()) {
         params.funding_bps_8h = v;
     }
+    if let Some(v) = arg(&args, "--slippage-bps").and_then(|v| v.parse().ok()) {
+        params.slippage_bps = v;
+    }
     if arg(&args, "--same-bar").as_deref() == Some("close") {
         params.same_bar = SameBar::CloseOnly;
     }
@@ -329,6 +332,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "be_trigger_atr": params.be_trigger_atr,
                 "be_lock_pct": params.be_lock_pct,
                 "taker_bps": params.taker_bps,
+                "slippage_bps": params.slippage_bps,
                 "funding_bps_8h": params.funding_bps_8h,
                 "same_bar": format!("{:?}", params.same_bar),
                 "be_mode": format!("{:?}", params.be_mode),
