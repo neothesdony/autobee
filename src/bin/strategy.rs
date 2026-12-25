@@ -107,7 +107,7 @@ fn parse_day(raw: &str) -> Result<i64, Box<dyn Error>> {
 /// binary, so the configuration under research lives here. Explicit CLI flags
 /// still override these values.
 fn research_params() -> Params {
-    Params { risk_frac: 0.007452854, stop_atr: 2.933, ema_fast: 7, ema_slow: 19, atr_period: 2, be_lock_pct: 0.013587, be_trigger_atr: 0.331353, rr: 0.3, vol_ratio_min: 0.9726, margin_frac_max: 0.7185, leverage: 1.5, side_filter: Some(Side::Short), stop_tf: StopTf::Auto, ..Params::default() }
+    Params { risk_frac: 0.007452854, stop_atr: 2.933, ema_fast: 7, ema_slow: 19, atr_period: 2, be_lock_pct: 0.013587, be_trigger_atr: 0.331353, rr: 0.3, vol_ratio_min: 0.9726, margin_frac_max: 0.7419, leverage: 1.5, side_filter: Some(Side::Short), stop_tf: StopTf::Auto, ..Params::default() }
 }
 
 #[allow(clippy::too_many_lines)]
